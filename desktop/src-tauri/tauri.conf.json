@@ -1,0 +1,62 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Sing Man",
+  "version": "3.0.1-test.1",
+  "identifier": "com.leovikii.winbox",
+  "build": {
+    "frontendDist": "../frontend/dist",
+    "devUrl": "http://localhost:5173",
+    "beforeDevCommand": "pnpm --filter sing-man-desktop dev",
+    "beforeBuildCommand": "pnpm --filter sing-man-desktop build"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Sing Man",
+        "width": 400,
+        "height": 720,
+        "resizable": true,
+        "center": true,
+        "visible": false,
+        "decorations": false,
+        "transparent": true
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "createUpdaterArtifacts": true,
+    "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper",
+        "silent": true
+      },
+      "nsis": {
+        "installMode": "currentUser",
+        "template": "nsis/installer.nsi",
+        "displayLanguageSelector": false,
+        "languages": ["English"],
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico"
+      }
+    }
+  },
+  "plugins": {
+    "deep-link": {
+      "desktop": {
+        "schemes": ["winbox-notification"]
+      }
+    },
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDJEODRBRDE2RjlCRDlBQzUKUldURm1yMzVGcTJFTFFuVE9JSU9VT2V2UWtyYy9oNnhYekFJY0JTYjRYQ3l2dUsySVpWa0pqaGUK",
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  }
+}

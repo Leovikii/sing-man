@@ -1,0 +1,659 @@
+<!--
+UI and motion rules adapted from WinBox, commit 3af7d1e9f33b5a9a6e63416bb2cac9a830891ccf.
+MIT License. Copyright (c) 2025 Viki.
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+-->
+<div id="winbox-ui-concept">
+  <div class="preview-controls">
+    <label>外观 <select data-theme><option value="light">浅色</option><option value="dark">深色</option></select></label>
+    <label>演示场景 <select data-scene><option value="idle">待机</option><option value="running">运行中</option><option value="failure">启动失败</option></select></label>
+  </div>
+
+  <div class="comparison">
+    <section aria-labelledby="reference-label">
+      <p class="view-label" id="reference-label">WinBox 桌面概念</p>
+      <div class="product win-window" data-view="desktop" data-mode="tun" data-running="false" lang="en">
+        <header class="titlebar">
+          <div class="title"><span class="win-mark" aria-hidden="true"></span>WinBox</div>
+          <div class="caption-actions">
+            <button type="button" class="caption" data-settings aria-label="Settings"><i data-lucide="settings" data-settings-icon aria-hidden="true"></i><i data-lucide="arrow-left" data-back-icon aria-hidden="true" hidden></i></button>
+            <span class="caption" aria-hidden="true">−</span><span class="caption" aria-hidden="true">×</span>
+          </div>
+        </header>
+        <div class="win-page-frame">
+          <div class="win-dashboard" data-page="home">
+            <section class="panel status-panel" aria-label="Service status">
+              <div class="card-heading">
+                <div class="status" data-tone="idle" aria-live="polite"><span class="led" aria-hidden="true"><i data-lucide="unplug" data-icon="idle"></i><i data-lucide="plug" data-icon="running" hidden></i><i data-lucide="refresh-cw" data-icon="busy" hidden></i><i data-lucide="triangle-alert" data-icon="error" hidden></i></span><span data-status>Standby</span></div>
+                <div class="speed" data-traffic aria-label="Traffic sample" hidden><span>↑ &nbsp; 17.5 KB/s</span><span>↓ &nbsp; 76.2 KB/s</span></div>
+              </div>
+              <div class="chart" data-traffic hidden>
+                <svg viewBox="0 0 300 55" preserveAspectRatio="none" role="img" aria-label="Example upload and download history">
+                  <defs><linearGradient id="winbox-traffic-fill" x2="0" y2="1"><stop stop-color="var(--traffic-blue)" stop-opacity=".17"/><stop offset="100%" stop-color="var(--traffic-blue)" stop-opacity="0"/></linearGradient></defs>
+                  <g id="winbox-traffic-example">
+                    <path d="M0 51 L86 51 L98 50 L115 50 L129 30 L145 35 L161 21 L176 30 L191 22 L207 28 L224 11 L240 20 L254 17 L269 27 L284 20 L300 15 V55 H0 Z" fill="url(#winbox-traffic-fill)"/>
+                    <path d="M0 51 L86 51 L98 50 L115 50 L129 30 L145 35 L161 21 L176 30 L191 22 L207 28 L224 11 L240 20 L254 17 L269 27 L284 20 L300 15" fill="none" stroke="var(--traffic-blue)" stroke-width="1.5" vector-effect="non-scaling-stroke"/>
+                    <path d="M0 51 L92 51 L115 52 L130 43 L146 45 L161 39 L176 44 L191 43 L207 45 L225 39 L241 43 L256 39 L270 45 L284 42 L300 44" fill="none" stroke="var(--traffic-green)" stroke-width="1.5" stroke-dasharray="4 2" vector-effect="non-scaling-stroke"/>
+                  </g>
+                </svg>
+              </div>
+            </section>
+
+            <section class="panel profile-panel" aria-label="Profile">
+              <div class="card-heading"><h2><i data-lucide="file-cog" aria-hidden="true"></i>Profile</h2><button type="button" class="small icon-button" data-profile-dialog aria-label="Manage profiles"><i data-lucide="pencil" aria-hidden="true"></i></button></div>
+              <div class="profile-row">
+                <details class="profile-picker">
+                  <summary><span data-profile-name>Home</span><span aria-hidden="true">⌄</span></summary>
+                  <div class="profile-menu"><button type="button" data-profile="Home" aria-pressed="true">Home</button><button type="button" data-profile="Travel" aria-pressed="false">Travel</button></div>
+                </details>
+                <button type="button" class="small" data-profile-update><i data-lucide="refresh-cw" aria-hidden="true"></i><span>2 hrs ago</span></button>
+              </div>
+            </section>
+
+            <section class="panel mode-panel" aria-label="Connection controls">
+              <div class="mode-row">
+                <h2><i data-lucide="sliders-horizontal" aria-hidden="true"></i>Mode</h2>
+                <fieldset class="segments" data-index="1" aria-label="Proxy mode">
+                  <label><input type="radio" name="winbox-mode" value="proxy"><span>Proxy</span></label>
+                  <label><input type="radio" name="winbox-mode" value="tun" checked><span>TUN</span></label>
+                  <label><input type="radio" name="winbox-mode" value="mixed"><span>Mixed</span></label>
+                </fieldset>
+              </div>
+              <div class="action-dock">
+                <button type="button" class="side" data-dashboard inert><i data-lucide="globe" aria-hidden="true"></i>Web UI</button>
+                <button type="button" class="service" data-service><span data-service-icon aria-hidden="true"></span><i data-lucide="shield" data-shield-icon aria-hidden="true" hidden></i><span data-service-text>Start</span></button>
+                <button type="button" class="side" data-restart inert><i data-lucide="refresh-cw" aria-hidden="true"></i>Restart</button>
+              </div>
+            </section>
+
+            <section class="panel log-panel" aria-label="Logs">
+              <div class="card-heading"><h2><i data-lucide="file-text" aria-hidden="true"></i>Logs</h2><button type="button" class="small icon-button" data-expand-logs aria-label="Expand logs"><i data-lucide="maximize" aria-hidden="true"></i></button></div>
+              <pre data-log>[17:53:14] [INFO] Smart Detect: Waiting for network connection...
+[17:53:15] [INFO] Smart Detect: Network is ready.
+[17:53:15] [INFO] Active profile: Home</pre>
+            </section>
+          </div>
+
+          <div class="win-settings" data-page="settings" hidden>
+            <section class="panel settings-panel">
+              <div class="card-heading"><h2><i data-lucide="info" aria-hidden="true"></i>About</h2></div>
+              <div class="setting-row"><span>App version</span><span>3.0.0</span></div>
+              <div class="setting-row"><span>Kernel version</span><span>1.14.0</span></div>
+            </section>
+            <section class="panel settings-panel">
+              <div class="card-heading"><h2><i data-lucide="settings" aria-hidden="true"></i>General</h2></div>
+              <label class="setting-row">Auto connect <select><option>Smart detect</option><option>Always</option><option>Off</option></select></label>
+              <label class="setting-row">On close action <select><option>Ask</option><option>Minimize to tray</option><option>Quit</option></select></label>
+            </section>
+            <section class="panel settings-panel">
+              <div class="card-heading"><h2><i data-lucide="palette" aria-hidden="true"></i>Appearance</h2></div>
+              <label class="setting-row">Theme <select data-settings-theme><option value="light">Light</option><option value="dark">Dark</option></select></label>
+            </section>
+          </div>
+        </div>
+        <p class="win-feedback" data-feedback role="status" hidden></p>
+      </div>
+    </section>
+
+    <section aria-labelledby="web-label">
+      <p class="view-label" id="web-label">OpenWrt WebUI 概念</p>
+      <div class="product web-window" data-view="web" data-running="false" lang="zh-Hans">
+        <header class="titlebar web-titlebar">
+          <div class="title"><span class="win-mark" aria-hidden="true"></span>Sing WebUI</div>
+          <div class="caption-actions"><button type="button" class="caption" data-settings aria-label="设置"><i data-lucide="settings" data-settings-icon aria-hidden="true"></i><i data-lucide="arrow-left" data-back-icon aria-hidden="true" hidden></i></button></div>
+        </header>
+        <div class="web-page-frame">
+          <div class="win-dashboard web-dashboard" data-page="home">
+          <section class="panel status-panel" aria-label="服务状态">
+            <div class="card-heading">
+              <div class="status" data-tone="idle" aria-live="polite"><span class="led" aria-hidden="true"><i data-lucide="unplug" data-icon="idle"></i><i data-lucide="plug" data-icon="running" hidden></i><i data-lucide="refresh-cw" data-icon="busy" hidden></i><i data-lucide="triangle-alert" data-icon="error" hidden></i></span><span data-status>已停止</span></div>
+              <span class="device-name" data-idle-only>sing-box 1.14.0</span>
+              <div class="speed" data-traffic aria-label="示例流量" hidden><span>↑ &nbsp; 17.5 KB/s</span><span>↓ &nbsp; 76.2 KB/s</span></div>
+            </div>
+            <div class="chart" data-traffic hidden><svg viewBox="0 0 300 55" preserveAspectRatio="none" role="img" aria-label="示例上传和下载速率"><use href="#winbox-traffic-example"/></svg></div>
+          </section>
+
+          <section class="panel profile-panel" aria-label="远程配置">
+            <div class="card-heading"><h2><i data-lucide="file-cog" aria-hidden="true"></i>远程配置</h2><button type="button" class="small icon-button" data-edit data-idle-only aria-label="编辑配置地址"><i data-lucide="pencil" aria-hidden="true"></i></button></div>
+            <div class="profile-row">
+              <button type="button" class="small source-button" data-edit aria-label="打开远程配置"><span data-source>example.net/router.json</span><span aria-hidden="true">⌄</span></button>
+              <button type="button" class="small" data-update data-idle-only aria-label="立即更新远程配置"><i data-lucide="refresh-cw" aria-hidden="true"></i><span data-updated>今天 09:42</span></button>
+            </div>
+          </section>
+
+          <section class="panel mode-panel" aria-label="端口范围和启停">
+            <div class="mode-row">
+              <h2><i data-lucide="sliders-horizontal" aria-hidden="true"></i>端口范围</h2>
+              <fieldset class="segments" data-index="0" aria-label="端口范围">
+                <label><input type="radio" name="web-ports" value="config" checked><span>按配置</span></label>
+                <label><input type="radio" name="web-ports" value="common"><span>常用端口</span></label>
+                <label><input type="radio" name="web-ports" value="all"><span>全部端口</span></label>
+              </fieldset>
+            </div>
+              <div class="action-dock">
+                <button type="button" class="side" data-dashboard inert><i data-lucide="globe" aria-hidden="true"></i>面板</button>
+                <button type="button" class="service" data-service><span data-service-icon aria-hidden="true"></span><span data-service-text>启动</span></button>
+                <button type="button" class="side" data-restart inert><i data-lucide="refresh-cw" aria-hidden="true"></i>重启</button>
+              </div>
+          </section>
+
+          <section class="panel log-panel" aria-label="日志">
+            <div class="card-heading"><h2><i data-lucide="file-text" aria-hidden="true"></i>日志</h2><button type="button" class="small icon-button" data-expand-logs aria-label="展开日志"><i data-lucide="maximize" aria-hidden="true"></i></button></div>
+            <pre data-log>[09:42:08] [INFO] 已加载远程配置。
+[09:42:09] [INFO] 配置校验通过。
+[09:42:09] [INFO] 分流端口按配置生效。</pre>
+          </section>
+          </div>
+          <div class="win-settings web-settings" data-page="settings" hidden>
+            <section class="panel settings-panel">
+              <div class="card-heading"><h2><i data-lucide="info" aria-hidden="true"></i>关于</h2></div>
+              <div class="setting-row"><span>平台</span><span>OpenWrt</span></div>
+              <div class="setting-row"><span>前端版本</span><span>0.1.0</span></div>
+              <div class="setting-row"><span>sing-box 版本</span><span>1.14.0</span></div>
+            </section>
+            <section class="panel settings-panel">
+              <div class="card-heading"><h2><i data-lucide="settings" aria-hidden="true"></i>常规</h2></div>
+              <label class="setting-row">sing-box 开机启动 <input type="checkbox" role="switch" data-autostart checked></label>
+              <div class="delay-expansion" data-delay-row data-expanded="true">
+                <div><label class="setting-row">启动延迟 <input type="checkbox" role="switch" checked></label></div>
+              </div>
+            </section>
+            <section class="panel settings-panel">
+              <div class="card-heading"><h2><i data-lucide="palette" aria-hidden="true"></i>外观</h2></div>
+              <label class="setting-row">主题 <select data-settings-theme><option value="light">浅色</option><option value="dark">深色</option></select></label>
+            </section>
+          </div>
+        </div>
+        <p class="win-feedback" data-feedback role="status" hidden></p>
+      </div>
+    </section>
+  </div>
+  <dialog class="surface-dialog" aria-labelledby="winbox-dialog-title">
+    <div class="card-heading"><h2 id="winbox-dialog-title"></h2><button type="button" class="small icon-button" aria-label="关闭 / Close" data-dialog-close>×</button></div>
+    <div data-dialog-content></div>
+  </dialog>
+  <template data-source-editor>
+    <label class="source-label" for="winbox-config-url">HTTPS 配置地址</label>
+    <input id="winbox-config-url" type="url" required spellcheck="false">
+    <div class="source-actions"><button type="button" class="small" data-editor-update>立即更新</button><button type="button" class="small" data-editor-save>保存地址</button></div>
+  </template>
+</div>
+
+<style>
+  #winbox-ui-concept {
+    color-scheme: light dark;
+    --text: light-dark(#242424, #fff);
+    --subtle: light-dark(#616161, #adadad);
+    --stroke: light-dark(#00000014, #ffffff24);
+    --stroke-control: light-dark(#d1d1d1, #666);
+    --mica: light-dark(#f3f3f3, #202020);
+    --surface: light-dark(#f9f9f9, #292929);
+    --fill: light-dark(#fff, #353535);
+    --field: light-dark(#f3f3f3, #202020);
+    --accent: #2f66c2;
+    --danger: light-dark(#b72126, #a7292d);
+    --offline: light-dark(#4b5563, #9e9e9e);
+    --standby: light-dark(#7e22ce, #b4a2cc);
+    --warning: light-dark(#925400, #fcd575);
+    --error: light-dark(#e11d48, #f4a7b0);
+    --tun: light-dark(#2563eb, #89c3eb);
+    --proxy: light-dark(#087f5b, #7ebeab);
+    --mixed: light-dark(#c026d3, #c5a3bf);
+    --traffic-blue: light-dark(#1565be, #75a9fb);
+    --traffic-green: light-dark(#147242, #6ace95);
+    --layout-motion: cubic-bezier(.55, .55, 0, 1);
+    --enter-motion: cubic-bezier(0, 0, 0, 1);
+    --exit-motion: cubic-bezier(1, 0, 1, 1);
+    color: var(--text);
+    font: 14px/20px "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+  }
+  #winbox-ui-concept * { box-sizing: border-box; }
+  #winbox-ui-concept [hidden] { display: none !important; }
+  #winbox-ui-concept :where(p, h2, pre, fieldset) { margin: 0; }
+  #winbox-ui-concept :where(button, input, select, summary) { font: inherit; }
+  #winbox-ui-concept :where(button, input[type="url"], select, summary) {
+    min-width: 0; min-height: 32px; padding: 4px 10px;
+    background: var(--fill); color: var(--text);
+    border: 1px solid var(--stroke-control); border-radius: 4px;
+  }
+  #winbox-ui-concept :where(button, select, summary) { cursor: pointer; }
+  #winbox-ui-concept button:disabled { opacity: .55; cursor: default; }
+  #winbox-ui-concept button:not(:disabled):hover { background: color-mix(in srgb, var(--text) 5%, var(--fill)); }
+  #winbox-ui-concept :focus-visible { outline: 2px solid var(--tun); outline-offset: 2px; }
+  #winbox-ui-concept button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+  #winbox-ui-concept :where(button, h2, .title, .led) svg { flex: none; width: 16px; height: 16px; }
+  #winbox-ui-concept .preview-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; margin-bottom: 14px; }
+  #winbox-ui-concept .preview-controls label { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; }
+  #winbox-ui-concept .comparison { display: grid; grid-template-columns: minmax(0, 400px) minmax(0, 1fr); gap: 20px; }
+  #winbox-ui-concept .comparison > section { min-width: 0; }
+  #winbox-ui-concept .view-label { margin: 0 0 7px; font-size: 12px; font-weight: 600; }
+  #winbox-ui-concept :is(.product, .surface-dialog) { color-scheme: light; }
+  #winbox-ui-concept[data-dark] :is(.product, .surface-dialog) { color-scheme: dark; }
+  #winbox-ui-concept .product { color: var(--text); background: var(--mica); border-radius: 8px; box-shadow: inset 0 0 0 1px var(--stroke); }
+  #winbox-ui-concept .win-window { position: relative; display: flex; flex-direction: column; height: 720px; max-width: 400px; overflow: hidden; }
+  #winbox-ui-concept .titlebar { display: flex; flex: 0 0 48px; align-items: center; justify-content: space-between; padding-left: 16px; }
+  #winbox-ui-concept .title { display: flex; align-items: center; gap: 10px; font-weight: 600; }
+  #winbox-ui-concept .win-mark { position: relative; width: 16px; height: 16px; border-radius: 4px; background: radial-gradient(at 30% 20%, #6b8a9e, #3e5a6d 50%, #213543); }
+  #winbox-ui-concept .win-mark::before { content: ''; display: block; height: 4px; border-radius: 4px 4px 0 0; background: linear-gradient(90deg, #9cb8c9, #4b6679); }
+  #winbox-ui-concept .win-mark::after { content: ''; position: absolute; inset: 0 6px 6px; background: #f8fcff66; }
+  #winbox-ui-concept .caption-actions { display: flex; align-items: center; }
+  #winbox-ui-concept .caption { display: grid; place-items: center; width: 48px; height: 48px; padding: 0; border: 0; border-radius: 0; color: var(--subtle); background: transparent; transition: background-color 167ms var(--enter-motion); }
+  #winbox-ui-concept .caption:hover { background: color-mix(in srgb, var(--text) 8%, transparent); }
+  #winbox-ui-concept [data-settings-icon]:empty::before { content: '⚙'; font-style: normal; }
+  #winbox-ui-concept [data-back-icon]:empty::before { content: '←'; font-style: normal; }
+  #winbox-ui-concept [data-shield-icon]:empty::before { content: '⛨'; font-style: normal; }
+  #winbox-ui-concept .win-page-frame { position: relative; flex: 1; min-height: 0; overflow: hidden; }
+  #winbox-ui-concept .win-dashboard {
+    --gap: 24px;
+    --expanded: calc((100% - 3 * var(--gap)) / 4);
+    --status-track: 58px;
+    --profile-track: var(--expanded);
+    display: grid; height: 100%; grid-template-rows: var(--status-track) var(--profile-track) var(--expanded) minmax(0, 1fr);
+    gap: var(--gap); padding: var(--gap); transition: grid-template-rows 333ms var(--layout-motion);
+  }
+  #winbox-ui-concept [data-running="true"] .win-dashboard { --status-track: var(--expanded); --profile-track: 58px; }
+  #winbox-ui-concept .panel { min-width: 0; min-height: 0; background: var(--surface); border: 1px solid var(--stroke); border-radius: 8px; }
+  #winbox-ui-concept .card-heading, #winbox-ui-concept .mode-row, #winbox-ui-concept .source-actions { display: flex; flex: none; align-items: center; justify-content: space-between; min-width: 0; gap: 8px; }
+  #winbox-ui-concept .card-heading { min-height: 26px; }
+  #winbox-ui-concept h2, #winbox-ui-concept .status { display: flex; align-items: center; gap: 8px; font: inherit; font-weight: 600; }
+  #winbox-ui-concept h2 svg { color: var(--subtle); }
+  #winbox-ui-concept .status-panel { display: flex; flex-direction: column; justify-content: center; padding: 0 24px; overflow: hidden; transition: padding 250ms var(--layout-motion); }
+  #winbox-ui-concept [data-running="true"] .status-panel { padding: 24px 24px 8px; justify-content: flex-start; }
+  #winbox-ui-concept [data-mode="proxy"] { --mode-color: var(--proxy); --accent: #087f5b; }
+  #winbox-ui-concept [data-mode="tun"] { --mode-color: var(--tun); }
+  #winbox-ui-concept [data-mode="mixed"] { --mode-color: var(--mixed); --accent: #a523ac; }
+  #winbox-ui-concept .status { color: var(--offline); }
+  #winbox-ui-concept .win-window [data-tone="idle"] { color: var(--standby); }
+  #winbox-ui-concept [data-tone="running"] { color: var(--mode-color, var(--tun)); }
+  #winbox-ui-concept [data-tone="busy"] { color: var(--warning); }
+  #winbox-ui-concept [data-tone="error"] { color: var(--error); }
+  #winbox-ui-concept .led { position: relative; display: grid; place-items: center; flex: 0 0 16px; width: 16px; height: 16px; }
+  #winbox-ui-concept .led::before { content: ''; position: absolute; inset: 0; background: currentColor; transform: scale(3); filter: blur(6px); opacity: 0; transition: opacity 1000ms cubic-bezier(.4, 0, .2, 1); }
+  #winbox-ui-concept :is([data-tone="running"], [data-tone="busy"]) .led::before { opacity: .4; }
+  #winbox-ui-concept .led svg { position: relative; transition: filter 500ms cubic-bezier(.4, 0, .2, 1); }
+  #winbox-ui-concept :is([data-tone="running"], [data-tone="busy"]) .led svg { filter: drop-shadow(0 0 6px currentColor); }
+  #winbox-ui-concept [data-icon="busy"], #winbox-ui-concept [data-busy] [data-service-icon] { animation: winbox-concept-spin .9s linear infinite; }
+  #winbox-ui-concept .speed { flex: none; display: grid; justify-items: end; font: 12px/16px "Cascadia Mono", Consolas, monospace; }
+  #winbox-ui-concept .speed span:first-child { color: var(--traffic-green); }
+  #winbox-ui-concept .speed span:last-child { color: var(--traffic-blue); }
+  #winbox-ui-concept .chart { flex: 1; min-height: 0; opacity: .82; animation: winbox-concept-fade 250ms var(--layout-motion); }
+  #winbox-ui-concept .chart svg { display: block; width: 100%; height: 24px; }
+  #winbox-ui-concept .profile-panel, #winbox-ui-concept .mode-panel { display: flex; flex-direction: column; justify-content: space-between; padding: 24px; }
+  #winbox-ui-concept .profile-panel { position: relative; transition: padding 250ms var(--layout-motion); }
+  #winbox-ui-concept [data-running="true"] .profile-panel { flex-direction: row; align-items: center; gap: 8px; padding: 0 24px; }
+  #winbox-ui-concept .profile-row { display: flex; flex: 0 1 auto; align-items: center; gap: 8px; min-width: 0; }
+  #winbox-ui-concept .win-window[data-running="true"] :is([data-profile-dialog], [data-profile-update]) { display: none; }
+  #winbox-ui-concept .profile-picker { position: relative; flex: 1; min-width: 0; font-size: 12px; }
+  #winbox-ui-concept .win-window[data-running="true"] .profile-picker { width: 150px; max-width: 100%; }
+  #winbox-ui-concept .profile-picker summary { display: flex; justify-content: space-between; align-items: center; list-style: none; }
+  #winbox-ui-concept .profile-picker summary::-webkit-details-marker { display: none; }
+  #winbox-ui-concept .profile-menu { position: absolute; top: calc(100% + 2px); inset-inline: 0; z-index: 5; padding: 4px; background: var(--fill); border: 1px solid var(--stroke); border-radius: 8px; box-shadow: 0 4px 12px #0003; animation: winbox-concept-fade 167ms var(--enter-motion); }
+  #winbox-ui-concept .profile-menu button { display: block; width: 100%; padding-inline: 10px; border-color: transparent; text-align: left; }
+  #winbox-ui-concept .profile-menu [aria-pressed="true"] { border-left: 3px solid var(--tun); }
+  #winbox-ui-concept .small { min-height: 28px; font-size: 12px; white-space: nowrap; }
+  #winbox-ui-concept .small:not(.source-button) { box-shadow: 0 1px 2px #0002; }
+  #winbox-ui-concept .icon-button { width: 32px; height: 32px; padding: 0; }
+  #winbox-ui-concept .mode-row h2 { flex: 1 1 33%; }
+  #winbox-ui-concept .segments { --segments: 3; --segment-width: calc((100% - 10px) / var(--segments)); position: relative; display: flex; flex: 2 1 67%; min-width: 0; gap: 2px; padding: 3px; border: 1px solid var(--stroke); border-radius: 4px; background: var(--field); }
+  #winbox-ui-concept .segments::before { content: ''; position: absolute; inset: 3px auto 3px 3px; width: var(--segment-width); background: var(--fill); border: 1px solid var(--stroke); border-radius: 4px; box-shadow: 0 1px 2px #0002; transform: translateX(calc(var(--index, 0) * (100% + 2px))); transition: transform 250ms var(--layout-motion); }
+  #winbox-ui-concept .segments[data-index="1"] { --index: 1; }
+  #winbox-ui-concept .segments[data-index="2"] { --index: 2; }
+  #winbox-ui-concept .segments label { position: relative; display: grid; flex: 1 1 0; place-items: center; min-width: 0; min-height: 28px; color: var(--subtle); cursor: pointer; font-size: 12px; text-align: center; transition: color 167ms var(--enter-motion); }
+  #winbox-ui-concept .segments label:has(:checked) { color: var(--text); }
+  #winbox-ui-concept .segments label:has(:focus-visible) { outline: 2px solid var(--tun); outline-offset: -2px; }
+  #winbox-ui-concept .segments input { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; margin: 0; cursor: inherit; }
+  #winbox-ui-concept .action-dock { position: relative; display: flex; justify-content: space-between; width: 100%; height: 36px; }
+  #winbox-ui-concept .action-dock button { min-height: 36px; padding-inline: 4px; white-space: nowrap; }
+  #winbox-ui-concept .action-dock .side { width: calc((100% - 16px) / 3); opacity: 0; transform: scale(.8) translateY(10px); pointer-events: none; transition: opacity 167ms linear, transform 333ms var(--layout-motion); }
+  #winbox-ui-concept [data-running="true"] .action-dock .side { opacity: 1; transform: none; pointer-events: auto; }
+  #winbox-ui-concept button.service { position: absolute; left: 0; width: 100%; background: var(--accent); color: white; border-color: transparent; transition: left 333ms var(--layout-motion), width 333ms var(--layout-motion), background-color 167ms var(--enter-motion); }
+  #winbox-ui-concept [data-running="true"] button.service { left: calc((100% + 8px) / 3); width: calc((100% - 16px) / 3); background: var(--danger); }
+  #winbox-ui-concept button.service:not(:disabled):hover { background: color-mix(in srgb, var(--accent) 88%, #000); }
+  #winbox-ui-concept [data-running="true"] button.service:not(:disabled):hover { background: color-mix(in srgb, var(--danger) 88%, #000); }
+  #winbox-ui-concept [data-service-icon] { width: 14px; height: 14px; display: grid; place-items: center; }
+  #winbox-ui-concept [data-service-icon]::before { content: '▷'; }
+  #winbox-ui-concept [data-running="true"] [data-service-icon]::before { content: '■'; font-size: 10px; }
+  #winbox-ui-concept [data-busy] [data-service-icon]::before { content: ''; width: 12px; height: 12px; border: 1px solid currentColor; border-right-color: transparent; border-radius: 50%; }
+  #winbox-ui-concept .log-panel { display: flex; flex-direction: column; overflow: hidden; }
+  #winbox-ui-concept .log-panel .card-heading { padding: 24px 24px 12px; }
+  #winbox-ui-concept pre { overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--subtle); font: 12px/1.5 "Cascadia Mono", Consolas, monospace; }
+  #winbox-ui-concept .log-panel pre { padding: 0 24px 16px; }
+  #winbox-ui-concept .win-settings { height: 100%; overflow: auto; display: grid; align-content: start; gap: 16px; padding: 16px; }
+  #winbox-ui-concept .settings-panel { padding: 20px; }
+  #winbox-ui-concept .setting-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 40px; }
+  #winbox-ui-concept .delay-expansion { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows 167ms var(--exit-motion), opacity 167ms var(--exit-motion); }
+  #winbox-ui-concept .delay-expansion[data-expanded="true"] { grid-template-rows: 1fr; opacity: 1; transition: grid-template-rows 250ms var(--enter-motion), opacity 250ms var(--enter-motion); }
+  #winbox-ui-concept .delay-expansion > div { min-height: 0; overflow: hidden; }
+  #winbox-ui-concept .setting-row span:last-child { color: var(--subtle); font-size: 12px; }
+  #winbox-ui-concept .win-feedback { position: absolute; z-index: 6; top: 48px; inset-inline: 24px; padding: 8px 12px; color: var(--text); background: var(--fill); border: 1px solid var(--stroke); border-radius: 8px; font-size: 12px; box-shadow: 0 4px 12px #0002; }
+  #winbox-ui-concept .win-feedback[data-error] { color: var(--error); }
+  #winbox-ui-concept .web-window { position: relative; }
+  #winbox-ui-concept .web-titlebar { height: 48px; }
+  #winbox-ui-concept .device-name { color: var(--subtle); font-size: 12px; }
+  #winbox-ui-concept .web-dashboard { --expanded: 138px; height: auto; grid-template-rows: var(--status-track) var(--profile-track) var(--expanded) minmax(218px, auto); }
+  #winbox-ui-concept .web-settings { min-height: 430px; }
+  #winbox-ui-concept .source-button { flex: 1; justify-content: space-between; min-width: 0; min-height: 32px; }
+  #winbox-ui-concept [data-source] { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+  #winbox-ui-concept [data-running="true"] .source-button { width: 170px; }
+  #winbox-ui-concept .source-label { display: block; margin-bottom: 4px; font-size: 12px; }
+  #winbox-ui-concept #winbox-config-url { width: 100%; }
+  #winbox-ui-concept .source-actions { justify-content: flex-end; margin-top: 12px; }
+  #winbox-ui-concept .surface-dialog { width: min(85%, 380px); padding: 20px; color: var(--text); background: var(--fill); border: 1px solid var(--stroke); border-radius: 8px; box-shadow: 0 12px 44px #0004; }
+  #winbox-ui-concept .surface-dialog::backdrop { background: #0005; animation: winbox-concept-fade 83ms linear; }
+  #winbox-ui-concept .surface-dialog [data-dialog-content] { margin-top: 14px; }
+  @keyframes winbox-concept-spin { to { transform: rotate(360deg); } }
+  @keyframes winbox-concept-fade { from { opacity: 0; } }
+  @media (max-width: 900px) {
+    #winbox-ui-concept .comparison { grid-template-columns: minmax(0, 1fr); }
+  }
+  @media (max-width: 360px) {
+    #winbox-ui-concept .win-dashboard { --gap: 12px; }
+    #winbox-ui-concept :is(.status-panel, .profile-panel, .mode-panel, .log-panel .card-heading, .log-panel pre) { padding-inline: 14px !important; }
+    #winbox-ui-concept .mode-panel { padding-block: 16px; }
+    #winbox-ui-concept .caption { width: 36px; }
+  }
+  @media (pointer: coarse) {
+    #winbox-ui-concept :is(.segments label, .profile-row button, .action-dock button) { min-height: 40px; }
+    #winbox-ui-concept .action-dock { height: 40px; }
+    #winbox-ui-concept #winbox-config-url { font-size: 16px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    #winbox-ui-concept *, #winbox-ui-concept *::before { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
+    #winbox-ui-concept .led::before { content: none; }
+    #winbox-ui-concept .led svg { filter: none !important; }
+  }
+</style>
+
+<script>
+(() => {
+  const root = document.getElementById('winbox-ui-concept');
+  const theme = root.querySelector('[data-theme]');
+  const scene = root.querySelector('[data-scene]');
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
+  const dialog = root.querySelector('.surface-dialog');
+  const dialogTitle = dialog.querySelector('h2');
+  const dialogContent = dialog.querySelector('[data-dialog-content]');
+  const sourceTemplate = root.querySelector('[data-source-editor]');
+  const copy = {
+    desktop: { idle: 'Standby', offline: 'Offline', starting: 'Starting...', stopping: 'Stopping...', restarting: 'Restarting...', updating: 'Updating...', error: 'Error', start: 'Start', stop: 'Stop', busy: 'Working', settings: 'Settings', home: 'Back to Home', logs: 'Logs', failure: 'Core could not start.', online: { proxy: 'System Proxy', tun: 'TUN adapter', mixed: 'Mixed Routing' } },
+    web: { idle: '已停止', offline: '已停止', starting: '启动中…', stopping: '停止中…', restarting: '重启中…', updating: '更新中…', applying: '切换中…', error: '启动失败', start: '启动', stop: '停止', busy: '处理中', settings: '设置', home: '返回首页', logs: '日志', failure: '无法启动 sing-box，请检查核心和配置。' }
+  };
+  const hosts = Array.from(root.querySelectorAll('[data-view]')).map(node => ({
+    node, web: node.dataset.view === 'web', text: copy[node.dataset.view],
+    running: false, phase: 'idle', operation: '', failNext: false, timer: 0, noteTimer: 0,
+    initialLogs: node.querySelector('[data-log]').textContent
+  }));
+  const [desktop, web] = hosts;
+  let profile = 'Home';
+  let source = 'https://example.net/router.json';
+
+  function move(element, frames, duration, easing) {
+    if (reduceMotion.matches) return Promise.resolve();
+    return element.animate(frames, { duration, easing }).finished.catch(() => {});
+  }
+
+  function showNote(host, text = '', error = false) {
+    const note = host.node.querySelector('[data-feedback]');
+    clearTimeout(host.noteTimer);
+    note.textContent = text;
+    note.toggleAttribute('data-error', error);
+    note.hidden = !text;
+    if (text) host.noteTimer = setTimeout(() => { note.hidden = true; }, error ? 5400 : 3000);
+  }
+
+  function record(host, message, level = 'INFO') {
+    const log = host.node.querySelector('[data-log]');
+    const time = new Date().toLocaleTimeString('en-GB');
+    const lines = (log.textContent + `\n[${time}] [${level}] ${message}`).split('\n');
+    log.textContent = lines.slice(-30).join('\n');
+    log.scrollTop = log.scrollHeight;
+  }
+
+  function draw(host) {
+    const { node, running, phase, operation, text } = host;
+    const status = node.querySelector('.status');
+    const tone = operation ? 'busy' : running ? 'running' : phase === 'error' ? 'error' : 'idle';
+    status.dataset.tone = tone;
+    status.querySelector('[data-status]').textContent = operation ? text[operation] : running ? (host.web ? '运行中' : text.online[node.dataset.mode]) : text[phase];
+    for (const icon of status.querySelectorAll('[data-icon]')) icon.toggleAttribute('hidden', icon.dataset.icon !== tone);
+    node.dataset.running = String(running);
+    node.toggleAttribute('data-busy', !!operation);
+    const service = node.querySelector('[data-service]');
+    service.disabled = !!operation;
+    const shield = service.querySelector('[data-shield-icon]');
+    if (shield) {
+      const showShield = !running && !operation && node.dataset.mode !== 'proxy';
+      shield.toggleAttribute('hidden', !showShield);
+      service.querySelector('[data-service-icon]').hidden = showShield;
+    }
+    service.querySelector('[data-service-text]').textContent = operation ? (operation === 'starting' || operation === 'stopping' ? text[operation].replace(/\.{3}|…/g, '') : text.busy) : running ? text.stop : text.start;
+    for (const el of node.querySelectorAll('[data-traffic]')) el.hidden = !running || (!!operation && el.classList.contains('speed'));
+    for (const el of node.querySelectorAll('[data-idle-only]')) el.hidden = running;
+    node.querySelector('.segments').setAttribute('aria-busy', String(!!operation));
+    for (const el of node.querySelectorAll('.segments input, [data-profile-update], [data-edit], [data-update], [data-profile-dialog]')) el.disabled = !!operation;
+    for (const el of node.querySelectorAll('.side')) {
+      el.inert = !running;
+      el.disabled = !!operation;
+    }
+  }
+
+  function perform(host, operation, nextRunning, after) {
+    if (host.operation) return;
+    host.operation = operation;
+    showNote(host);
+    draw(host);
+    host.timer = setTimeout(() => {
+      host.operation = '';
+      if (operation === 'starting' && host.failNext) {
+        host.failNext = false;
+        host.phase = 'error';
+        showNote(host, host.text.failure, true);
+        record(host, host.text.failure, 'ERROR');
+      } else {
+        host.running = nextRunning;
+        host.phase = 'offline';
+        after?.();
+      }
+      draw(host);
+    }, 700);
+  }
+
+  function setTheme(value) {
+    theme.value = value;
+    root.toggleAttribute('data-dark', value === 'dark');
+    for (const el of root.querySelectorAll('[data-settings-theme]')) el.value = value;
+  }
+
+  function setScene(value) {
+    scene.value = value;
+    for (const host of hosts) {
+      clearTimeout(host.timer);
+      host.running = value === 'running';
+      host.phase = value === 'failure' ? 'error' : 'idle';
+      host.failNext = value === 'failure';
+      host.operation = '';
+      showNote(host);
+      host.node.querySelector('[data-log]').textContent = host.initialLogs;
+      if (host.running) record(host, host.web ? 'sing-box 已启动。' : 'Core started.');
+      if (host.failNext) record(host, host.text.failure, 'ERROR');
+      draw(host);
+    }
+  }
+
+  function rememberPreview() {
+    const choices = { theme: theme.value, scene: scene.value };
+    window.openai?.setWidgetState?.({ modelContent: choices, privateContent: choices }).catch(() => {});
+  }
+
+  function restorePreview(choices = {}) {
+    if (choices.theme === 'dark' || choices.theme === 'light') setTheme(choices.theme);
+    if (Array.from(scene.options).some(option => option.value === choices.scene) && choices.scene !== scene.value) setScene(choices.scene);
+  }
+
+  async function switchPage(host) {
+    const button = host.node.querySelector('[data-settings]');
+    const home = host.node.querySelector('[data-page="home"]');
+    const settings = host.node.querySelector('[data-page="settings"]');
+    const opening = settings.hidden;
+    const from = opening ? home : settings;
+    const to = opening ? settings : home;
+    button.disabled = true;
+    await move(from, [{ opacity: 1 }, { opacity: 0 }], 83, 'linear');
+    from.hidden = true;
+    to.hidden = false;
+    button.setAttribute('aria-label', opening ? host.text.home : host.text.settings);
+    button.querySelector('[data-settings-icon]').toggleAttribute('hidden', opening);
+    button.querySelector('[data-back-icon]').toggleAttribute('hidden', !opening);
+    await move(to, [{ opacity: 0, transform: 'translateY(16px)' }, { opacity: 1, transform: 'translateY(0)' }], 250, 'cubic-bezier(0,0,0,1)');
+    button.disabled = false;
+    button.focus({ preventScroll: true });
+  }
+
+  function openDialog(title, contents) {
+    if (dialog.open) return;
+    dialogTitle.textContent = title;
+    dialogContent.replaceChildren(contents);
+    dialog.showModal();
+    void move(dialog, [{ opacity: 0, transform: 'scale(.95)' }, { opacity: 1, transform: 'scale(1)' }], 250, 'cubic-bezier(0,0,0,1)');
+  }
+
+  async function closeDialog() {
+    if (!dialog.open || dialog.dataset.closing) return;
+    dialog.dataset.closing = 'true';
+    await move(dialog, [{ opacity: 1, transform: 'scale(1)' }, { opacity: 0, transform: 'scale(.95)' }], 167, 'cubic-bezier(1,0,1,1)');
+    dialog.close();
+    delete dialog.dataset.closing;
+  }
+
+  function message(tag, contents) {
+    const element = document.createElement(tag);
+    element.textContent = contents;
+    return element;
+  }
+
+  function updateSource() {
+    perform(web, 'updating', web.running, () => {
+      web.node.querySelector('[data-updated]').textContent = '刚刚';
+      record(web, '远程配置已更新并通过校验。');
+      showNote(web, web.running ? '配置已应用。' : '配置已保存，下次启动时生效。');
+    });
+  }
+
+  function editSource() {
+    openDialog('远程配置', sourceTemplate.content.cloneNode(true));
+    const address = dialogContent.querySelector('input');
+    address.value = source;
+    address.addEventListener('input', () => { address.setCustomValidity(''); });
+    dialogContent.querySelector('[data-editor-save]').addEventListener('click', () => {
+      if (!address.reportValidity()) return;
+      const parsed = new URL(address.value);
+      if (parsed.protocol !== 'https:') {
+        address.setCustomValidity('请输入 HTTPS 配置地址。');
+        address.reportValidity();
+        return;
+      }
+      source = parsed.href;
+      web.node.querySelector('[data-source]').textContent = parsed.host + parsed.pathname;
+      showNote(web, '配置地址已保存。');
+      void closeDialog();
+    });
+    dialogContent.querySelector('[data-editor-update]').addEventListener('click', () => {
+      updateSource();
+      void closeDialog();
+    });
+  }
+
+  function selectProfile(name) {
+    profile = name;
+    desktop.node.querySelector('[data-profile-name]').textContent = profile;
+    for (const item of desktop.node.querySelectorAll('[data-profile]')) item.setAttribute('aria-pressed', String(item.dataset.profile === profile));
+    desktop.node.querySelector('.profile-picker').open = false;
+    record(desktop, `Active profile: ${profile}`);
+  }
+
+  for (const host of hosts) {
+    const { node } = host;
+    node.querySelector('[data-service]').addEventListener('click', () => {
+      const start = !host.running;
+      perform(host, start ? 'starting' : 'stopping', start, () => record(host, host.web ? (start ? 'sing-box 已启动。' : 'sing-box 已停止。') : (start ? 'Core started.' : 'Core stopped.')));
+    });
+    node.querySelector('[data-restart]').addEventListener('click', () => perform(host, 'restarting', true, () => record(host, host.web ? 'sing-box 已重启。' : 'Core restarted.')));
+    node.querySelector('[data-settings]').addEventListener('click', () => { void switchPage(host); });
+    node.querySelector('[data-settings-theme]').addEventListener('change', event => { setTheme(event.target.value); rememberPreview(); });
+    node.querySelector('[data-expand-logs]').addEventListener('click', () => openDialog(host.text.logs, message('pre', node.querySelector('[data-log]').textContent)));
+    node.querySelector('[data-dashboard]').addEventListener('click', () => openDialog('sing-box Dashboard', message('p', host.web ? '节点选择 · Rule / Global' : 'Node selection · Rule / Global')));
+    node.querySelector('.segments').addEventListener('change', event => {
+      const group = event.currentTarget;
+      const option = event.target;
+      group.dataset.index = String(Array.from(group.querySelectorAll('input')).indexOf(option));
+      const restoreFocus = () => requestAnimationFrame(() => {
+        if (document.activeElement === document.body) option.focus({ preventScroll: true });
+      });
+      if (host.web) {
+        const label = `已切换为${option.nextElementSibling.textContent}`;
+        perform(host, 'applying', host.running, () => { record(host, label); showNote(host, label); restoreFocus(); });
+      } else {
+        host.node.dataset.mode = option.value;
+        if (host.running) perform(host, 'restarting', true, () => { record(host, `Mode changed: ${option.value.toUpperCase()}`); restoreFocus(); });
+        else draw(host);
+      }
+    });
+    draw(host);
+  }
+
+  for (const trigger of web.node.querySelectorAll('[data-edit]')) trigger.addEventListener('click', editSource);
+  web.node.querySelector('[data-autostart]').addEventListener('change', event => {
+    const row = web.node.querySelector('[data-delay-row]');
+    const expanded = event.currentTarget.checked;
+    row.dataset.expanded = String(expanded);
+    row.inert = !expanded;
+  });
+  web.node.querySelector('[data-update]').addEventListener('click', updateSource);
+  const profilePicker = desktop.node.querySelector('.profile-picker');
+  for (const item of profilePicker.querySelectorAll('[data-profile]')) item.addEventListener('click', () => selectProfile(item.dataset.profile));
+  root.addEventListener('click', event => { if (!profilePicker.contains(event.target)) profilePicker.open = false; });
+  profilePicker.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || !profilePicker.open) return;
+    profilePicker.open = false;
+    profilePicker.querySelector('summary').focus();
+  });
+  desktop.node.querySelector('[data-profile-dialog]').addEventListener('click', () => {
+    const choices = document.createDocumentFragment();
+    for (const name of ['Home', 'Travel']) {
+      const option = message('button', name);
+      option.type = 'button';
+      option.addEventListener('click', () => { selectProfile(name); void closeDialog(); });
+      choices.append(option, '\n');
+    }
+    openDialog('Manage profiles', choices);
+  });
+  desktop.node.querySelector('[data-profile-update]').addEventListener('click', event => {
+    const button = event.currentTarget;
+    perform(desktop, 'updating', desktop.running, () => {
+      button.querySelector('span').textContent = 'Just now';
+      record(desktop, `Profile updated: ${profile}`);
+    });
+  });
+  dialog.querySelector('[data-dialog-close]').addEventListener('click', () => { void closeDialog(); });
+  dialog.addEventListener('cancel', event => { event.preventDefault(); void closeDialog(); });
+  theme.addEventListener('change', () => { setTheme(theme.value); rememberPreview(); });
+  scene.addEventListener('change', () => { setScene(scene.value); rememberPreview(); });
+  setTheme(matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+  restorePreview(window.openai?.widgetState?.privateContent);
+  window.addEventListener('openai:set_globals', event => restorePreview(event.detail?.globals?.widgetState?.privateContent));
+})();
+</script>

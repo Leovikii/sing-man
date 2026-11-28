@@ -1,3 +1,9 @@
 /js/*.user.js
 .claude
-shell/sm.sh 
+shell/sm.sh
+.build-tools/
+node_modules/
+dist/
+target/
+test-results/
+desktop/src-tauri/gen/

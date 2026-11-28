@@ -1,0 +1,11 @@
+{
+  "name": "sing-man",
+  "private": true,
+  "packageManager": "pnpm@11.25.0",
+  "engines": { "node": ">=22.18.0" },
+  "scripts": {
+    "test": "pnpm --filter sing-ui test && pnpm --filter sing-man-desktop test",
+    "build:desktop": "pnpm --filter sing-man-desktop build",
+    "build:review": "cd desktop && node frontend/node_modules/@tauri-apps/cli/tauri.js build --no-bundle --config src-tauri/tauri.review.conf.json --target x86_64-pc-windows-msvc -- --locked"
+  }
+}

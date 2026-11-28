@@ -1,0 +1,39 @@
+{
+  "name": "sing-ui",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/frontend.tsx",
+    "./theme": "./src/ui/theme.ts",
+    "./styles.css": "./src/styles.css",
+    "./motion": "./src/ui/motion.ts",
+    "./dashboard": "./src/ui/Dashboard.tsx",
+    "./dialog": "./src/ui/ProductDialog.tsx",
+    "./chrome": "./src/ui/WindowTitleBar.tsx",
+    "./settings": "./src/ui/SettingsLayout.tsx"
+  },
+  "packageManager": "pnpm@11.25.0",
+  "engines": { "node": ">=22.18.0" },
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "check": "tsc --noEmit",
+    "test": "node --test tests/*.test.mjs",
+    "build": "pnpm check && vite build",
+    "preview": "vite preview --host 127.0.0.1"
+  },
+  "dependencies": {
+    "@fluentui/react-charts": "9.3.25",
+    "@fluentui/react-components": "9.74.7",
+    "@fluentui/react-icons": "2.0.341",
+    "react": "19.3.0",
+    "react-dom": "19.3.0"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.1.1",
+    "typescript": "5.9.3",
+    "vite": "8.3.0"
+  }
+}

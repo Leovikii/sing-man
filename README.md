@@ -2,6 +2,8 @@
 
 A single-file, modular toolkit for Debian/Ubuntu servers and OpenWrt 25+ (APK). Manage Sing-box, its configuration and service, and the management script. Debian/Ubuntu also provides UFW, TCP tuning and system updates.
 
+Sing Man is the app name across platforms. About and download titles identify the operating system. Release assets also identify the target architecture. See the [Windows review build](desktop/README.md) and the [migration plan](DEVELOPMENT_PLAN.md). The installation instructions below are for the shell release.
+
 ## Quick install
 
 ```sh

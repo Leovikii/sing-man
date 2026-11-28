@@ -1,0 +1,29 @@
+.dashboard-page {
+  --dashboard-gap: 24px;
+  --expanded-row: calc((100% - 3 * var(--dashboard-gap)) / 4);
+  --status-row: 58px;
+  --profile-row: var(--expanded-row);
+  display: grid;
+  grid-template-rows: var(--status-row) var(--profile-row) var(--expanded-row) minmax(0, 1fr);
+  width: 100%;
+  height: 100%;
+  gap: var(--dashboard-gap);
+}
+
+.dashboard-running {
+  --status-row: var(--expanded-row);
+  --profile-row: 58px;
+}
+
+.dashboard-page[data-appearance='desktop'] {
+  --expanded-row: max(126px, calc((100% - 3 * var(--dashboard-gap)) / 4));
+  grid-template-rows: var(--status-row) var(--profile-row) var(--expanded-row) minmax(64px, 1fr);
+}
+
+.settings-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.settings-stack > .settings-card { flex: none; }
