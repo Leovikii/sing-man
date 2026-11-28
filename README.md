@@ -1,25 +1,25 @@
-# Sing-Man
+# Sing Man
 
 A single-file, modular toolkit for Debian/Ubuntu servers and OpenWrt 25+ (APK). Manage Sing-box, its configuration and service, and the management script. Debian/Ubuntu also provides UFW, TCP tuning and system updates.
 
 ## Quick install
 
 ```sh
-curl -fsSL https://github.com/Leovikii/Sing-Man/releases/latest/download/sm.sh -o sm.sh && bash sm.sh
+curl -fsSL https://github.com/Leovikii/sing-man/releases/latest/download/sm.sh -o sm.sh && bash sm.sh
 ```
 
 ```sh
-wget -qO sm.sh https://github.com/Leovikii/Sing-Man/releases/latest/download/sm.sh && bash sm.sh
+wget -qO sm.sh https://github.com/Leovikii/sing-man/releases/latest/download/sm.sh && bash sm.sh
 ```
 
 For CDN-accelerated downloads, use the same Action-built Release asset through the third-party `gh-proxy.com` CDN:
 
 ```sh
-wget -O sm.sh https://gh-proxy.com/https://github.com/Leovikii/Sing-Man/releases/latest/download/sm.sh && bash sm.sh
+wget -O sm.sh https://gh-proxy.com/https://github.com/Leovikii/sing-man/releases/latest/download/sm.sh && bash sm.sh
 ```
 
 ```sh
-curl -fsSL https://gh-proxy.com/https://github.com/Leovikii/Sing-Man/releases/latest/download/sm.sh -o sm.sh && bash sm.sh
+curl -fsSL https://gh-proxy.com/https://github.com/Leovikii/sing-man/releases/latest/download/sm.sh -o sm.sh && bash sm.sh
 ```
 
 These links download the latest published Release. The generated `shell/sm.sh` is not committed to the repository, so jsDelivr's repository-file URLs cannot serve the complete script.
@@ -28,7 +28,7 @@ For OpenWrt, install Bash and the HTTPS downloader first (run as root):
 
 ```sh
 apk update && apk add bash curl ca-bundle
-curl -fsSL https://github.com/Leovikii/Sing-Man/releases/latest/download/sm.sh -o /tmp/sm.sh && bash /tmp/sm.sh
+curl -fsSL https://github.com/Leovikii/sing-man/releases/latest/download/sm.sh -o /tmp/sm.sh && bash /tmp/sm.sh
 ```
 
 On first run the script copies itself to `/usr/local/bin/sm.sh` on Debian/Ubuntu or `/usr/bin/sm.sh` on OpenWrt. After that, just type:

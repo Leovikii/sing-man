@@ -153,7 +153,7 @@ self::check_update() {
         return 0
     fi
 
-    local download_url="https://github.com/Leovikii/Sing-Man/releases/download/v${target_version}/sm.sh"
+    local download_url="https://github.com/Leovikii/sing-man/releases/download/v${target_version}/sm.sh"
     local checksum_url="${download_url}.sha256"
     local api_asset_sha
     api_asset_sha=$(echo "$api_resp" | jq -r --arg tag "v${target_version}" '
