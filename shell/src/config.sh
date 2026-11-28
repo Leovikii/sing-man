@@ -3,10 +3,10 @@
 # ==============================================================================
 
 SCRIPT_NAME="sm.sh"
-SCRIPT_VERSION="3.3.1"
+SCRIPT_VERSION="3.3.2"
 PLATFORM=""
 INSTALL_PATH="/usr/local/bin/$SCRIPT_NAME"
-SCRIPT_UPDATE_URL="https://api.github.com/repos/Leovikii/Sing-Man/releases"
+SCRIPT_UPDATE_URL="https://api.github.com/repos/Leovikii/sing-man/releases"
 SAGERNET_GPG_FINGERPRINT="2C317FBD5D886B4E89BAE8DA6D9152172A2B2F0C"
 
 STATE_DIR="/var/lib/sm"
