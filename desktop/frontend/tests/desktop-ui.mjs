@@ -147,7 +147,7 @@ const fixture = (scenario, dashboardUrl, systemLanguage = 'en') => {
   const emit = (event, payload) => window.__TAURI_INTERNALS__.invoke('plugin:event|emit', { event, payload })
   const calls = []
   const profileMutations = []
-  const version = '3.0.1-test.18'
+  const version = '3.0.1-test.19'
   const addIds = []
   window.desktopTest = { calls, emit, profileMutations, addIds, state }
   mockWindows('main')
@@ -698,7 +698,7 @@ try {
   await review.getByRole('button', { name: 'Settings', exact: true }).click()
   await review.getByRole('tab', { name: 'Application', exact: true }).click()
   const reviewVersion = review.locator('.setting-row').filter({ hasText: 'App version' })
-  await reviewVersion.getByText('3.0.1-test.18', { exact: true }).waitFor()
+  await reviewVersion.getByText('3.0.1-test.19', { exact: true }).waitFor()
   assert.equal(await review.evaluate(() => window.desktopTest.calls.includes('check_program_update')), false)
   await review.close()
   console.log('PASS standalone review displays the application version without an update check')
@@ -1119,6 +1119,7 @@ try {
   await expectProfileLayout(webSheet.getByRole('region', { name: 'Remote configuration' }))
   assert.equal(await webPage.title(), 'Sing Man')
   await webSheet.getByRole('button', { name: 'Settings', exact: true }).click()
+  assert.match(await webPage.getByRole('tablist').ariaSnapshot(), /tab "Configuration"[\s\S]*tab "Application"[\s\S]*tab "Logs"/)
   const webSettings = webPage.getByRole('tabpanel', { name: 'Configuration' })
   await webSettings.getByRole('button', { name: 'Preview' }).click()
   const webPreviewDialog = webPage.getByRole('dialog', { name: 'Preview', exact: true })

@@ -385,8 +385,8 @@ export function SettingsWorkspace({ view: tab, onTab, onBack, notice, children }
         if (data.value === 'profiles' || data.value === 'logs' || data.value === 'app') onTab(data.value)
       }} aria-label={t("Settings sections")}>
         <Tab value="profiles" id={panelId + '-profiles'} aria-controls={panelId}>{t("Configuration")}</Tab>
-        <Tab value="logs" id={panelId + '-logs'} aria-controls={panelId}>{t("Logs")}</Tab>
         <Tab value="app" id={panelId + '-app'} aria-controls={panelId}>{t("Application")}</Tab>
+        <Tab value="logs" id={panelId + '-logs'} aria-controls={panelId}>{t("Logs")}</Tab>
       </TabList>
     </div>
     {notice && <div className="service-inline-status">{notice}</div>}

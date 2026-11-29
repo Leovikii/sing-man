@@ -4,6 +4,7 @@ shell/sm.sh
 .build-tools/
 node_modules/
 dist/
+/output/
 target/
 test-results/
 desktop/src-tauri/gen/
