@@ -2,35 +2,15 @@
 @import "sing-ui/styles.css" layer(shared-ui);
 
 :root {
-  --accent-color: #0090ff;
-  --accent-color-rgb: 0, 144, 255;
-  --status-error: #e11d48;
-  --status-warning: #925400;
-  --status-standby: #7e22ce;
-  --status-offline: #4b5563;
-  --status-mixed: #c026d3;
-  --status-tun: #2563eb;
-  --status-proxy: #087f5b;
-  --status-default: #374151;
   --winbox-control-border: rgba(0, 0, 0, .10);
   --winbox-control-border-hover: rgba(0, 0, 0, .18);
   --winbox-control-fill: rgba(0, 0, 0, .02);
   --winbox-control-fill-hover: rgba(0, 0, 0, .06);
-  --layout-curve: cubic-bezier(.55,.55,0,1);
-  --enter-curve: cubic-bezier(0,0,0,1);
   font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   color-scheme: light;
 }
 
 .dark {
-  --status-error: #f4a7b0;
-  --status-warning: #fcd575;
-  --status-standby: #b4a2cc;
-  --status-offline: #9e9e9e;
-  --status-mixed: #c5a3bf;
-  --status-tun: #89c3eb;
-  --status-proxy: #7ebeab;
-  --status-default: #f0f0f0;
   --winbox-control-border: rgba(255, 255, 255, .08);
   --winbox-control-border-hover: rgba(255, 255, 255, .16);
   --winbox-control-fill: rgba(255, 255, 255, .025);
@@ -42,104 +22,23 @@
 html, body, #app { width: 100%; height: 100%; margin: 0; }
 body { overflow: hidden; background: transparent; user-select: none; }
 button, input, textarea { font: inherit; }
-input, textarea, .selectable, .inline-log-content, .full-log-content { user-select: text; }
+input, textarea, .selectable, .full-log-content { user-select: text; }
 
 #app > .winbox-provider { height: 100%; }
 html[data-ui-ready]:not([data-native-mica]) { background: #f3f3f3; }
 html.dark[data-ui-ready]:not([data-native-mica]) { background: #202020; }
 .winbox-provider.winbox-provider { background: transparent; color: var(--colorNeutralForeground1); }
 .winbox-shell { position: relative; display: flex; flex-direction: column; width: 100%; height: 100%; overflow: hidden; background: transparent; box-shadow: none; border-radius: 0; }
-.winbox-titlebar { position: relative; z-index: 10; display: flex; flex: 0 0 48px; align-items: center; justify-content: space-between; padding-left: 16px; background: transparent; }
-.winbox-drag-region { display: flex; flex: 1; align-items: center; min-width: 0; height: 100%; gap: 10px; color: var(--colorNeutralForeground1); font-size: 14px; font-weight: 600; }
-.winbox-logo { width: 16px; height: 16px; opacity: .9; }
-.winbox-window-actions { display: flex; flex: 0 0 auto; height: 48px; }
-button.winbox-window-button { position: relative; flex: 0 0 48px; width: 48px; min-width: 48px; max-width: 48px; height: 48px; min-height: 48px; max-height: 48px; padding: 0; border: 0; border-radius: 0; background: transparent; color: var(--colorNeutralForeground3); transition: background-color 167ms cubic-bezier(0, 0, 0, 1), color 167ms cubic-bezier(0, 0, 0, 1); }
-button.winbox-window-button:hover:not(:disabled) { background-color: color-mix(in srgb, var(--colorNeutralForeground1) 8%, transparent); color: var(--colorNeutralForeground1); }
-button.winbox-window-button:focus-visible { outline: 2px solid var(--colorStrokeFocus2); outline-offset: -3px; z-index: 1; }
-.winbox-window-button svg { width: 16px; height: 16px; }
-button.winbox-close-button:hover:not(:disabled) { background-color: rgba(220, 38, 38, .9); color: white; }
-button.winbox-close-button { --colorNeutralForeground2BrandHover: #ffffff; --colorNeutralForeground2BrandPressed: #ffffff; }
-.update-dot { position: absolute; top: 14px; right: 14px; width: 6px; height: 6px; border-radius: 50%; background: var(--accent-color); box-shadow: 0 0 5px rgba(var(--accent-color-rgb), .8); }
 .winbox-page-frame { position: relative; flex: 1; width: 100%; min-height: 0; overflow: hidden; }
-.winbox-page { position: absolute; inset: 0; width: 100%; height: 100%;  }
-.page-loading { display: grid; place-items: center; width: 100%; height: 100%; color: var(--colorNeutralForeground3); }
+.full-log-content { padding: 0 24px 24px; color: var(--colorNeutralForeground2); font: 12px/1.5 "Cascadia Mono", "Cascadia Code", Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 
-.dashboard-page { justify-items: center; align-items: stretch; transition: grid-template-rows 333ms cubic-bezier(.55,.55,0,1); padding: 24px; overflow: hidden auto; }
-.dashboard-card, .settings-card { width: 100%; max-width: 416px; border: 1px solid var(--colorNeutralStrokeAlpha); border-radius: var(--borderRadiusXLarge); background: var(--colorNeutralBackgroundAlpha2); color: var(--colorNeutralForeground1); }
-
-.status-card { display: flex; min-height: 0; flex-direction: column; padding: 16px 24px; overflow: hidden; transition: padding 250ms cubic-bezier(.55, .55, 0, 1); }
-.status-card-running { padding: 24px 24px 8px; }
-.status-card-idle { height: auto; justify-content: center; padding-block: 0; }
-.card-heading { flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 26px; }
-.status-heading { align-items: center; }
-.status-label, .section-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.status-label, .section-title > span { font-size: 14px; line-height: 20px; font-weight: 600; }
-.status-led { position: relative; display: grid; place-items: center; flex: 0 0 16px; width: 16px; height: 16px; }
-.status-led-icon { position: relative; z-index: 1; width: 16px; height: 16px; transition: filter 500ms cubic-bezier(.4,0,.2,1); }
-.status-label > span:last-child { position: relative; z-index: 1; }
-.status-led::before { content: ''; position: absolute; inset: 0; background: currentColor; transform: scale(3); filter: blur(6px); opacity: 0; pointer-events: none; transition: opacity 1000ms cubic-bezier(.4,0,.2,1); }
-.status-led-active::before { opacity: .4; }
-.status-led-active .status-led-icon { filter: drop-shadow(0 0 6px currentColor); }
-@media (prefers-reduced-motion: reduce), (forced-colors: active) {
-  .status-led::before { content: none; }
-  .status-led-active .status-led-icon { filter: none; }
-}
-.status-led-spin { animation: winbox-spin .9s linear infinite; }
-.speed-readout { display: grid; width: 104px; gap: 2px; color: var(--colorNeutralForeground2); font: 400 12px/16px "Cascadia Mono", Consolas, monospace; }
-.speed-readout span { display: flex; align-items: center; justify-content: flex-end; gap: 5px; }
-.speed-readout span:first-child { color: var(--colorPaletteGreenForeground1); }
-.speed-readout span:last-child { color: var(--colorPaletteBlueForeground2); }
-.status-chart-wrap { position: relative; flex: 1; min-height: 0; opacity: .82; animation: content-fade 250ms cubic-bezier(.55, .55, 0, 1); }
-.speed-chart { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
-.speed-chart > div { width: 100%; height: 100%; }
-.speed-chart svg { width: 100%; height: 100%; }
-
-
-
-.controls-card { display: flex; min-height: 0; flex-direction: column; justify-content: space-between; padding: 24px; }
-.mode-row { display: flex; align-items: center; gap: 8px; }
-.mode-row .section-title { flex: 1 1 33%; }
-.mode-selector { position: relative; display: flex; flex: 2 1 67%; min-width: 0; gap: 2px; padding: 3px; overflow: hidden; border: 1px solid var(--colorNeutralStroke2); border-radius: var(--borderRadiusMedium); background: var(--colorNeutralBackground3); }
-.mode-selector::before { position: absolute; inset: 3px auto 3px 3px; width: calc((100% - 10px) / 3); box-sizing: border-box; border: 1px solid var(--colorNeutralStroke1); border-radius: var(--borderRadiusMedium); background: var(--colorNeutralBackground1); box-shadow: var(--shadow2); content: ''; pointer-events: none; transition: transform 250ms cubic-bezier(.55, .55, 0, 1); }
-
-.mode-selector[data-selected="tun"]::before { transform: translateX(calc(100% + 2px)); }
-.mode-selector[data-selected="mixed"]::before { transform: translateX(calc(200% + 4px)); }
-.mode-option.mode-option { position: relative; z-index: 1; display: flex; flex: 1; align-items: center; justify-content: center; min-width: 0; min-height: 28px; padding: 0 4px; border-radius: 4px; color: var(--colorNeutralForeground3); font-size: 12px; line-height: 16px; letter-spacing: normal; text-transform: none; transition: color 167ms cubic-bezier(0, 0, 0, 1); }
-.mode-option:hover { color: var(--colorNeutralForeground1); }
-.mode-option:has(:checked) { color: var(--colorNeutralForeground1); }
-.mode-label.mode-label { padding: 0; margin: 0; color: inherit; font-size: 12px; line-height: 16px; font-weight: 400; }
-.mode-option:has(:focus-visible) { outline: 2px solid var(--colorStrokeFocus2); outline-offset: -2px; }
-.mode-radio-indicator.mode-radio-indicator { display: none; }
-/* v2.8 dock: full-width Start contracts to the centre; side actions enter.
-   Stable slots prevent content widths from changing the card's geometry. */
-.control-actions { position: relative; display: flex; justify-content: space-between; width: 100%; height: 36px; flex-shrink: 0; }
-.control-side { width: calc((100% - 16px) / 3); opacity: 0; transform: scale(.8) translateY(10px); pointer-events: none; transition: opacity 167ms linear, transform 333ms cubic-bezier(.55,.55,0,1); }
-.control-side > button { width: 100%; }
-.control-actions-running .control-side { opacity: 1; transform: none; pointer-events: auto; }
-.control-actions > button { position: absolute; left: 0; width: 100%; transition: left 333ms cubic-bezier(.55,.55,0,1), width 333ms cubic-bezier(.55,.55,0,1); }
-.control-actions-running > button { left: calc((100% + 8px) / 3); width: calc((100% - 16px) / 3); }
-.control-actions .winbox-control-button { min-width: 0; padding-inline: 4px; white-space: nowrap; }
-.dashboard-card { background: var(--colorNeutralBackground2); }
-
-.logs-card { display: flex; flex: 1 1 0; flex-direction: column; min-height: 0; overflow: hidden; }
-.logs-heading { flex: 0 0 auto; padding: 24px 24px 12px; }
-.logs-scroll-area { flex: 1; min-height: 0; }
-.inline-log-content, .full-log-content { padding: 0 24px 24px; color: var(--colorNeutralForeground2); font: 12px/1.5 "Cascadia Mono", "Cascadia Code", Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
-
-.settings-page { width: 100%; height: 100%; overflow: hidden; }
 .settings-scroll { width: 100%; height: 100%; }
-.settings-content { padding: 16px 16px 112px; }
-html[data-native-mica] .dashboard-card, html[data-native-mica] .settings-card { background: #ffffff80; border-color: #0000000f; }
-html.dark[data-native-mica] .dashboard-card, html.dark[data-native-mica] .settings-card { background: #3a3a3a4c; border-color: #00000019; }
-.settings-card { max-width: none; padding: 20px; }
-.settings-section-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
-.settings-section-heading > span { display: flex; align-items: center; gap: 8px; color: var(--colorNeutralForeground1); }
-.settings-section-heading svg { flex: 0 0 16px; width: 16px; height: 16px; color: var(--colorNeutralForeground2); }
-.settings-section-heading > span { font-size: 14px; line-height: 20px; font-weight: 600; }
+.settings-content { width: min(760px, 100%); margin-inline: auto; padding: 16px; }
+.editor-reset-confirm { flex: 0 0 auto; }
+.editor-reset-actions { margin-block-start: 8px; }
+html[data-native-mica] .settings-card { background: #ffffff80; border-color: #0000000f; }
+html.dark[data-native-mica] .settings-card { background: #3a3a3a4c; border-color: #00000019; }
 .section-title svg { flex: 0 0 16px; width: 16px; height: 16px; color: var(--colorNeutralForeground2); }
-.setting-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 40px; padding: 4px 0; font-size: 12px; }
-.setting-label { color: var(--colorNeutralForeground1); font-size: 14px; line-height: 20px; font-weight: 400; }
-.setting-control { display: flex; flex: 0 0 auto; align-items: center; justify-content: flex-end; min-width: 0; }
 .setting-inline, .version-row { display: flex; align-items: center; gap: 8px; }
 .version-row > span { color: var(--colorNeutralForeground2); font-size: 12px; }
 .setting-select { width: 112px; min-width: 112px; }
@@ -148,6 +47,8 @@ html.dark[data-native-mica] .dashboard-card, html.dark[data-native-mica] .settin
 .progress-action { display: flex; flex-direction: column; justify-content: center; gap: var(--spacingVerticalXS); width: 112px; min-height: 32px; color: var(--colorNeutralForeground2); font-size: var(--fontSizeBase200); }
 .progress-action-bar { width: 100%; }
 .progress-action > span { text-align: center; font-variant-numeric: tabular-nums; }
+.update-control { display: grid; justify-items: end; gap: 4px; }
+.update-control [role="status"] { color: var(--colorNeutralForeground2); font-size: var(--fontSizeBase200); }
 
 /* Official controls retain their state, focus and disabled styles. Product classes
    set density and layout on public root/slots only. */
@@ -156,12 +57,11 @@ button.winbox-subtle-button {
   min-width: 0; border-radius: var(--borderRadiusMedium); font-weight: var(--fontWeightRegular);
 }
 button.winbox-small-button { min-height: 28px; padding-block: 0; }
-button.winbox-control-button, button.winbox-dialog-button { min-height: 36px; }
+button.winbox-dialog-button { min-height: 36px; }
 button.winbox-icon-button, button.winbox-dialog-close { width: 32px; min-width: 32px; height: 32px; padding: 0; }
 
 button.danger-icon-button:hover:not(:disabled) { color: var(--colorPaletteRedForeground1); background: var(--colorPaletteRedBackground1); }
 button.setting-action-button { min-width: 80px; }
-button.update-action-button { width: 112px; min-width: 112px; min-height: 32px; height: auto; white-space: normal; }
 .winbox-dropdown.winbox-dropdown { min-width: 0; border-radius: 4px; }
 .winbox-dropdown.setting-select { width: 112px; min-width: 112px; }
 /* Fluent's root owns the control border, interaction states and focus underline.
@@ -231,10 +131,9 @@ button.update-action-button { width: 112px; min-width: 112px; min-height: 32px; 
 .loading-panel, .empty-panel { display: flex; align-items: center; justify-content: center; min-height: 160px; gap: 10px; color: var(--colorNeutralForeground3); }
 .empty-panel { flex-direction: column; }
 
-
 .editor-dialog.editor-dialog { height: min(70vh, 720px); }
 .editor-dialog .product-dialog-body.product-dialog-body { height: 100%; }
-.editor-dialog .product-dialog-content.product-dialog-content { overflow: hidden; }
+.editor-dialog .editor-panel { min-block-size: 72px; }
 .editor-tabs { align-self: flex-start; flex-shrink: 0; }
 .editor-panel { display: flex; flex: 1 1 auto; min-height: 0; width: 100%; }
 .mirror-dialog .editor-panel { flex: 0 0 96px; }
@@ -267,10 +166,6 @@ button.update-action-button { width: 112px; min-width: 112px; min-height: 32px; 
 @keyframes winbox-spin { to { transform: rotate(360deg); } }
 
 @media (max-width: 360px) {
-  .dashboard-page { --dashboard-gap: 12px; padding: 16px; }
-  .dashboard-card:not(.logs-card) { padding-right: 16px; padding-left: 16px; }
-  .logs-heading, .inline-log-content { padding-right: 16px; padding-left: 16px; }
-  .setting-row { gap: 8px; }
   .version-row { gap: 5px; }
 }
 
@@ -280,25 +175,15 @@ button.update-action-button { width: 112px; min-width: 112px; min-height: 32px; 
 
 @media (forced-colors: active) {
   html[data-ui-ready] { background: Canvas !important; }
-  .dashboard-card, .settings-card, .product-dialog, .profile-edit-row { border: 1px solid CanvasText; box-shadow: none; }
-  .status-led { forced-color-adjust: auto; background: transparent; }
-  .mode-selector.mode-selector::before { background: Highlight; border-color: Highlight; forced-color-adjust: none; }
-  .mode-option:has(:checked) { color: HighlightText; forced-color-adjust: none; }
+  .settings-card, .product-dialog, .profile-edit-row { border: 1px solid CanvasText; box-shadow: none; }
 }
 
 /* Content must remain usable when text scaling exceeds the original compact layout. */
-.setting-label { min-width: 0; }
 .version-row { flex-wrap: wrap; justify-content: flex-end; }
 .version-row > span { overflow-wrap: anywhere; }
-.setting-control { max-width: 62%; }
 .expand-content { overflow: hidden; }
 .app-toast-body { min-width: 0; max-height: min(35vh, 240px); overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; }
 .editor-input.editor-input { min-height: 0; max-height: none; font-family: var(--fontFamilyMonospace); font-size: 12px; line-height: 18px; }
-@media (max-width: 360px) {
-  .settings-card { padding: 16px; }
-  .setting-row { flex-wrap: wrap; }
-  .setting-control { max-width: 100%; margin-left: auto; }
-}
 
 .mirror-controls { gap: 0; }
 .mirror-edit { width: 0; overflow: hidden; opacity: 0; transition: width 250ms cubic-bezier(.55,.55,0,1), opacity 167ms linear; }
@@ -307,8 +192,6 @@ button.update-action-button { width: 112px; min-width: 112px; min-height: 32px; 
 /* Fluent elevation tokens on public roots; keyboard focus keeps its own shadow. */
 :is(button.winbox-secondary-button, button.winbox-primary-button, button.winbox-danger-button):not(:disabled):not(:focus) { box-shadow: var(--shadow2); }
 :is(button.winbox-secondary-button, button.winbox-primary-button, button.winbox-danger-button):active:not(:disabled):not(:focus) { box-shadow: none; }
-.mode-option:has(:disabled) { color: var(--colorNeutralForegroundDisabled); }
-.mode-selector:has(:disabled)::before { box-shadow: none; background: var(--colorNeutralBackgroundDisabled); }
 @media (forced-colors: active) {
   :is(button.winbox-secondary-button, button.winbox-primary-button, button.winbox-danger-button):not(:focus), .winbox-dropdown { box-shadow: none; }
 }
@@ -326,10 +209,5 @@ button.update-action-button { width: 112px; min-width: 112px; min-height: 32px; 
 
 /* Official Octicons brand mark; inherit Fluent button state colors. */
 .github-icon { display: inline-block; width: 16px; height: 16px; background-color: currentColor; mask: url("./assets/github.svg") center / contain no-repeat; }
-
-button.update-available:not(:disabled) { color: var(--colorBrandForeground1); }
-@media (forced-colors: active) {
-  button.update-available:not(:disabled) { color: ButtonText; }
-}
 
 .winbox-admin-status { display: inline-flex; color: var(--colorNeutralForeground3); }

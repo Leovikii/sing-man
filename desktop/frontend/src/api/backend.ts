@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import type { ConfigurationPreview } from 'sing-ui'
+import type { Locale } from 'sing-ui/language'
 
 export interface ProfileDto {
   id: string
@@ -42,11 +43,6 @@ export interface InitDataDto {
   logLevel: string
   logToFile: boolean
   closeBehavior: string
-}
-
-export interface TrafficUpdateDto {
-  upload: number
-  download: number
 }
 
 export interface StateSyncDto {
@@ -99,8 +95,11 @@ const invokeText = async (command: string, args?: Record<string, unknown>): Prom
 }
 
 export const getInitData = () => invokeOrThrow<InitDataDto>('get_init_data')
+export const GetSystemUiLanguage = () => invokeOrThrow<Locale>('get_system_ui_language')
 export const ReadProfileConfiguration = (id: string) =>
   invokeOrThrow<ConfigurationPreview | null>('read_profile_configuration', { id })
+export const GetUnrestrictedPorts = (id: string) => invokeOrThrow<boolean | null>('get_unrestricted_ports', { id })
+export const SetUnrestrictedPorts = (id: string, enabled: boolean) => invokeOrThrow<void>('set_unrestricted_ports', { id, enabled })
 export const RecoverSystemProxy = () => invokeOrThrow<void>('recover_system_proxy')
 
 export const getOverride = (name: OverrideName) =>
@@ -187,6 +186,7 @@ export const getProductVersion = () =>
 
 export const OpenDashboard = () =>
   invokeOrThrow<void>('open_dashboard')
+export const GetDashboardPanel = () => invokeOrThrow<string | null>('get_dashboard_panel')
 
 export const BrowserOpenURL = (url: string) =>
   invokeOrThrow<void>('open_url', { url })

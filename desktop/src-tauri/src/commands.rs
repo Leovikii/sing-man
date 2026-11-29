@@ -296,6 +296,16 @@ pub fn get_product_version(app: AppHandle) -> String {
     app.package_info().version.to_string()
 }
 
+#[tauri::command]
+pub fn get_system_ui_language() -> &'static str {
+    use windows::Win32::Globalization::GetUserDefaultUILanguage;
+    if unsafe { GetUserDefaultUILanguage() } & 0x03ff == 0x04 {
+        "zh-Hans"
+    } else {
+        "en"
+    }
+}
+
 fn program_updates_enabled(app: &AppHandle) -> bool {
     app.config().bundle.active
 }
@@ -372,6 +382,148 @@ fn read_profile_preview(
         filename: format!("{id}.json"),
         content,
     }))
+}
+
+const UNRESTRICTED_PORTS: &str = "unrestricted_ports";
+
+fn unrestricted_ports(profile: &Profile) -> bool {
+    profile
+        .extra
+        .get(UNRESTRICTED_PORTS)
+        .and_then(Value::as_bool)
+        == Some(true)
+}
+
+#[tauri::command]
+pub async fn get_unrestricted_ports(
+    id: String,
+    storage: State<'_, Storage>,
+) -> Result<Option<bool>, AppError> {
+    let storage = storage.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let snapshot = storage.load().map_err(|_| AppError::storage_load())?;
+        let Some(profile) = snapshot.profiles.iter().find(|profile| profile.id == id) else {
+            return Ok(None);
+        };
+        if unrestricted_ports(profile) {
+            return Ok(Some(true));
+        }
+        let Some(preview) = read_profile_preview(&storage, &id)? else {
+            return Ok(None);
+        };
+        Ok(serde_json::from_str(&preview.content)
+            .ok()
+            .filter(crate::port_scope::supported)
+            .map(|_| false))
+    })
+    .await
+    .map_err(|_| AppError::operation_failed())?
+}
+
+#[tauri::command]
+pub async fn set_unrestricted_ports(
+    app: AppHandle,
+    id: String,
+    enabled: bool,
+    storage: State<'_, Storage>,
+    runtime: State<'_, RuntimeState>,
+) -> Result<(), AppError> {
+    let _operation = runtime.core_operation(&app).await;
+    let previous = storage.load().map_err(|_| AppError::storage_load())?;
+    if previous.state.active_id != id {
+        return Err(AppError::invalid_input(
+            "The active profile changed. Try again.",
+        ));
+    }
+    let mut next = previous.clone();
+    let profile = next
+        .profiles
+        .iter_mut()
+        .find(|profile| profile.id == id)
+        .ok_or_else(|| AppError::invalid_input("Profile is missing"))?;
+    if unrestricted_ports(profile) == enabled {
+        return Ok(());
+    }
+    if enabled {
+        profile
+            .extra
+            .insert(UNRESTRICTED_PORTS.to_owned(), Value::Bool(true));
+    } else {
+        profile.extra.remove(UNRESTRICTED_PORTS);
+    }
+    let source = active_profile_path(&next, storage.paths())?;
+    let core_dir = &storage.paths().core_dir;
+    let candidate = build_runtime_config(&source, &next)?;
+    check_runtime_candidate(core_dir, &candidate)?;
+
+    let running_config = if runtime.core().await.is_some() {
+        let bytes =
+            fs::read(core_dir.join("config.json")).map_err(|_| AppError::operation_failed())?;
+        let original: Value =
+            serde_json::from_slice(&bytes).map_err(|_| AppError::operation_failed())?;
+        let _ = app.emit("core-restarting", ());
+        let stopped = stop_core_impl(&app, &runtime).await;
+        if stopped.starts_with("Error") {
+            let _ = app.emit("status", runtime.core().await.is_some());
+            return Err(AppError::detailed("core_stop_failed", stopped));
+        }
+        Some(original)
+    } else {
+        None
+    };
+    let result = async {
+        if running_config.is_some() {
+            start_core_with_config(&app, &storage, &runtime, &next, candidate).await?;
+        }
+        storage.update(|current| {
+            let profile = current
+                .profiles
+                .iter_mut()
+                .find(|profile| profile.id == id)
+                .ok_or_else(|| AppError::invalid_input("Profile is missing"))?;
+            if enabled {
+                profile
+                    .extra
+                    .insert(UNRESTRICTED_PORTS.to_owned(), Value::Bool(true));
+            } else {
+                profile.extra.remove(UNRESTRICTED_PORTS);
+            }
+            Ok::<_, AppError>(())
+        })
+    }
+    .await;
+    if let Some(original) = running_config {
+        let running = if result.is_ok() {
+            true
+        } else {
+            let stopped = stop_core_impl(&app, &runtime).await;
+            let restored = if stopped.starts_with("Error") {
+                Err(stopped)
+            } else {
+                start_core_with_config(&app, &storage, &runtime, &previous, original)
+                    .await
+                    .map_err(|error| error.message)
+            };
+            if let Err(error) = restored {
+                let running = runtime.core().await.is_some();
+                let _ = app.emit("status", running);
+                refresh_tray(
+                    &app,
+                    running,
+                    previous.state.tun_mode,
+                    previous.state.sys_proxy,
+                );
+                return Err(AppError::detailed(
+                    "rollback_failed",
+                    format!("Could not restore the previous profile: {error}"),
+                ));
+            }
+            true
+        };
+        let _ = app.emit("status", running);
+        refresh_tray(&app, running, next.state.tun_mode, next.state.sys_proxy);
+    }
+    result
 }
 
 fn validate_override_type(name: &str) -> Result<(), AppError> {
@@ -1137,6 +1289,14 @@ fn commit_profile_update(
             .ok_or_else(|| {
                 AppError::invalid_input("Profile changed while downloading. Retry the update.")
             })?;
+        if unrestricted_ports(current) {
+            let bytes = fs::read(temp).map_err(|_| AppError::operation_failed())?;
+            let config = serde_json::from_slice(&bytes)
+                .map_err(|_| AppError::invalid_input("Profile JSON is invalid"))?;
+            if !crate::port_scope::supported(&config) {
+                return Err(AppError::new("port_override_unsupported", "The new configuration no longer supports unrestricted ports. Turn off the override before updating."));
+            }
+        }
         fs::rename(temp, &path).map_err(|_| AppError::operation_failed())?;
         current.updated = current_time_string();
         current.path = format!("profiles/{}.json", current.id);
@@ -1176,6 +1336,22 @@ pub async fn update_active_profile(
             let _ = fs::remove_file(&temp);
             return Err(error);
         }
+        let mut current = storage.load().map_err(|_| AppError::storage_load())?;
+        if current
+            .profiles
+            .iter()
+            .find(|item| item.id == profile.id)
+            .is_some_and(unrestricted_ports)
+        {
+            current.state.active_id = profile.id.clone();
+            let checked = build_runtime_config(&temp, &current).and_then(|candidate| {
+                check_runtime_candidate(&storage.paths().core_dir, &candidate)
+            });
+            if let Err(error) = checked {
+                let _ = fs::remove_file(&temp);
+                return Err(error);
+            }
+        }
         let committed = commit_profile_update(&storage, &profile, &temp);
         let _ = fs::remove_file(&temp);
         committed?;
@@ -1199,32 +1375,6 @@ pub async fn clear_app_log(runtime: State<'_, RuntimeState>) -> Result<String, A
         .await
         .map_err(|_| AppError::operation_failed())?;
     Ok("Success".to_owned())
-}
-
-#[tauri::command]
-pub async fn get_kernel_log(runtime: State<'_, RuntimeState>) -> Result<String, AppError> {
-    let buffered = runtime.kernel_log().await;
-    if !buffered.is_empty() {
-        return Ok(buffered);
-    }
-    Ok(fs::read_to_string(&runtime.paths().kernel_log)
-        .unwrap_or_else(|_| "> No kernel logs available. Kernel may not be running.".to_owned()))
-}
-
-#[tauri::command]
-pub async fn clear_kernel_log(runtime: State<'_, RuntimeState>) -> Result<String, AppError> {
-    runtime.clear_kernel_log().await;
-    if let Some(parent) = runtime.paths().kernel_log.parent() {
-        fs::create_dir_all(parent).map_err(|_| AppError::operation_failed())?;
-    }
-    fs::write(&runtime.paths().kernel_log, []).map_err(|_| AppError::operation_failed())?;
-    Ok("Success".to_owned())
-}
-
-#[tauri::command]
-pub fn get_log_file(storage: State<'_, Storage>) -> String {
-    fs::read_to_string(&storage.paths().kernel_log)
-        .unwrap_or_else(|_| "No log file available".to_owned())
 }
 
 #[tauri::command]
@@ -1298,6 +1448,61 @@ pub async fn open_dashboard(
         .open_url(url, None::<String>)
         .map_err(|_| AppError::operation_failed())
 }
+
+fn local_dashboard_url(url: &str) -> Option<Url> {
+    let mut url = Url::parse(url).ok()?;
+    let host = url
+        .host_str()?
+        .trim_matches(['[', ']'])
+        .parse::<std::net::IpAddr>()
+        .ok()?;
+    if !host.is_loopback()
+        || !matches!(url.scheme(), "http" | "https")
+        || url.path() != "/"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return None;
+    }
+    url.set_path("/dashboard/");
+    Some(url)
+}
+
+#[tauri::command]
+pub async fn get_dashboard_panel(
+    runtime: State<'_, RuntimeState>,
+) -> Result<Option<String>, AppError> {
+    let Some(core) = runtime.core().await else {
+        return Ok(None);
+    };
+    let root = core
+        .lock()
+        .await
+        .dashboard_url
+        .clone()
+        .map_err(|error| AppError::detailed("dashboard_unavailable", error))?;
+    let Some(url) = root.as_deref().and_then(local_dashboard_url) else {
+        return Ok(None);
+    };
+    let response = Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(3))
+        .build()
+        .map_err(|_| AppError::operation_failed())?
+        .get(url.clone())
+        .send()
+        .await;
+    if !response.is_ok_and(|response| response.status().is_success()) {
+        return Err(AppError::new(
+            "dashboard_unavailable",
+            "The sing-box dashboard is not ready. Retry after its initial download completes.",
+        ));
+    }
+    Ok(Some(url.into()))
+}
 #[tauri::command]
 pub fn open_url(app: AppHandle, url: String) -> Result<(), AppError> {
     validate_http_url(&url)?;
@@ -1335,7 +1540,6 @@ pub fn frontend_ready(app: AppHandle) -> Result<(), AppError> {
     Ok(())
 }
 
-#[tauri::command]
 pub fn show(app: AppHandle) -> Result<(), AppError> {
     if !app
         .state::<std::sync::Mutex<crate::startup::StartupWindow>>()
@@ -1893,6 +2097,18 @@ async fn start_core_impl(
     runtime: &RuntimeState,
     snapshot: &DataSnapshot,
 ) -> Result<(), AppError> {
+    let profile = active_profile_path(snapshot, storage.paths())?;
+    let config = build_runtime_config(&profile, snapshot)?;
+    start_core_with_config(app, storage, runtime, snapshot, config).await
+}
+
+async fn start_core_with_config(
+    app: &AppHandle,
+    storage: &Storage,
+    runtime: &RuntimeState,
+    snapshot: &DataSnapshot,
+    mut config: Value,
+) -> Result<(), AppError> {
     if runtime.is_exiting() {
         return Err(AppError::new("app_exiting", "Sing Man is exiting"));
     }
@@ -1914,9 +2130,7 @@ async fn start_core_impl(
             "Privilege change is in progress",
         ));
     }
-    let profile = active_profile_path(snapshot, storage.paths())?;
     let config_path = storage.paths().core_dir.join("config.json");
-    let mut config = build_runtime_config(&profile, snapshot)?;
     ensure_native_core_version(&local_version(&storage.paths().core_dir))?;
     if config_needs_admin(&config)
         && !crate::platform::privileges::is_elevated()
@@ -1959,6 +2173,7 @@ async fn start_core_impl(
         .take_output()
         .ok_or_else(|| AppError::new("core_start_failed", "Failed to capture sing-box output"))?;
     process.dashboard_url = crate::native_api::dashboard_url(&config);
+    let mut last_output = None;
     let readiness = {
         let ready = process.wait_ready(api_address, secret.as_deref(), Duration::from_secs(30));
         tokio::pin!(ready);
@@ -1967,7 +2182,7 @@ async fn start_core_impl(
             tokio::select! {
                 result = &mut ready => break result,
                 line = output.recv(), if output_open => match line {
-                    Some(line) => runtime.append_kernel_log(line).await,
+                    Some(line) => last_output = Some(line),
                     None => output_open = false,
                 }
             }
@@ -1976,12 +2191,16 @@ async fn start_core_impl(
     if let Err(error) = readiness {
         let stop_result = process.stop().await;
         while let Ok(line) = output.try_recv() {
-            runtime.append_kernel_log(line).await;
+            last_output = Some(line);
         }
         if let Some(previous) = &proxy_restore {
             let _ = restore_system_proxy(previous);
         }
-        let detail = format!("Core startup failed: {error}; cleanup: {stop_result:?}");
+        let mut detail = format!("Core startup failed: {error}; cleanup: {stop_result:?}");
+        if let Some(line) = last_output {
+            detail.push_str("\n");
+            detail.push_str(&line);
+        }
         let _ = runtime.append_app_log(app, "ERROR", &detail).await;
         let _ = app.emit("log", format!("Error: {detail}"));
         return Err(AppError::detailed("core_start_failed", detail));
@@ -2013,10 +2232,7 @@ async fn start_core_impl(
     }
     let process = Arc::new(Mutex::new(process));
     runtime.set_core(process.clone()).await;
-    runtime.spawn_core_monitor(app, process, output);
-    runtime
-        .start_traffic(app, format!("http://{api_address}"), secret)
-        .await;
+    runtime.spawn_core_monitor(app, process);
     let _ = runtime
         .append_app_log(app, "INFO", "Core started successfully")
         .await;
@@ -2026,7 +2242,6 @@ async fn start_core_impl(
 async fn stop_core_impl(app: &AppHandle, runtime: &RuntimeState) -> String {
     runtime.request_stop(true);
     let core = runtime.core().await;
-    runtime.stop_traffic().await;
     let result = if let Some(core) = core {
         match core.lock().await.stop().await {
             Ok(_) => {
@@ -2254,6 +2469,15 @@ fn build_runtime_config(profile_path: &Path, snapshot: &DataSnapshot) -> Result<
     let bytes = fs::read(profile_path).map_err(|_| AppError::operation_failed())?;
     let mut config: Value = serde_json::from_slice(&bytes)
         .map_err(|_| AppError::invalid_input("Profile JSON is invalid"))?;
+    if snapshot
+        .profiles
+        .iter()
+        .find(|profile| profile.id == snapshot.state.active_id)
+        .is_some_and(unrestricted_ports)
+        && !crate::port_scope::remove_limits(&mut config)
+    {
+        return Err(AppError::new("port_override_unsupported", "This profile no longer supports the unrestricted ports override. Turn it off in Config override."));
+    }
     let object = config
         .as_object_mut()
         .ok_or_else(|| AppError::invalid_input("Profile JSON must be an object"))?;
@@ -2301,6 +2525,15 @@ fn build_runtime_config(profile_path: &Path, snapshot: &DataSnapshot) -> Result<
     }
     object.insert("log".to_owned(), Value::Object(log));
     Ok(config)
+}
+
+fn check_runtime_candidate(core_dir: &Path, config: &Value) -> Result<(), AppError> {
+    let path = core_dir.join(format!("candidate-{}.json", Uuid::new_v4()));
+    let bytes = serde_json::to_vec(config).map_err(|_| AppError::operation_failed())?;
+    write_atomic(&path, &bytes).map_err(|_| AppError::operation_failed())?;
+    let result = run_core_check(core_dir, &path);
+    let _ = fs::remove_file(path);
+    result
 }
 
 fn check_staged_core(

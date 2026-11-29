@@ -10,6 +10,7 @@ pub mod native_api;
 pub mod paths;
 #[cfg(windows)]
 pub mod platform;
+mod port_scope;
 pub mod program_update;
 #[cfg(windows)]
 pub mod runtime;
@@ -61,10 +62,13 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::get_init_data,
             commands::read_profile_configuration,
+            commands::get_unrestricted_ports,
+            commands::set_unrestricted_ports,
             commands::recover_system_proxy,
             commands::authorize,
             commands::continue_handoff,
             commands::get_product_version,
+            commands::get_system_ui_language,
             commands::get_override,
             commands::get_default_override,
             commands::save_override,
@@ -89,16 +93,13 @@ pub fn run() {
             commands::update_active_profile,
             commands::get_app_log,
             commands::clear_app_log,
-            commands::get_kernel_log,
-            commands::clear_kernel_log,
-            commands::get_log_file,
             commands::get_uwp_apps,
             commands::set_uwp_loopback_exemptions,
             commands::open_dashboard,
+            commands::get_dashboard_panel,
             commands::open_url,
             commands::minimize,
             commands::minimize_to_tray,
-            commands::show,
             commands::frontend_ready,
             commands::quit,
             commands::check_update,

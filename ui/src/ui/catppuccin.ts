@@ -1,6 +1,6 @@
 import type { CSSProperties } from 'react'
 import type { Theme } from '@fluentui/react-components'
-import { brandButtonStyle, brandRamp, createWinBoxTheme } from './theme.ts'
+import { brandRamp, createWinBoxTheme } from './theme.ts'
 import type { ColorScheme } from './types'
 
 // Catppuccin palette v1.8.0 · https://catppuccin.com/palette/
@@ -39,10 +39,6 @@ function semanticColor(color: string, dark: boolean) {
   return dark ? color : brandRamp(color)[60]
 }
 
-export function catppuccinTraffic(dark: boolean) {
-  return { upload: semanticColor(mocha.green, dark), download: semanticColor(mocha.blue, dark) }
-}
-
 function brandColors(accent: string, dark: boolean) {
   const foreground = semanticColor(accent, dark)
   return {
@@ -54,23 +50,11 @@ function brandColors(accent: string, dark: boolean) {
   }
 }
 
-export function catppuccinStopStyle(dark: boolean, nativeMica = false): CSSProperties {
-  if (nativeMica) return brandButtonStyle('#d13438', dark)
-  const brand = brandColors(mocha.red, dark)
-  return {
-    '--colorBrandBackground': brand.background,
-    '--colorBrandBackgroundHover': brand.hover,
-    '--colorBrandBackgroundPressed': brand.pressed,
-    '--colorNeutralForegroundOnBrand': brand.onBrand,
-  } as CSSProperties
-}
-
 export function createAppearanceTheme(scheme: ColorScheme, dark: boolean, nativeMica = false): { theme: Theme; style?: CSSProperties } {
   const accent = mocha[scheme]
   const colors = dark ? mocha : lightSurfaces(accent)
   const brand = brandColors(accent, dark)
   const semantic = (color: string) => semanticColor(color, dark)
-  const traffic = catppuccinTraffic(dark)
   const theme = createWinBoxTheme(accent, dark)
   const accentTokens = {
     colorNeutralForegroundOnBrand: brand.onBrand,
@@ -123,19 +107,12 @@ export function createAppearanceTheme(scheme: ColorScheme, dark: boolean, native
       colorNeutralStrokeAccessible: colors.overlay2,
       colorStrokeFocus2: brand.foreground,
       colorPaletteRedForeground1: semantic(colors.red),
-      colorPaletteGreenForeground1: traffic.upload,
-      colorPaletteBlueForeground2: traffic.download,
+      colorPaletteGreenForeground1: semantic(colors.green),
+      colorPaletteBlueForeground2: semantic(colors.blue),
     },
     style: {
       '--preview-surface': colors.crust,
       '--window-surface': colors.mantle,
-      '--status-error': semantic(colors.red),
-      '--status-warning': semantic(colors.peach),
-      '--status-standby': semantic(colors.mauve),
-      '--status-offline': colors.subtext1,
-      '--status-proxy': traffic.upload,
-      '--status-tun': traffic.download,
-      '--status-mixed': semantic(colors.pink),
     } as CSSProperties,
   }
 }

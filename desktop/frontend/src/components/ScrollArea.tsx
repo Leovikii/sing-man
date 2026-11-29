@@ -4,7 +4,6 @@ import { useTheme } from '../state/AppContext'
 
 export interface ScrollAreaRef {
   scrollToBottom: () => void
-  isAtBottom: () => boolean
 }
 
 interface ScrollAreaProps {
@@ -14,6 +13,7 @@ interface ScrollAreaProps {
   height?: string
   maxHeight?: string
   horizontal?: boolean
+  onScrollPosition?: (atBottom: boolean) => void
 }
 
 export const ScrollArea = forwardRef<ScrollAreaRef, ScrollAreaProps>(function ScrollArea({
@@ -23,6 +23,7 @@ export const ScrollArea = forwardRef<ScrollAreaRef, ScrollAreaProps>(function Sc
   height,
   maxHeight,
   horizontal = false,
+  onScrollPosition,
 }, ref) {
   const { isDark } = useTheme()
   const scrollRef = useRef<OverlayScrollbarsComponentRef | null>(null)
@@ -44,11 +45,6 @@ export const ScrollArea = forwardRef<ScrollAreaRef, ScrollAreaProps>(function Sc
         const viewport = instance?.elements().viewport
         if (viewport) viewport.scrollTop = viewport.scrollHeight
       })
-    },
-    isAtBottom() {
-      const instance = scrollRef.current?.osInstance()
-      const viewport = instance?.elements().viewport
-      return viewport ? viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= 50 : true
     },
   }), [])
 
@@ -73,6 +69,7 @@ export const ScrollArea = forwardRef<ScrollAreaRef, ScrollAreaProps>(function Sc
           if (!active.current) return
           const viewport = instance.elements().viewport
           position.current = { top: viewport.scrollTop, left: viewport.scrollLeft }
+          onScrollPosition?.(viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= 50)
         },
       }}
       options={{

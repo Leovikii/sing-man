@@ -1,5 +1,5 @@
 import { FluentProvider } from '@fluentui/react-components'
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createAppearanceTheme } from './catppuccin'
 import type { ColorScheme, ThemeMode } from './types'
 
@@ -7,9 +7,6 @@ export interface WindowsMica {
   platform: 'windows'
   setWindowTheme(mode: ThemeMode): Promise<void>
 }
-
-const NativeMica = createContext(false)
-export const useNativeMica = () => useContext(NativeMica)
 
 interface AppearanceProps {
   mode: ThemeMode
@@ -43,6 +40,6 @@ export function AppearanceProvider({ mode, systemDark, scheme, children, mica }:
 
   return <FluentProvider theme={theme} style={style} className={`preview-provider ${dark ? 'dark' : ''}`}
     data-color-scheme={scheme} data-native-mica={nativeMica ? 'windows' : undefined}>
-    <NativeMica.Provider value={nativeMica}>{children}</NativeMica.Provider>
+    {children}
   </FluentProvider>
 }

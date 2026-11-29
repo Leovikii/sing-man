@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { catppuccinStopStyle, createAppearanceTheme } from '../src/ui/catppuccin.ts'
+import { createAppearanceTheme } from '../src/ui/catppuccin.ts'
 import { luminance } from '../src/ui/theme.ts'
 
 function contrast(first, second) {
@@ -24,7 +24,6 @@ test('on Windows Mica, selecting a color changes accent tokens only', () => {
 
 test('each Mocha accent works in dark and light themes with readable controls', () => {
   for (const dark of [true, false]) {
-    const stop = catppuccinStopStyle(dark)
     const lightSurfaces = new Set()
     for (const [scheme, accent] of [['pink', '#f5c2e7'], ['mauve', '#cba6f7'], ['blue', '#89b4fa']]) {
       const { theme, style } = createAppearanceTheme(scheme, dark)
@@ -38,9 +37,8 @@ test('each Mocha accent works in dark and light themes with readable controls', 
       assert.equal(theme.colorBrandBackground, accent)
       for (const key of ['colorBrandBackground', 'colorBrandBackgroundHover', 'colorBrandBackgroundPressed']) {
         assert.ok(contrast(theme.colorNeutralForegroundOnBrand, theme[key]) >= 4.5, key)
-        assert.ok(contrast(stop['--colorNeutralForegroundOnBrand'], stop[`--${key}`]) >= 4.5, key)
       }
-      for (const foreground of [theme.colorNeutralForeground1, theme.colorNeutralForeground2, theme.colorBrandForeground1, style['--status-warning']]) {
+      for (const foreground of [theme.colorNeutralForeground1, theme.colorNeutralForeground2, theme.colorBrandForeground1, theme.colorPaletteRedForeground1]) {
         assert.ok(contrast(foreground, theme.colorNeutralBackground2) >= 4.5, foreground)
       }
     }

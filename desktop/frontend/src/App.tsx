@@ -1,24 +1,74 @@
-import { Activity, lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
-import { Button, Checkbox, Spinner, Toast, ToastBody, Toaster, ToastTitle, Tooltip, useToastController } from '@fluentui/react-components'
-import { ArrowLeft16Regular, Dismiss16Regular, Settings16Regular, Shield16Regular, Subtract16Regular } from '@fluentui/react-icons'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Button, Checkbox, MessageBar, MessageBarBody, Spinner, Toast, ToastBody, Toaster, ToastTitle, Tooltip, useToastController } from '@fluentui/react-components'
+import { Dismiss16Regular, Shield16Regular } from '@fluentui/react-icons'
+import { getCurrentWindow } from '@tauri-apps/api/window'
 import { renderChangelog } from './utils/changelog'
 import * as Backend from './api/backend'
 import { useApp } from './state/AppContext'
-import DesktopDashboard from './components/DesktopDashboard'
-import { PageMotion } from 'sing-ui/motion'
+import DesktopDashboard, { updatedLabel } from './components/DesktopDashboard'
+import { ConfigurationContent, ServiceControls, SettingsWorkspace, textFor, type SettingsView } from 'sing-ui/service-shell'
+import { useLanguage } from 'sing-ui/language'
+import { AppLogs } from './components/AppLogsDialog'
+import { ManageProfiles } from './components/ManageProfilesDialog'
+import { ConfigurationBack, DesktopConfiguration, useDesktopPortOverride } from './components/DesktopConfiguration'
+import SettingsPage, { EditorDialogs } from './components/SettingsPage'
 import { ScrollArea } from './components/ScrollArea'
 import { ProductDialog } from 'sing-ui/dialog'
-import { WindowTitleBar } from 'sing-ui/chrome'
+import { WindowCaptionButtons, WindowTitleBar } from 'sing-ui/chrome'
 import { brandButtonStyle } from 'sing-ui/theme'
 
-const SettingsPage = lazy(() => import('./components/SettingsPage'))
+const modes = [{ value: 'proxy', label: 'Proxy' }, { value: 'tun', label: 'TUN' }, { value: 'mixed', label: 'Mixed' }]
 
 export default function App() {
   const app = useApp()
+  const portOverride = useDesktopPortOverride()
+  const { locale, t } = useLanguage()
+  const nativeWindow = useMemo(getCurrentWindow, [])
+  const [maximized, setMaximized] = useState(false)
+  const [windowActive, setWindowActive] = useState(true)
+  const [serviceControlsOpen, setServiceControlsOpen] = useState(false)
+  useEffect(() => {
+    let active = true
+    const sync = () => { void nativeWindow.isMaximized().then(value => { if (active) setMaximized(value) }).catch(() => {}) }
+    const syncFocus = () => { void nativeWindow.isFocused().then(value => { if (active) setWindowActive(value) }).catch(() => {}) }
+    sync()
+    syncFocus()
+    window.addEventListener('resize', sync)
+    window.addEventListener('focus', syncFocus)
+    window.addEventListener('blur', syncFocus)
+    return () => {
+      active = false
+      window.removeEventListener('resize', sync)
+      window.removeEventListener('focus', syncFocus)
+      window.removeEventListener('blur', syncFocus)
+    }
+  }, [nativeWindow])
   const dangerStyle = useMemo(() => brandButtonStyle('#d13438', app.isDark), [app.isDark])
-  const [showSettings, setShowSettings] = useState(false)
-  const [settingsVisited, setSettingsVisited] = useState(false)
-  const openSettings = () => { setSettingsVisited(true); setShowSettings(true) }
+  const [settingsView, setSettingsView] = useState<SettingsView | null>(null)
+  const [pendingView, setPendingView] = useState<{ view: SettingsView | null } | null>(null)
+  const activeProfile = app.activeProfile?.id ?? ''
+  const loadConfiguration = useCallback(async (signal: AbortSignal) => {
+    signal.throwIfAborted()
+    const file = activeProfile ? await Backend.ReadProfileConfiguration(activeProfile) : null
+    signal.throwIfAborted()
+    return file
+  }, [activeProfile])
+  const changeSettings = (view: SettingsView | null, discard = false) => {
+    if (view === settingsView) return
+    if (settingsView === 'edit') {
+      if (app.isSavingProfiles) return
+      if (app.isManageProfilesChanged && !discard) { setPendingView({ view }); return }
+      app.setShowManageProfilesModal(false)
+    }
+    if (view === 'edit') app.openManageProfiles()
+    setPendingView(null)
+    setSettingsView(view)
+  }
+  const openSettings = () => changeSettings('app')
+  const openProfiles = () => changeSettings('edit')
+  useEffect(() => {
+    if (settingsView === 'edit' && !app.showManageProfilesModal) setSettingsView('profiles')
+  }, [settingsView, app.showManageProfilesModal])
   const [showQuitConfirm, setShowQuitConfirm] = useState(false)
   const [showUwpModal, setShowUwpModal] = useState(false)
   const [updateDialog, setUpdateDialog] = useState<'program' | 'kernel'>('program')
@@ -31,15 +81,15 @@ export default function App() {
   const { dispatchToast, updateToast, dismissToast } = useToastController('app-notifications')
 
   useEffect(() => {
-    if (!app.showErrorAlert) {
+    if (!app.showErrorAlert || serviceControlsOpen) {
       if (errorToastId.current) dismissToast(errorToastId.current)
       errorToastId.current = null
       return
     }
     const content = <Toast>
-      <ToastTitle action={<Button appearance="transparent" size="small" icon={<Dismiss16Regular />} onClick={() => app.setErrorAlert('')} aria-label="Dismiss error" />}>Error</ToastTitle>
-      <ToastBody className="app-toast-body" tabIndex={0} aria-label="Error details">{app.errorAlertMessage}
-        {!app.initialized ? <Button onClick={() => { app.setErrorAlert(''); app.retryInitialization() }}>Retry initialization</Button> : null}
+      <ToastTitle action={<Button appearance="transparent" size="small" icon={<Dismiss16Regular />} onClick={() => app.setErrorAlert('')} aria-label={t("Dismiss error")} />}>{t("Error")}</ToastTitle>
+      <ToastBody className="app-toast-body" tabIndex={0} aria-label={t("Error details")}>{t(app.errorAlertMessage)}
+        {!app.initialized ? <Button onClick={() => { app.setErrorAlert(''); app.retryInitialization() }}>{t("Retry initialization")}</Button> : null}
       </ToastBody>
     </Toast>
     if (errorToastId.current) updateToast({ toastId: errorToastId.current, content })
@@ -47,10 +97,15 @@ export default function App() {
       errorToastId.current = `app-error-${++toastSequence.current}`
       dispatchToast(content, { toastId: errorToastId.current, intent: 'error', timeout: -1 })
     }
-  }, [app.showErrorAlert, app.errorAlertMessage, app.setErrorAlert, app.initialized, app.retryInitialization, dispatchToast, updateToast, dismissToast])
+  }, [app.showErrorAlert, app.errorAlertMessage, app.setErrorAlert, app.initialized, app.retryInitialization, dispatchToast, updateToast, dismissToast, serviceControlsOpen, t])
 
   const reportBackendError = (error: unknown) => {
     app.setErrorAlert(error instanceof Error ? error.message : String(error))
+  }
+
+  const serviceResult = (result?: { error: string }) => {
+    if (result?.error === 'kernel-missing') openSettings()
+    if (result?.error === 'config-missing') openProfiles()
   }
 
   useEffect(() => {
@@ -86,6 +141,12 @@ export default function App() {
   useEffect(() => {
     if (!app.windowCloseRequested) return
     app.setWindowCloseRequested(false)
+    const modal = document.querySelector('[aria-modal="true"]')
+    if (modal) {
+      const target = modal.contains(document.activeElement) ? document.activeElement : modal
+      target?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      return
+    }
     requestQuit()
   }, [app.windowCloseRequested])
 
@@ -114,92 +175,104 @@ export default function App() {
 
   return (
     <div className="winbox-shell host-desktop" data-appearance="desktop">
-      <WindowTitleBar nativeDrag indicator={app.elevated && <Tooltip content="Running as administrator" relationship="label"><span className="winbox-admin-status" role="img" tabIndex={0} aria-label="Running as administrator"><Shield16Regular /></span></Tooltip>}>
-          <Tooltip content={showSettings ? 'Back to Home' : 'Settings'} relationship="label">
-          <Button
-            appearance="subtle"
-            icon={showSettings ? <ArrowLeft16Regular /> : <Settings16Regular />}
-            aria-label={showSettings ? 'Back to Home' : 'Settings'}
-            onClick={() => showSettings ? setShowSettings(false) : openSettings()}
-            className="winbox-window-button winbox-caption-button"
-          >
-            {app.programUpdateState === 'available' ? <span className="update-dot" aria-label="Update available" /> : null}
-          </Button>
-          </Tooltip>
-          <Tooltip content="Minimize" relationship="label"><Button appearance="subtle" icon={<Subtract16Regular />} aria-label="Minimize" onClick={() => void Backend.Minimize().catch(reportBackendError)} className="winbox-window-button winbox-caption-button" /></Tooltip>
-          <Tooltip content="Close" relationship="label"><Button appearance="subtle" icon={<Dismiss16Regular />} aria-label="Close" onClick={requestQuit} className="winbox-window-button winbox-caption-button winbox-close-button" /></Tooltip>
+      <WindowTitleBar nativeDrag active={windowActive} indicator={app.elevated && <Tooltip content={t("Running as administrator")} relationship="label"><span className="winbox-admin-status" role="img" tabIndex={0} aria-label={t("Running as administrator")}><Shield16Regular /></span></Tooltip>}>
+          <ServiceControls running={app.running} busy={!app.initialized || app.isProcessing || app.isModeSaving || app.isSavingProfiles || portOverride.busy}
+            modePending={app.isModeSaving} portOverride={portOverride}
+            status={t(!app.initialized ? 'Loading…' : app.isProcessing ? app.msg : app.running ? 'Running' : 'Stopped')}
+            profiles={app.profiles} profileId={activeProfile} updated={updatedLabel(locale, app.activeProfile?.updated)}
+            modes={modes} mode={app.tunMode ? app.sysProxy ? 'mixed' : 'tun' : 'proxy'}
+            onToggle={() => void app.handleServiceToggle().then(serviceResult).catch(reportBackendError)}
+            onRestart={() => void app.handleRestartCore()} onProfile={id => void app.switchProfile(id)}
+            onUpdate={() => void app.updateActiveProfile()}
+            onMode={mode => void app.handleSwitchMode({ tunMode: mode !== 'proxy', sysProxy: mode !== 'tun' }).then(serviceResult).catch(reportBackendError)}
+            onSettings={changeSettings} onVisibilityChange={setServiceControlsOpen}
+            updateAvailable={app.programUpdateState === 'available'} error={app.showErrorAlert ? app.errorAlertMessage : undefined}
+            permissionPending={app.permissionDialog !== null} />
+          <WindowCaptionButtons label={t('Window controls')}
+            minimize={{ label: t('Minimize'), onClick: () => void Backend.Minimize().catch(reportBackendError) }}
+            maximize={{ label: t(maximized ? 'Restore window' : 'Maximize'), maximized,
+              onClick: () => void nativeWindow.toggleMaximize().then(() => nativeWindow.isMaximized()).then(setMaximized).catch(reportBackendError) }}
+            close={{ label: t('Close'), onClick: requestQuit }} />
       </WindowTitleBar>
 
       <Toaster toasterId="app-notifications" position="top" limit={1} offset={{ vertical: 48 }} style={{ width: 'min(360px, calc(100vw - 32px))' }} />
 
-      <main className="winbox-page-frame">
-        <Activity mode={showSettings ? 'hidden' : 'visible'}>
-          <PageMotion visible appear>
-            <div className="winbox-page winbox-page-dashboard">
-              <DesktopDashboard onInstallCore={openSettings} />
-            </div>
-          </PageMotion>
-        </Activity>
-        {settingsVisited ? <Activity mode={showSettings ? 'visible' : 'hidden'}>
-          <PageMotion visible appear>
-            <div className="winbox-page winbox-page-settings">
-              <Suspense fallback={<div className="page-loading"><Spinner size="tiny" label="Loading settings…" /></div>}>
-                <SettingsPage showUwpModal={showUwpModal && app.permissionDialog !== 'uwp'}
-                  onOpenUwp={() => { setShowUwpModal(true); void app.loadUwpApps() }}
-                  onCloseUwp={() => setShowUwpModal(false)} onOpenChangelog={kind => { setUpdateDialog(kind); setShowUpdateDialog(true) }} />
-              </Suspense>
-            </div>
-          </PageMotion>
-        </Activity> : null}
+      <main className="winbox-page-frame desktop-service-frame">
+        <DesktopDashboard active={settingsView === null} portOverridePending={portOverride.busy} onInstallCore={openSettings} onConfigure={openProfiles} />
+        {settingsView && <SettingsWorkspace view={settingsView} onBack={() => changeSettings(null)} onTab={changeSettings}>
+          {pendingView && <div className="service-settings-page"><MessageBar intent="warning" layout="multiline">
+            <MessageBarBody>{t("Unsaved changes")}
+              <div className="service-settings-actions">
+                <Button size="small" onClick={() => setPendingView(null)}>{t("Keep editing")}</Button>
+                <Button size="small" onClick={() => changeSettings(pendingView.view, true)}>{t("Discard and leave")}</Button>
+              </div>
+            </MessageBarBody>
+          </MessageBar></div>}
+          {settingsView === 'profiles' && <DesktopConfiguration onPreview={() => changeSettings('preview')} onEdit={openProfiles} portOverride={portOverride} />}
+          {settingsView === 'preview' && <section className="service-settings-page" aria-label={t("Profile preview")}>
+            <ConfigurationBack onBack={() => changeSettings('profiles')} />
+            <h2>{t("Profile preview")}</h2>
+            <ConfigurationContent open loadConfiguration={loadConfiguration} text={textFor('desktop', locale)} />
+          </section>}
+          {settingsView === 'edit' && <ManageProfiles onCancel={() => changeSettings('profiles')} />}
+          {settingsView === 'logs' && <AppLogs />}
+          {settingsView === 'app' && <SettingsPage showUwpModal={showUwpModal && app.permissionDialog !== 'uwp'}
+            onOpenUwp={() => { setShowUwpModal(true); void app.loadUwpApps() }}
+            onCloseUwp={() => setShowUwpModal(false)} onOpenChangelog={kind => { setUpdateDialog(kind); setShowUpdateDialog(true) }} />}
+        </SettingsWorkspace>}
       </main>
+      <EditorDialogs />
 
       <ProductDialog
         open={app.permissionDialog !== null}
-        title="Administrator permission"
+        closeLabel={t('Close')}
+        title={t("Administrator permission")}
         busy={app.authorizing}
         onOpenChange={open => { if (!open && !app.authorizing) app.setPermissionDialog(null) }}
         footer={<div className="dialog-actions-stretch">
           <Button appearance="primary" disabled={app.authorizing} icon={app.authorizing ? <Spinner size="tiny" /> : undefined} onClick={() => void app.authorize()}>
-            {app.authorizing ? 'Authorizing' : 'Continue'}
+            {t(app.authorizing ? 'Authorizing' : 'Continue')}
           </Button>
-          <Button appearance="secondary" disabled={app.authorizing} onClick={() => app.setPermissionDialog(null)}>Cancel</Button>
+          <Button appearance="secondary" disabled={app.authorizing} onClick={() => app.setPermissionDialog(null)}>{t("Cancel")}</Button>
         </div>}
       >
-        <span>{app.permissionDialog === 'uwp' ? 'Restart Sing Man as administrator to edit UWP exemptions. Your selection will be kept.' : 'Restart Sing Man as administrator to connect in TUN / Mixed mode.'}</span>
+        <span>{t(app.permissionDialog === 'uwp' ? 'Restart as administrator to edit UWP exemptions' : 'TUN and Mixed require administrator access')}</span>
       </ProductDialog>
 
       <ProductDialog
         open={showQuitConfirm}
-        title="Exit options"
+        closeLabel={t('Close')}
+        title={t("Exit options")}
         onOpenChange={setShowQuitConfirm}
         width="md"
         footer={(
           <div className="dialog-actions-stretch">
-            <Button appearance="primary" style={dangerStyle} className="winbox-danger-button winbox-dialog-button" onClick={() => void confirmQuit()}>Quit</Button>
-            <Button appearance="secondary" className="winbox-secondary-button winbox-dialog-button" onClick={() => void confirmMinimize()}>Minimize</Button>
-            <Button appearance="secondary" className="winbox-secondary-button winbox-dialog-button" onClick={() => setShowQuitConfirm(false)}>Cancel</Button>
+            <Button appearance="primary" style={dangerStyle} className="winbox-danger-button winbox-dialog-button" onClick={() => void confirmQuit()}>{t("Quit")}</Button>
+            <Button appearance="secondary" className="winbox-secondary-button winbox-dialog-button" onClick={() => void confirmMinimize()}>{t("Minimize")}</Button>
+            <Button appearance="secondary" className="winbox-secondary-button winbox-dialog-button" onClick={() => setShowQuitConfirm(false)}>{t("Cancel")}</Button>
           </div>
         )}
       >
-        <p>Minimize or quit?</p>
+        <p>{t("Minimize or quit?")}</p>
         <Checkbox
           checked={rememberCloseChoice}
           onChange={(_, data) => setRememberCloseChoice(Boolean(data.checked))}
-          label="Remember my choice"
+          label={t("Remember my choice")}
         />
       </ProductDialog>
 
       <ProductDialog
         open={showUpdateDialog}
-        title={kernelDialog ? 'Update sing-box' : 'Update Sing Man'}
+        closeLabel={t('Close')}
+        title={t(kernelDialog ? 'Update sing-box' : 'Update Sing Man')}
         onOpenChange={setShowUpdateDialog}
         width="md"
         footer={(
           <div className="dialog-actions-stretch">
             <Button appearance="primary" className="winbox-primary-button winbox-dialog-button" disabled={app.isChangingUpdateChannel || ['checking', 'updating'].includes(app.updateState) || ['checking', 'updating'].includes(app.programUpdateState)} onClick={() => { setShowUpdateDialog(false); openSettings(); void (kernelDialog ? app.performUpdate() : app.performProgramUpdate()) }}>
-              Update now
+              {t("Update now")}
             </Button>
-            <Button appearance="secondary" className="winbox-secondary-button winbox-dialog-button" onClick={() => setShowUpdateDialog(false)}>Later</Button>
+            <Button appearance="secondary" className="winbox-secondary-button winbox-dialog-button" onClick={() => setShowUpdateDialog(false)}>{t("Later")}</Button>
           </div>
         )}
       >

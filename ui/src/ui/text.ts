@@ -1,4 +1,5 @@
-import type { DashboardModel, DesktopMode, Host, Locale, PortMode, Status } from './types'
+import type { HostCommand } from './host'
+import type { DesktopMode, Host, Locale, PortMode, Status } from './types'
 
 export const portModes = ['config', 'common', 'all'] as const satisfies readonly PortMode[]
 export const desktopModes = ['proxy', 'tun', 'mixed'] as const satisfies readonly DesktopMode[]
@@ -8,7 +9,7 @@ const en = {
   core: 'Kernel version', general: 'General', appearance: 'Appearance', autoConnect: 'Auto connect', onClose: 'On close action',
   autostart: 'Start sing-box at boot', startupDelay: 'Startup delay', smart: 'Smart detect', always: 'Always', off: 'Off',
   ask: 'Ask', tray: 'Minimize to tray', quit: 'Quit', theme: 'Theme', system: 'System', light: 'Light', dark: 'Dark',
-  language: 'Language', productDefault: 'Product default', profile: 'Profile', manageProfile: 'Manage profiles', selectProfile: 'Active profile',
+  language: 'Language', profile: 'Profile', manageProfile: 'Manage profiles', selectProfile: 'Active profile',
   colors: 'Color scheme', schemes: { pink: 'Pink', mauve: 'Purple', blue: 'Blue' },
   refresh: 'Update profile', previewConfig: 'Preview configuration', sampleConfig: 'Sample configuration', mode: 'Mode', modeChoice: 'Proxy mode',
   openConfigFile: 'Open local file', configReadError: 'Could not read the file.',
@@ -29,7 +30,6 @@ const en = {
   portLabels: { config: 'From config', common: 'Common ports', all: 'All ports' },
   modeLabels: { proxy: 'Proxy', tun: 'TUN', mixed: 'Mixed' },
   desktopRunning: { proxy: 'System Proxy', tun: 'TUN adapter', mixed: 'Mixed Routing' },
-  traffic: { chart: 'Network speed', upload: 'Upload', download: 'Download' },
   messages: {
     configLoaded: 'Remote configuration loaded.', configValid: 'Configuration validated.', configuredPorts: 'Using ports from configuration.',
     networkWaiting: 'Smart Detect: Waiting for network connection...', networkReady: 'Smart Detect: Network is ready.', activeHome: 'Active profile: Home',
@@ -51,7 +51,7 @@ const zh: typeof en = {
   core: '核心版本', general: '常规', appearance: '外观', autoConnect: '自动连接', onClose: '关闭时',
   autostart: 'sing-box 开机启动', startupDelay: '启动延迟', smart: '智能检测', always: '始终', off: '关闭',
   ask: '询问', tray: '最小化到托盘', quit: '退出', theme: '主题', system: '跟随系统', light: '浅色', dark: '深色',
-  language: '界面语言', productDefault: '产品默认', profile: '配置档案', manageProfile: '管理配置档案', selectProfile: '当前配置档案',
+  language: '界面语言', profile: '配置档案', manageProfile: '管理配置档案', selectProfile: '当前配置档案',
   colors: '配色', schemes: { pink: '粉色', mauve: '紫色', blue: '蓝色' },
   refresh: '更新配置档案', previewConfig: '预览配置', sampleConfig: '示例配置', mode: '连接模式', modeChoice: '连接模式',
   openConfigFile: '打开本地文件', configReadError: '无法读取文件。',
@@ -71,7 +71,6 @@ const zh: typeof en = {
   portLabels: { config: '按配置', common: '常用端口', all: '全部端口' },
   modeLabels: { proxy: '代理', tun: 'TUN', mixed: '混合' },
   desktopRunning: { proxy: '系统代理', tun: 'TUN 网卡', mixed: '混合路由' },
-  traffic: { chart: '网络速率', upload: '上传', download: '下载' },
   messages: {
     configLoaded: '已加载远程配置。', configValid: '配置校验通过。', configuredPorts: '分流端口按配置生效。',
     networkWaiting: '智能检测：正在等待网络连接…', networkReady: '智能检测：网络已就绪。', activeHome: '当前配置档案：Home',
@@ -116,7 +115,7 @@ export function textFor(host: Host, language: Locale = host === 'web' ? 'zh-Hans
   return host === 'web' ? web[language] : uiText[language]
 }
 
-export function statusLabel(text: UiText, host: Host, status: Status, mode: string, pending: DashboardModel['pending']) {
+export function statusLabel(text: UiText, host: Host, status: Status, mode: string, pending: HostCommand | null) {
   if (pending?.kind === 'retry' && status === 'recoveryFailed') return text.status.recovering
   if (pending) return text.operation[pending.kind]
   if (host === 'desktop' && status === 'running') return text.desktopRunning[mode as DesktopMode] ?? text.status.running

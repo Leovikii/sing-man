@@ -1,36 +1,32 @@
 import { useEffect, useRef } from 'react'
 import { Button } from '@fluentui/react-components'
+import { useLanguage } from 'sing-ui/language'
 import { useLogs } from '../state/AppContext'
-import { ProductDialog } from 'sing-ui/dialog'
 import { ScrollArea, type ScrollAreaRef } from './ScrollArea'
 
-export function AppLogsDialog() {
+export function AppLogs() {
   const live = useLogs()
+  const { t } = useLanguage()
   const scrollRef = useRef<ScrollAreaRef>(null)
+  const follow = useRef(true)
 
   useEffect(() => {
-    if (!live.showLogModal || !scrollRef.current) return
-    if (scrollRef.current.isAtBottom()) scrollRef.current.scrollToBottom()
-  }, [live.appLogContent, live.showLogModal])
+    if (follow.current) scrollRef.current?.scrollToBottom()
+  }, [live.appLogContent])
 
   return (
-    <ProductDialog
-      open={live.showLogModal}
-      title="App logs"
-      onOpenChange={live.setShowLogModal}
-      footer={(
-        <div className="dialog-actions-right">
-          <Button appearance="primary" className="winbox-primary-button winbox-dialog-button" onClick={() => void live.copyAppLog()}>{live.copyState === 'COPIED!' ? 'Copied!' : 'Copy'}</Button>
-          <Button appearance="secondary" className="winbox-secondary-button winbox-dialog-button" onClick={() => void live.clearAppLog()}>Clear</Button>
-          <Button appearance="secondary" className="winbox-secondary-button winbox-dialog-button" onClick={() => live.setShowLogModal(false)}>Close</Button>
-        </div>
-      )}
-    >
+    <section className="service-settings-page" aria-label={t("App logs")}>
+      <h2>{t("App logs")}</h2>
+      <div className="service-settings-actions">
+        <Button appearance="secondary" disabled={!live.appLogContent} onClick={() => void live.copyAppLog()}>{t("Copy")}</Button>
+        <Button appearance="subtle" disabled={!live.appLogContent} onClick={() => void live.clearAppLog()}>{t("Clear")}</Button>
+        <span role="status">{live.copyState === 'COPIED!' ? t('Copied!') : ''}</span>
+      </div>
       <div className="full-log-frame">
-        <ScrollArea ref={scrollRef} height="100%">
-          <div className="full-log-content">{live.appLogContent || 'No logs available.'}</div>
+        <ScrollArea ref={scrollRef} height="100%" onScrollPosition={atBottom => { follow.current = atBottom }}>
+          <div className="full-log-content">{live.appLogContent || t('No logs available.')}</div>
         </ScrollArea>
       </div>
-    </ProductDialog>
+    </section>
   )
 }

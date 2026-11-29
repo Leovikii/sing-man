@@ -38,7 +38,6 @@ export function createMockHost(kind: Host, scenario: Scenario): FrontendHost {
     activeProfileId: web || !model.profile ? null : model.profile, profiles: availableProfiles, settings,
     updatedAt: web ? updatedAt : profileDownloaded.get(model.profile) ?? null,
     canRestoreConfiguration: web && backupAt !== null, canOpenDashboard: true, canManageProfiles: !web,
-    traffic: model.traffic,
     logs: model.logs.map(({ time, level, message }) => ({ time, level, message: { key: message } })),
     notice: model.notice ? { message: { key: model.notice.message }, intent: model.notice.intent } : undefined,
   })

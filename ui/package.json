@@ -8,9 +8,10 @@
     "./theme": "./src/ui/theme.ts",
     "./styles.css": "./src/styles.css",
     "./motion": "./src/ui/motion.ts",
-    "./dashboard": "./src/ui/Dashboard.tsx",
     "./dialog": "./src/ui/ProductDialog.tsx",
     "./chrome": "./src/ui/WindowTitleBar.tsx",
+    "./service-shell": "./src/ui/ServiceShell.tsx",
+    "./language": "./src/ui/LanguageProvider.tsx",
     "./settings": "./src/ui/SettingsLayout.tsx"
   },
   "packageManager": "pnpm@11.25.0",
@@ -23,7 +24,6 @@
     "preview": "vite preview --host 127.0.0.1"
   },
   "dependencies": {
-    "@fluentui/react-charts": "9.3.25",
     "@fluentui/react-components": "9.74.7",
     "@fluentui/react-icons": "2.0.341",
     "react": "19.3.0",

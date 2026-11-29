@@ -1,5 +1,5 @@
 import type { UiMessage, UiText } from './text'
-import type { ConfigurationPreview, Host, Mode, Operation, SettingsModel, SpeedPoint, Status } from './types'
+import type { ConfigurationPreview, Host, Mode, Operation, SettingsModel, Status } from './types'
 
 export type HostMessage = { key: UiMessage } | { text: string }
 export interface HostProfile { id: string; name: string; address?: string }
@@ -18,11 +18,11 @@ export interface HostSnapshot {
   source: string
   updatedAt: string | null
   coreVersion: string | null
-  traffic: SpeedPoint[]
   logs: readonly HostLog[]
   settings: SettingsModel
   canRestoreConfiguration: boolean
   canOpenDashboard: boolean
+  dashboardUrl?: string | null
   canManageProfiles: boolean
   notice?: HostNotice
 }
@@ -70,7 +70,7 @@ export const initialSettings: SettingsModel = { autostart: true, startupDelay: t
 export function emptySnapshot(kind: Host): HostSnapshot {
   return {
     status: 'loading', mode: kind === 'desktop' ? 'tun' : 'config', profiles: [], activeProfileId: null,
-    source: '', updatedAt: null, coreVersion: null, traffic: [], logs: [], settings: initialSettings,
+    source: '', updatedAt: null, coreVersion: null, logs: [], settings: initialSettings,
     canRestoreConfiguration: false, canOpenDashboard: false, canManageProfiles: false,
   }
 }

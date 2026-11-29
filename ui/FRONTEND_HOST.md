@@ -1,6 +1,6 @@
 # 前端宿主接入
 
-[`src/frontend.tsx`](src/frontend.tsx) 是单宿主产品入口，导出 `FrontendApp`、`FrontendHost` 和相关类型。Sing Man 的桌面入口和 WebUI 入口各自提供稳定的 `FrontendHost` 实例。Windows 已接入，OpenWrt 计划见[迁移计划](../DEVELOPMENT_PLAN.md)。
+[`src/frontend.tsx`](src/frontend.tsx) 导出单宿主入口 `FrontendApp`、`FrontendHost` 和相关类型。当前 Windows 生产入口使用共享组件和原生适配器，浏览器预览使用模拟宿主。统一界面与 OpenWrt 实际接入见[迁移计划](../DEVELOPMENT_PLAN.md)。
 
 ```tsx
 import { FrontendApp } from './src/frontend'
@@ -8,7 +8,7 @@ import { FrontendApp } from './src/frontend'
 root.render(<FrontendApp client={client} />)
 ```
 
-## 共享契约
+## 当前共享契约
 
 | 方法 | 约定 |
 | --- | --- |
@@ -27,7 +27,7 @@ root.render(<FrontendApp client={client} />)
 | 保存远程地址、更新、恢复上一版 | `saveSource`、`update`、`restore`。`canRestoreConfiguration` 为真时显示恢复入口 |
 | 选择、新建、编辑或删除桌面档案 | `selectProfile`、`saveProfile`、`removeProfile`。`saveProfile` 的 `id` 为 `null` 时新建，编辑时保持原 ID。`canManageProfiles` 控制修改入口 |
 | 保存开机启动等宿主设置 | `saveSettings`。主题、配色和语言由前端保存 |
-| 打开 sing-box Dashboard | `dashboard`。`canOpenDashboard` 为真时启用，由宿主打开已配置的面板 |
+| 打开 sing-box Dashboard | `dashboard`。`canOpenDashboard` 为真时启用。当前 Windows 评审版由系统浏览器打开已配置的面板 |
 
 ## Windows 桌面宿主
 
@@ -42,15 +42,22 @@ root.render(<FrontendApp client={client} />)
 
 Windows 客户端遵循微软 WinUI 3 的设计与无障碍规范。实现顺序为 Windows 指南、Fluent UI React v9 官方组件和公开 slot、WinBox 已验收的交互，再补实际需要的布局样式。共享控件在 `ui/` 修复。布局规则与 Fluent 默认尺寸冲突时，检查生产 bundle 的 CSS 优先级和最终计算尺寸。 [Microsoft WinUI 3](https://learn.microsoft.com/en-us/windows/apps/winui) · [WinBox 前端基线](https://github.com/Leovikii/WinBox/blob/3af7d1e9f33b5a9a6e63416bb2cac9a830891ccf/docs/frontend.md)
 
-验收包括空数据和长文案、外部切换服务状态、使用键盘打开和关闭弹窗、浅色和深色、Mica 失败回退、高对比度和 Windows 100%、125%、150% 显示缩放。用正常和窄窗口检查可见控件边界。区分浏览器缩放测试和实际 Windows 缩放结果。
+组件、布局、焦点、文案和合并验收按项目 Windows 界面规范执行。使用实际 Windows 显示缩放验证系统行为，浏览器测试单独记录。 [实现规范](WINDOWS_DESIGN.md#实现规范) · [合并验收](WINDOWS_DESIGN.md#实施与合并验收)
 
 ### Windows Mica
 
 Windows 通过 Tauri `set_window_theme` 调用 DWM 并检查结果。成功后原生窗口绘制 Mica，前端卡片采用 WinUI `LayerFillColorDefaultBrush` 对应的中性色。主题切换重新确认材质，配色影响强调色。不支持原生材质时使用当前主题的实色背景。 [Windows Mica](https://learn.microsoft.com/en-us/windows/apps/design/style/mica)
 
-## 通用界面与样式
+## 统一界面的宿主接入
 
-通用功能在 `ui/` 加入一次，构建时进入所有宿主的前端。`desktop` 和 `webui` 是样式选项。Web 浏览器入口可以通过 `FrontendApp` 的 `variant` 指定样式，宿主能力继续由 `FrontendHost` 提供。Windows 入口选用 `desktop`，并给同一组件传入 WinBox 操作。更新通用界面需要同时构建并验证两种样式。 [开发规范](../DEVELOPMENT_PLAN.md#共享前端开发规范)
+Windows 评审版、单宿主浏览器预览和并排预览共用响应式顶栏、服务浮层、面板容器和设置分页。宿主通过类型化接口提供功能和选项，原生窗口能力按宿主支持情况接入。网速、曲线和流量明细由官方面板提供。 [统一界面与官方面板](../DEVELOPMENT_PLAN.md#统一界面与官方面板)
+
+- 继续通过快照和状态订阅更新服务状态。顶栏的启停与重启共用宿主已有的命令，操作结束后回读实际状态。配置与模式卡片复用各宿主的配置和模式操作。配置原文、编辑、应用日志与宿主设置通过统一设置页接入。
+- Windows 为当前配置查询端口覆盖能力。浮层和设置页共用「代理所有端口」的状态，后端校验并提交。通用浏览器预览随真实宿主接入此能力。 [端口覆盖](../DEVELOPMENT_PLAN.md#不限端口覆盖)
+- 集成时由宿主根据当前核心配置和就绪状态提供官方面板的地址与可用状态，共享外壳通过 `iframe` 加载。正常切换到设置页时保留已挂载的面板。核心停机、面板失联和重启等待分别反映在界面，应用设置与诊断入口在停机时仍可用。 [sing-box API](https://sing-box.sagernet.org/configuration/service/api/)
+- Windows 在 WebView2 的沙箱 iframe 中打开由当前 sing-box 核心托管的本机官方面板。面板首次连接及密钥由官方界面处理。OpenWrt 由管理服务托管外壳，接入时验证管理网 HTTPS、面板的同源加载和鉴权，并检查核心停机时仍能通过管理服务恢复运行。
+- 两个前端入口均需进行构建和界面回归。宽窗验证右上浮层，窄屏验证向上进入和向下退出，短窗验证内容滚动。检查 320 CSS px 布局、键盘打开与关闭、焦点恢复、减少动态效果及预览和编辑直达配置分页。Windows 另在实际窗口验证控件边界、缩放、主题和 Mica。
+- Sing Man 外壳的中英文共用 `ui/` 中的语言选择与文案。Windows 宿主提供系统显示语言，浏览器入口读取语言首选列表。手动偏好存储在当前应用或站点，切换时同步更新文档语言和界面文案。 [界面方案](../DEVELOPMENT_PLAN.md#统一界面与官方面板)
 
 ## 浏览器验收入口
 

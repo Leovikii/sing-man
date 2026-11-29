@@ -242,6 +242,7 @@ where
             }
         }
         if sender.is_closed() {
+            tokio::io::copy(&mut reader, &mut tokio::io::sink()).await?;
             return Ok(());
         }
     }
@@ -283,6 +284,14 @@ mod tests {
         assert_eq!(receiver.recv().await.unwrap(), "next");
         assert_eq!(receiver.recv().await.unwrap(), "last");
         assert!(receiver.recv().await.is_none());
+
+        let (sender, receiver) = mpsc::channel(1);
+        drop(receiver);
+        let mut remaining = long.as_slice();
+        drain_output(&mut remaining, sender, Arc::new(AtomicUsize::new(0)))
+            .await
+            .unwrap();
+        assert!(remaining.is_empty());
     }
     use super::*;
     use std::io::{Read, Write};
@@ -384,7 +393,7 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires WINBOX_TEST_CORE; only local proxy traffic, never system proxy/TUN"]
-    async fn real_native_api_panels_and_traffic() {
+    async fn real_native_api_panels() {
         use crate::native_api::{self, Api};
         use serde_json::json;
         let directory =
@@ -451,15 +460,6 @@ mod tests {
                     401
                 );
             }
-            let mut stream = api.subscribe().await.unwrap();
-            assert!(
-                timeout(Duration::from_secs(3), stream.status())
-                    .await
-                    .unwrap()
-                    .unwrap()
-                    .unwrap()
-                    .traffic_available
-            );
             let proxy = reqwest::Client::builder()
                 .no_proxy()
                 .proxy(reqwest::Proxy::http(format!("http://{mixed_address}")).unwrap())
@@ -478,26 +478,9 @@ mod tests {
                     .len(),
                 128 * 1024
             );
-            let mut observed = false;
-            for _ in 0..3 {
-                let status = timeout(Duration::from_secs(3), stream.status())
-                    .await
-                    .unwrap()
-                    .unwrap()
-                    .unwrap();
-                if status.downlink > 0 && status.uplink > 0 {
-                    observed = true;
-                    break;
-                }
-            }
-            assert!(
-                observed,
-                "native API must measure local mixed proxy bytes for {kind}"
-            );
-            drop(stream);
             core.stop().await.unwrap();
             assert!(core.try_wait().unwrap().is_some());
-            println!("Native monitoring, authentication, panel redirect and nonzero traffic passed: {kind}");
+            println!("Native authentication, panel redirect and local proxy passed: {kind}");
         }
         std::fs::remove_dir_all(directory).unwrap();
     }

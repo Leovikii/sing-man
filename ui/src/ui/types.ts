@@ -4,7 +4,7 @@ export type ThemeMode = 'system' | 'light' | 'dark'
 export type ColorScheme = 'pink' | 'mauve' | 'blue'
 export type View = Host | 'compare'
 export type Locale = 'zh-Hans' | 'en'
-export type LanguagePreference = 'product' | Locale
+export type LanguagePreference = 'system' | Locale
 export type DesktopMode = 'proxy' | 'tun' | 'mixed'
 export type PortMode = 'config' | 'common' | 'all'
 export type Mode = DesktopMode | PortMode
@@ -14,24 +14,10 @@ export type Operation =
   | { kind: 'start' | 'stop' | 'restart' | 'update' | 'retry' | 'restore' | 'dashboard' }
   | { kind: 'mode'; value: Mode }
 
-export interface SpeedPoint { up: number; down: number }
-
 export interface ConfigurationPreview {
   filename: string
   content: string
   sample?: boolean
-}
-
-export interface DashboardModel {
-  status: Status
-  pending: { kind: Operation['kind'] | 'saveSource' | 'selectProfile' | 'saveSettings' | 'saveProfile' | 'removeProfile'; value?: Mode } | null
-  mode: Mode
-  profile: string
-  source: string
-  updated: string
-  coreVersion: string
-  traffic: SpeedPoint[]
-  logs: string[]
 }
 
 export interface SettingsModel {

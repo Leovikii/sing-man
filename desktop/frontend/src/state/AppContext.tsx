@@ -10,8 +10,7 @@ import {
 } from 'react'
 import * as Backend from '../api/backend'
 import { EventsOn } from '../api/backend'
-import type { InitDataDto, ProfileDto, StateSyncDto, TrafficUpdateDto, UWPAppDto } from '../api/backend'
-import { appendTraffic, emptyTrafficHistory, type SpeedPoint } from '../utils/trafficHistory'
+import type { InitDataDto, ProfileDto, StateSyncDto, UWPAppDto } from '../api/backend'
 import { appendLog, cleanLog } from '../utils/logUtils'
 import { isNewerVersion, isVersion } from '../utils/versionCompare'
 
@@ -26,7 +25,6 @@ export interface ProfileDraft extends ProfileDto {
 
 interface AppContextValue {
   elevated: boolean
-  permissionPending: boolean
   permissionDialog: 'connect' | 'uwp' | null
   setPermissionDialog: (value: 'connect' | 'uwp' | null) => void
   authorizing: boolean
@@ -56,8 +54,6 @@ interface AppContextValue {
   closeBehavior: string
   windowCloseRequested: boolean
   setWindowCloseRequested: (requested: boolean) => void
-  statusText: string
-  statusColor: string
   refreshData: () => Promise<InitDataDto>
   handleServiceToggle: () => Promise<{ error: string } | undefined>
   handleSwitchMode: (target: { tunMode: boolean; sysProxy: boolean }) => Promise<{ error: string } | undefined>
@@ -75,7 +71,6 @@ interface AppContextValue {
   activeProfile: ProfileDto | null
   switchProfile: (id: string) => Promise<void>
   updateActiveProfile: () => Promise<void>
-  isUpdatingProfile: boolean
   showManageProfilesModal: boolean
   setShowManageProfilesModal: (open: boolean) => void
   manageProfilesList: ProfileDraft[]
@@ -143,22 +138,13 @@ interface AppContextValue {
 
 const AppContext = createContext<AppContextValue | null>(null)
 
-interface TrafficContextValue {
-  trafficHistory: SpeedPoint[]
-  uploadSpeed: number
-  downloadSpeed: number
-}
-
 interface LogContextValue {
   appLogContent: string
-  showLogModal: boolean
-  setShowLogModal: (open: boolean) => void
   copyState: string
   clearAppLog: () => Promise<void>
   copyAppLog: () => Promise<void>
 }
 
-const TrafficContext = createContext<TrafficContextValue | null>(null)
 const LogContext = createContext<LogContextValue | null>(null)
 const ThemeContext = createContext<{ isDark: boolean; accentColor: string } | null>(null)
 
@@ -185,7 +171,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [showErrorAlert, setShowErrorAlert] = useState(false)
   const [errorAlertMessage, setErrorAlertMessage] = useState('')
   const [elevated, setElevated] = useState(false)
-  const [permissionPending, setPermissionPending] = useState(false)
   const [permissionDialog, setPermissionDialog] = useState<'connect' | 'uwp' | null>(null)
   const [authorizing, setAuthorizing] = useState(false)
   const isProcessing = !initialized || localProcessing || coreBusy || coreLocked || authorizing
@@ -199,8 +184,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [logLevel, setLogLevel] = useState('')
   const [logToFile, setLogToFile] = useState(true)
   const [closeBehavior, setCloseBehavior] = useState('ask')
-  const [trafficHistory, setTrafficHistory] = useState(emptyTrafficHistory)
-  const { up: uploadSpeed, down: downloadSpeed } = trafficHistory[trafficHistory.length - 1]
   const [windowCloseRequested, setWindowCloseRequested] = useState(false)
 
   const [profiles, setProfiles] = useState<ProfileDto[]>([])
@@ -216,7 +199,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const pendingLog = useRef('')
   const logTimer = useRef<number | undefined>(undefined)
   const logRevision = useRef(0)
-  const [showLogModal, setShowLogModal] = useState(false)
   const [copyState, setCopyState] = useState('Copy')
 
   const [localVer, setLocalVer] = useState('Unknown')
@@ -232,6 +214,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     editorRevision.current++
     editorInFlight.current = false
     setEditorBusy(false)
+    setShowResetConfirm(false)
     setShowEditorState(open)
   }, [])
   const [editingType, setEditingType] = useState<EditingType>('tun')
@@ -307,7 +290,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
     // A delayed snapshot must not overwrite newer lifecycle events.
     if (revision === lifecycleRevision.current) {
-      setPermissionPending(Boolean(data.permissionPending))
       if (data.permissionPending && !data.autostart) setPermissionDialog('connect')
       setCoreBusy(data.coreBusy)
       setCoreLocked(data.startupStatus === 'Detecting')
@@ -360,13 +342,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
     let cancelled = false
     setInitialized(false)
     const unlisten = [
-      EventsOn<TrafficUpdateDto>('traffic-update', (data) => {
-        setTrafficHistory(history => appendTraffic(history, data.upload, data.download))
-      }),
       EventsOn('show-authorization', () => setPermissionDialog('connect')),
       EventsOn<{ pending: boolean; prompt: boolean }>('permission-required', ({ pending, prompt }) => {
         lifecycleRevision.current++
-        setPermissionPending(pending)
         setMsg('Stopped')
         if (pending && prompt) setPermissionDialog('connect')
       }),
@@ -397,7 +375,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
       EventsOn<boolean>('status', (isRunning) => {
         lifecycleRevision.current++
         setRunning(isRunning)
-        if (!isRunning) setTrafficHistory(emptyTrafficHistory())
         setMsg((previous) => {
           if (!isRunning && ['Starting...', 'Restarting...', 'Working...', 'Error'].includes(previous)) return previous
           if (!isRunning && previous !== 'Standby' && previous !== 'Net Timeout') return 'Stopped'
@@ -480,13 +457,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const dark = themeMode === 'dark' || (themeMode === 'system' && media.matches)
       setIsDark(dark)
       document.documentElement.classList.toggle('dark', dark)
-      document.documentElement.style.setProperty('--accent-color', accentColor)
-      document.documentElement.style.setProperty('--accent-color-rgb', hexToRgb(accentColor))
     }
     apply()
     media.addEventListener('change', apply)
     return () => media.removeEventListener('change', apply)
-  }, [accentColor, themeMode])
+  }, [themeMode])
 
   useEffect(() => {
     if (!initialized) return
@@ -542,8 +517,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
     const previous = { tun: tunMode, proxy: sysProxy }
     modeSaveInFlight.current = true
+    setIsModeSaving(true)
     if (running) setIsProcessing(true)
-    else setIsModeSaving(true)
     try {
       if (!running) {
         const revision = modeRevision.current
@@ -1096,43 +1071,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }, [permissionDialog, setErrorAlert, uwpSelectedSIDs])
 
-  const statusText = useMemo(() => {
-    if (!coreExists) return 'Warning'
-    if (msg === 'Error') return 'Error'
-    if (permissionPending && !running) return 'Authorization required'
-    if (isProcessing && ['Starting...', 'Stopping...', 'Restarting...', 'Updating...', 'Working...'].includes(msg)) return msg
-    if (['Detecting', 'Standby', 'Net Timeout'].includes(msg)) return msg
-    if (!running) return 'Offline'
-    if (tunMode && sysProxy) return 'Mixed Routing'
-    if (tunMode) return 'TUN adapter'
-    if (sysProxy) return 'System Proxy'
-    return 'Online'
-  }, [permissionPending, coreExists, isProcessing, msg, running, sysProxy, tunMode])
-
-  const statusColor = useMemo(() => {
-    if (!coreExists) return 'var(--status-warning)'
-    if (msg === 'Error' || msg === 'Net Timeout') return 'var(--status-error)'
-    if (msg === 'Detecting' || (isProcessing && ['Starting...', 'Stopping...', 'Restarting...', 'Updating...', 'Working...'].includes(msg))) return 'var(--status-warning)'
-    if (msg === 'Standby') return 'var(--status-standby)'
-    if (!running) return 'var(--status-offline)'
-    if (tunMode && sysProxy) return 'var(--status-mixed)'
-    if (tunMode) return 'var(--status-tun)'
-    if (sysProxy) return 'var(--status-proxy)'
-    return 'var(--status-default)'
-  }, [permissionPending, coreExists, isProcessing, msg, running, sysProxy, tunMode])
-
   const isEditorChanged = editorContent !== editorOriginalContent
   const isManageProfilesChanged = useMemo(() => JSON.stringify(profiles) !== JSON.stringify(manageProfilesList), [profiles, manageProfilesList])
 
   const value = useMemo<AppContextValue>(() => ({
     initialized, retryInitialization, running, coreExists, profileReady, proxyError, msg, tunMode, sysProxy, isProcessing, isModeSaving, showErrorAlert, errorAlertMessage,
-    elevated, permissionPending, permissionDialog, setPermissionDialog, authorizing, authorize, initialHandoff, continueHandoff,
+    elevated, permissionDialog, setPermissionDialog, authorizing, authorize, initialHandoff, continueHandoff,
     autoConnectState, mirrorUrl, mirrorEnabled, ipv6Enabled, preRelease, logLevel, logToFile, closeBehavior,
-    windowCloseRequested, setWindowCloseRequested, statusText, statusColor,
+    windowCloseRequested, setWindowCloseRequested,
     refreshData, handleServiceToggle, handleSwitchMode, handleRestartCore, handleMirrorToggle,
     handleAutoConnectChange, handleIPv6Toggle, handlePreReleaseToggle, handleLogLevelChange, handleLogToFileToggle,
     handleCloseBehaviorChange, setErrorAlert,
-    profiles, activeProfile, switchProfile, updateActiveProfile, isUpdatingProfile, showManageProfilesModal,
+    profiles, activeProfile, switchProfile, updateActiveProfile, showManageProfilesModal,
     setShowManageProfilesModal, manageProfilesList, setManageProfilesList, removeProfileFromManageList, addNewDraftProfile, saveManageProfiles,
     isSavingProfiles, isManageProfilesChanged, manageProfilesError, setManageProfilesError, openManageProfiles,
     localVer, remoteVer, kernelChangelog, updateState, downloadProgress, checkUpdate, performUpdate, showEditor, setShowEditor,
@@ -1143,18 +1093,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
     uwpApps, uwpSelectedSIDs, uwpLoading, uwpSaving, uwpHasChanges, loadUwpApps, toggleUwpApp, selectAllUwp,
     deselectAllUwp, saveExemptions,
   }), [
-    elevated, permissionPending, permissionDialog, authorizing, authorize, initialHandoff, continueHandoff,
+    elevated, permissionDialog, authorizing, authorize, initialHandoff, continueHandoff,
     accentColor, activeProfile, autoConnectState, closeBehavior,
     coreExists, profileReady, proxyError, downloadProgress, editorContent, editorDefaultContent, editorError, editorBusy,
     handleAutoConnectChange, handleCloseBehaviorChange, handleIPv6Toggle, handleLogLevelChange, handleLogToFileToggle,
     handleMirrorToggle, handlePreReleaseToggle, handleServiceToggle, handleSwitchMode, handleRestartCore,
     initialized, retryInitialization, isDark, isEditorChanged, isManageProfilesChanged, isProcessing, isModeSaving, isSavingProfiles,
-    isUpdatingProfile, loadUwpApps, localVer, manageProfilesError, manageProfilesList, mirrorEnabled,
+    loadUwpApps, localVer, manageProfilesError, manageProfilesList, mirrorEnabled,
     mirrorUrl, msg, openEditor, openManageProfiles, performProgramUpdate, performUpdate, preRelease, profiles,
     programChangelog, programDownloadProgress, programLocalVer, programRemoteVer, programUpdatesEnabled, programUpdateState, refreshData,
     remoteVer, kernelChangelog, removeProfileFromManageList, isChangingUpdateChannel, saveBtnText, saveEditor, saveExemptions, setEditorContent,
     setErrorAlert, showEditor, showErrorAlert, showManageProfilesModal, showResetConfirm,
-    statusColor, statusText, switchEditorTab, switchProfile, sysProxy, themeMode, tunMode, updateActiveProfile,
+    switchEditorTab, switchProfile, sysProxy, themeMode, tunMode, updateActiveProfile,
     updateState, uwpApps, uwpHasChanges, uwpLoading, uwpSaving, uwpSelectedSIDs, windowCloseRequested,
     ipv6Enabled, logLevel, logToFile, errorAlertMessage, setShowManageProfilesModal,
     setShowResetConfirm, setWindowCloseRequested, setThemeColor, setThemeMode,
@@ -1162,17 +1112,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
   ])
 
   const themeValue = useMemo(() => ({ isDark, accentColor }), [isDark, accentColor])
-  const trafficValue = useMemo(() => ({ trafficHistory, uploadSpeed, downloadSpeed }), [trafficHistory, uploadSpeed, downloadSpeed])
   const logValue = useMemo<LogContextValue>(() => ({
-    appLogContent, showLogModal, setShowLogModal, copyState, clearAppLog, copyAppLog,
-  }), [appLogContent, clearAppLog, copyAppLog, copyState, showLogModal])
+    appLogContent, copyState, clearAppLog, copyAppLog,
+  }), [appLogContent, clearAppLog, copyAppLog, copyState])
 
   return (
     <ThemeContext.Provider value={themeValue}>
       <AppContext.Provider value={value}>
-        <TrafficContext.Provider value={trafficValue}>
-          <LogContext.Provider value={logValue}>{children}</LogContext.Provider>
-        </TrafficContext.Provider>
+        <LogContext.Provider value={logValue}>{children}</LogContext.Provider>
       </AppContext.Provider>
     </ThemeContext.Provider>
   )
@@ -1181,12 +1128,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
 export function useApp() {
   const value = useContext(AppContext)
   if (!value) throw new Error('useApp must be used inside AppProvider')
-  return value
-}
-
-export function useTraffic() {
-  const value = useContext(TrafficContext)
-  if (!value) throw new Error('useTraffic must be used inside AppProvider')
   return value
 }
 
@@ -1200,9 +1141,4 @@ export function useTheme() {
   const value = useContext(ThemeContext)
   if (!value) throw new Error('useTheme must be used inside AppProvider')
   return value
-}
-
-function hexToRgb(hex: string) {
-  const match = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex)
-  return match ? `${parseInt(match[1], 16)}, ${parseInt(match[2], 16)}, ${parseInt(match[3], 16)}` : '0, 144, 255'
 }

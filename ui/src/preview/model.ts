@@ -1,4 +1,4 @@
-import type { DashboardModel, Host, Operation, PortMode, SpeedPoint } from '../ui/types'
+import type { Host, Mode, Operation, PortMode, Status } from '../ui/types'
 import type { UiMessage } from '../ui/text'
 export { configAddress } from '../ui/host.ts'
 
@@ -6,18 +6,18 @@ export type Scenario = 'standby' | 'running' | 'start-failure' | 'update-failure
 
 type Entry = { time: string; level: 'INFO' | 'ERROR'; message: UiMessage }
 
-export interface PreviewModel extends Omit<DashboardModel, 'logs' | 'pending' | 'updated'> {
+export interface PreviewModel {
   host: Host
+  status: Status
+  mode: Mode
+  profile: string
+  source: string
+  coreVersion: string
   fault: 'start' | 'update' | null
   logs: Entry[]
   notice: { message: UiMessage; intent: 'success' | 'error' } | null
   updated: boolean
 }
-
-const sampleTraffic: SpeedPoint[] = Array.from({ length: 30 }, (_, index) => index < 12 ? { up: 0, down: 0 } : {
-  up: 1024 * (5 + (index * 13) % 18),
-  down: 1024 * (24 + (index * 17) % 56),
-})
 
 export function createPreview(host: Host, scenario: Scenario): PreviewModel {
   const web = host === 'web'
@@ -32,7 +32,6 @@ export function createPreview(host: Host, scenario: Scenario): PreviewModel {
     source: 'https://example.net/router.json',
     updated: false,
     coreVersion: '1.14.0',
-    traffic: sampleTraffic,
     logs: web ? [
       { time: '09:42:08', level: 'INFO', message: 'configLoaded' },
       { time: '09:42:09', level: 'INFO', message: 'configValid' },

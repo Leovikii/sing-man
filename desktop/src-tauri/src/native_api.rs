@@ -1,4 +1,4 @@
-//! The two sing-box StartedService RPCs used by WinBox (sing-box >= 1.14).
+//! sing-box native API readiness and dashboard discovery (sing-box >= 1.14).
 //! gRPC-Web transport reuses reqwest; protobuf encoding is handled by prost.
 use prost::Message;
 use serde_json::{json, Value};
@@ -19,23 +19,6 @@ pub struct Version {
     pub version: String,
 }
 
-#[derive(Clone, PartialEq, Message)]
-pub struct Status {
-    #[prost(bool, tag = "5")]
-    pub traffic_available: bool,
-    #[prost(int64, tag = "6")]
-    pub uplink: i64,
-    #[prost(int64, tag = "7")]
-    pub downlink: i64,
-}
-
-#[derive(Clone, PartialEq, Message)]
-struct SubscribeStatus {
-    // The server interprets this value as a Go time.Duration (nanoseconds).
-    #[prost(int64, tag = "1")]
-    interval: i64,
-}
-
 impl Api {
     pub fn new(base: String, secret: Option<String>) -> Result<Self, String> {
         let client = reqwest::Client::builder()
@@ -51,16 +34,13 @@ impl Api {
         })
     }
 
-    async fn call(&self, method: &str, payload: &[u8]) -> Result<Stream, String> {
-        let mut body = vec![0];
-        body.extend_from_slice(&(payload.len() as u32).to_be_bytes());
-        body.extend_from_slice(payload);
+    pub async fn version(&self) -> Result<Version, String> {
         let mut request = self
             .client
-            .post(format!("{}/daemon.StartedService/{method}", self.base))
+            .post(format!("{}/daemon.StartedService/GetVersion", self.base))
             .header("content-type", "application/grpc-web+proto")
             .header("x-grpc-web", "1")
-            .body(body);
+            .body(vec![0; 5]);
         if let Some(secret) = &self.secret {
             request = request.bearer_auth(secret);
         }
@@ -86,15 +66,11 @@ impl Api {
         {
             return Err("Expected sing-box native API (requires sing-box 1.14 or newer)".into());
         }
-        Ok(Stream {
+        let mut stream = Stream {
             response,
             buffer: Vec::new(),
             ended: false,
-        })
-    }
-
-    pub async fn version(&self) -> Result<Version, String> {
-        let mut stream = self.call("GetVersion", &[]).await?;
+        };
         let bytes = stream.next().await?.ok_or("Missing native API version")?;
         let version =
             Version::decode(bytes.as_slice()).map_err(|_| "Invalid native API version")?;
@@ -103,27 +79,16 @@ impl Api {
         }
         Ok(version)
     }
-
-    pub async fn subscribe(&self) -> Result<Stream, String> {
-        self.call(
-            "SubscribeStatus",
-            &SubscribeStatus {
-                interval: 1_000_000_000,
-            }
-            .encode_to_vec(),
-        )
-        .await
-    }
 }
 
-pub struct Stream {
+struct Stream {
     response: reqwest::Response,
     buffer: Vec<u8>,
     ended: bool,
 }
 
 impl Stream {
-    pub async fn next(&mut self) -> Result<Option<Vec<u8>>, String> {
+    async fn next(&mut self) -> Result<Option<Vec<u8>>, String> {
         if self.ended {
             return Ok(None);
         }
@@ -160,16 +125,6 @@ impl Stream {
             }
             self.buffer.extend_from_slice(&chunk);
         }
-    }
-
-    pub async fn status(&mut self) -> Result<Option<Status>, String> {
-        tokio::time::timeout(Duration::from_secs(5), self.next())
-            .await
-            .map_err(|_| "Native API traffic sample timed out".to_owned())??
-            .map(|bytes| {
-                Status::decode(bytes.as_slice()).map_err(|_| "Invalid native API status".into())
-            })
-            .transpose()
     }
 }
 
@@ -333,7 +288,7 @@ mod tests {
                 }
             }
             let request = String::from_utf8_lossy(&request).to_ascii_lowercase();
-            assert!(request.contains("/daemon.startedservice/"));
+            assert!(request.contains("/daemon.startedservice/getversion "));
             assert!(request.contains("authorization: bearer fixture-secret"));
             let header=format!("HTTP/1.1 200 OK\r\nContent-Type: application/grpc-web+proto\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n",body.len());
             socket.write_all(header.as_bytes()).await.unwrap();
@@ -362,7 +317,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn grpc_transport_validates_authentication_trailers_eof_and_fragmented_samples() {
+    async fn version_checks_authentication_and_fragmented_responses() {
         let version = Version {
             version: "1.14.3".into(),
         }
@@ -383,48 +338,6 @@ mod tests {
             assert!(api.version().await.is_err());
             task.await.unwrap();
         }
-        let sample = Status {
-            traffic_available: true,
-            uplink: 123,
-            downlink: 456,
-        };
-        let mut body = frame(0, &sample.encode_to_vec());
-        body.extend(frame(0, &Status::default().encode_to_vec()));
-        body.extend(frame(128, b"grpc-status: 0\r\n"));
-        let (api, task) = response_fixture(body, "", true).await;
-        let mut stream = api.subscribe().await.unwrap();
-        assert_eq!(stream.status().await.unwrap(), Some(sample));
-        assert_eq!(stream.status().await.unwrap(), Some(Status::default()));
-        assert_eq!(stream.status().await.unwrap(), None);
-        task.await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn silent_native_stream_has_a_sample_deadline_and_is_cancellable() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let task = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut bytes = [0; 2048];
-            let _ = socket.read(&mut bytes).await.unwrap();
-            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/grpc-web+proto\r\nTransfer-Encoding: chunked\r\n\r\n").await.unwrap();
-            tokio::time::sleep(Duration::from_secs(30)).await;
-        });
-        let api = Api::new(format!("http://{address}"), None).unwrap();
-        let mut stream = api.subscribe().await.unwrap();
-        assert!(
-            tokio::time::timeout(Duration::from_millis(50), stream.status())
-                .await
-                .is_err()
-        );
-        assert_eq!(
-            stream.status().await.unwrap_err(),
-            "Native API traffic sample timed out"
-        );
-        drop(stream);
-        task.abort();
-        assert!(task.await.unwrap_err().is_cancelled());
     }
 
     #[test]
@@ -453,17 +366,15 @@ mod tests {
     }
     #[test]
     fn frames_and_protobuf_handle_fragmentation_unknown_fields_and_limits() {
-        let mut data = vec![0, 0, 0, 0, 4, 0x30];
+        let mut data = vec![0, 0, 0, 0, 5, 0x0a];
         assert!(take_frame(&mut data).unwrap().is_none());
-        data.extend([123, 0x38, 45, 128, 0, 0, 0, 0]);
+        data.extend([1, b'1', 0x50, 1, 128, 0, 0, 0, 0]);
         let (_, payload) = take_frame(&mut data).unwrap().unwrap();
-        let status = Status::decode(payload.as_slice()).unwrap();
-        assert_eq!((status.uplink, status.downlink), (123, 45));
+        assert_eq!(Version::decode(payload.as_slice()).unwrap().version, "1");
         assert_eq!(take_frame(&mut data).unwrap(), Some((128, vec![])));
         assert!(take_frame(&mut vec![0, 0, 2, 0, 0]).is_err());
         assert!(take_frame(&mut vec![1, 0, 0, 0, 0]).is_err());
-        assert!(Status::decode(&[0x30][..]).is_err());
-        assert!(Status::decode(&[0x50, 1][..]).is_ok());
+        assert!(Version::decode(&[0x0a, 1][..]).is_err());
     }
 
     #[test]

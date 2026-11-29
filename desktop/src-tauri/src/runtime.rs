@@ -1,24 +1,19 @@
-use crate::core::{CoreOutput, CoreProcess};
+use crate::core::CoreProcess;
 use crate::paths::AppPaths;
 use crate::platform::windows::{read_system_proxy, restore_system_proxy, SystemProxySettings};
 use chrono::Local;
 use serde::Deserialize;
 use serde::Serialize;
-use std::collections::VecDeque;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter};
-use tokio::sync::{oneshot, Mutex};
-use tokio::task::JoinHandle;
-use tokio::time::{sleep, timeout, Duration};
-const MAX_KERNEL_LOG_LINES: usize = 5_000;
+use tokio::sync::Mutex;
+use tokio::time::{sleep, Duration};
 const MAX_APP_LOG_BYTES: u64 = 10 * 1024 * 1024;
 const MAX_APP_LOG_ARCHIVES: usize = 5;
-const TRAFFIC_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
-const TRAFFIC_RETRY_DELAY: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum StartupStatus {
@@ -39,9 +34,6 @@ struct RuntimeInner {
     permission_notified: AtomicBool,
     busy: AtomicBool,
     app_log_lock: Mutex<()>,
-    kernel_log: Mutex<VecDeque<String>>,
-    traffic_cancel: Mutex<Option<oneshot::Sender<()>>>,
-    traffic_task: Mutex<Option<JoinHandle<()>>>,
     proxy_error: Mutex<Option<String>>,
     startup_status: Mutex<Option<StartupStatus>>,
 }
@@ -84,9 +76,6 @@ impl RuntimeState {
                 permission_notified: AtomicBool::new(false),
                 busy: AtomicBool::new(false),
                 app_log_lock: Mutex::new(()),
-                kernel_log: Mutex::new(VecDeque::with_capacity(MAX_KERNEL_LOG_LINES)),
-                traffic_cancel: Mutex::new(None),
-                traffic_task: Mutex::new(None),
                 proxy_error: Mutex::new(None),
                 startup_status: Mutex::new(None),
             }),
@@ -191,10 +180,6 @@ impl RuntimeState {
         *self.inner.core.lock().await = Some(core);
     }
 
-    pub async fn clear_core(&self) -> Option<Arc<Mutex<CoreProcess>>> {
-        self.inner.core.lock().await.take()
-    }
-
     pub async fn clear_core_if(&self, expected: &Arc<Mutex<CoreProcess>>) -> bool {
         let mut current = self.inner.core.lock().await;
         if current
@@ -284,132 +269,26 @@ impl RuntimeState {
             }
             fs::write(path, [])?;
         }
-        self.inner.kernel_log.lock().await.clear();
         Ok(())
     }
 
-    pub async fn append_kernel_log(&self, line: String) {
-        let mut logs = self.inner.kernel_log.lock().await;
-        if logs.len() == MAX_KERNEL_LOG_LINES {
-            logs.pop_front();
-        }
-        logs.push_back(line);
-    }
-
-    pub async fn kernel_log(&self) -> String {
-        self.inner
-            .kernel_log
-            .lock()
-            .await
-            .iter()
-            .cloned()
-            .collect::<Vec<_>>()
-            .join("\n")
-    }
-
-    pub async fn clear_kernel_log(&self) {
-        self.inner.kernel_log.lock().await.clear();
-    }
-
-    pub async fn start_traffic(&self, app: &AppHandle, api_url: String, secret: Option<String>) {
-        self.stop_traffic().await;
-        let (cancel, mut cancelled) = oneshot::channel();
-        *self.inner.traffic_cancel.lock().await = Some(cancel);
-
-        let state = self.clone();
-        let app = app.clone();
-        let task = tokio::spawn(async move {
-            let api = match crate::native_api::Api::new(api_url, secret) {
-                Ok(api) => api,
-                Err(error) => {
-                    let _ = state.append_app_log(&app, "ERROR", &error).await;
-                    return;
-                }
-            };
-            let mut failures = 0_u32;
-            loop {
-                let session = async {
-                    let mut stream = timeout(TRAFFIC_CONNECT_TIMEOUT, api.subscribe())
-                        .await
-                        .map_err(|_| "Native API connection timed out".to_owned())??;
-                    loop {
-                        let status = stream
-                            .status()
-                            .await?
-                            .ok_or("Native API traffic stream ended")?;
-                        failures = 0;
-                        let _ = app.emit("traffic-update", traffic_payload(status));
-                    }
-                };
-                let result: Result<(), String> = tokio::select! {
-                    _ = &mut cancelled => return,
-                    result = session => result,
-                };
-                let _ = app.emit(
-                    "traffic-update",
-                    TrafficUpdate {
-                        upload: 0,
-                        download: 0,
-                    },
-                );
-                failures = failures.saturating_add(1);
-                if failures == 1 || failures.is_multiple_of(10) {
-                    if let Err(error) = result {
-                        let _ = state.append_app_log(&app, "WARN", &error).await;
-                    }
-                }
-                tokio::select! {
-                    _ = &mut cancelled => return,
-                    _ = sleep(TRAFFIC_RETRY_DELAY) => {}
-                }
-            }
-        });
-        *self.inner.traffic_task.lock().await = Some(task);
-    }
-
-    pub async fn stop_traffic(&self) {
-        if let Some(cancel) = self.inner.traffic_cancel.lock().await.take() {
-            let _ = cancel.send(());
-        }
-        if let Some(task) = self.inner.traffic_task.lock().await.take() {
-            task.abort();
-            let _ = task.await;
-        }
-    }
-
-    pub fn spawn_core_monitor(
-        &self,
-        app: &AppHandle,
-        core: Arc<Mutex<CoreProcess>>,
-        mut output: CoreOutput,
-    ) {
+    pub fn spawn_core_monitor(&self, app: &AppHandle, core: Arc<Mutex<CoreProcess>>) {
         let state = self.clone();
         let app = app.clone();
         tokio::spawn(async move {
-            let mut output_open = true;
             loop {
-                tokio::select! {
-                    line = output.recv(), if output_open => {
-                        match line {
-                            Some(line) => state.append_kernel_log(line).await,
-                            None => output_open = false,
-                        }
-                    }
-                    _ = sleep(Duration::from_millis(200)) => {
-                        let exited = {
-                            let mut process = core.lock().await;
-                            process.try_wait().unwrap_or(None).is_some()
-                        };
-                        if exited {
-                            break;
-                        }
-                    }
+                sleep(Duration::from_millis(200)).await;
+                let exited = {
+                    let mut process = core.lock().await;
+                    process.try_wait().unwrap_or(None).is_some()
+                };
+                if exited {
+                    break;
                 }
             }
 
             let _operation = state.operation().await;
             if state.clear_core_if(&core).await {
-                state.stop_traffic().await;
                 let _ = state.restore_proxy_if_owned().await;
                 if !state.stop_requested() {
                     let _ = state
@@ -455,27 +334,6 @@ fn persist_proxy_state(paths: &AppPaths, state: &PersistedProxyState) -> io::Res
         .map_err(|_| io::Error::other("system proxy state could not be written"))
 }
 
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TrafficUpdate {
-    pub upload: i64,
-    pub download: i64,
-}
-
-fn traffic_payload(status: crate::native_api::Status) -> TrafficUpdate {
-    TrafficUpdate {
-        upload: if status.traffic_available {
-            status.uplink.max(0)
-        } else {
-            0
-        },
-        download: if status.traffic_available {
-            status.downlink.max(0)
-        } else {
-            0
-        },
-    }
-}
 fn rotate_app_log(path: &Path) -> io::Result<()> {
     let metadata = match fs::metadata(path) {
         Ok(metadata) => metadata,
@@ -524,8 +382,7 @@ pub(crate) fn local_time_string(with_seconds: bool) -> String {
 mod tests {
     use super::{
         app_log_archive_path, load_proxy_state, local_time_string, persist_proxy_state,
-        rotate_app_log, traffic_payload, AppPaths, PersistedProxyState, RuntimeState,
-        MAX_APP_LOG_BYTES,
+        rotate_app_log, AppPaths, PersistedProxyState, RuntimeState, MAX_APP_LOG_BYTES,
     };
     use crate::platform::windows::SystemProxySettings;
     use std::fs;
@@ -707,18 +564,5 @@ mod tests {
                 _ => assert!(byte.is_ascii_digit()),
             }
         }
-    }
-
-    #[test]
-    fn native_traffic_keeps_bytes_per_second_and_unavailable_contract() {
-        let mut status = crate::native_api::Status {
-            traffic_available: true,
-            uplink: 123,
-            downlink: 456,
-        };
-        assert_eq!(traffic_payload(status.clone()).upload, 123);
-        assert_eq!(traffic_payload(status.clone()).download, 456);
-        status.traffic_available = false;
-        assert_eq!(traffic_payload(status).upload, 0);
     }
 }

@@ -1,7 +1,8 @@
 import { Field, Select } from '@fluentui/react-components'
 import { useEffect, useMemo, useState } from 'react'
 import { AppearanceProvider } from '../ui/AppearanceProvider'
-import { HostWindow } from '../ui/HostWindow'
+import { ServiceHostWindow } from '../ui/ServiceHostWindow'
+import { LanguageProvider } from '../ui/LanguageProvider'
 import { uiText } from '../ui/text'
 import type { ThemeMode, View } from '../ui/types'
 import { themes, useAppearance } from '../ui/useAppearance'
@@ -20,19 +21,18 @@ export function PreviewApp() {
   const [view, setView] = useState(previewView)
   const [scenario, setScenario] = useState<Scenario>('standby')
   const appearance = useAppearance()
-  const locale = appearance.language === 'product' ? 'zh-Hans' : appearance.language
+  const { locale } = appearance
   const text = uiText[locale]
   const preview = text.preview
   const desktop = useMemo(() => createMockHost('desktop', scenario), [scenario])
   const web = useMemo(() => createMockHost('web', scenario), [scenario])
 
   useEffect(() => {
-    document.documentElement.lang = locale
     document.title = preview.title
-  }, [locale, preview.title])
+  }, [preview.title])
 
   return <AppearanceProvider mode={appearance.theme} systemDark={appearance.systemDark} scheme={appearance.scheme}>
-    <main className="preview" aria-label={preview.title}>
+    <LanguageProvider value={appearance}><main className="preview" aria-label={preview.title}>
       <div className="preview-tools" aria-label={preview.settings}>
         <Field label={preview.view} orientation="horizontal">
           <Select value={view} onChange={(_, data) => setView(data.value as View)}>
@@ -53,13 +53,13 @@ export function PreviewApp() {
       <div className={`preview-windows view-${view}`}>
         <section className="preview-slot" hidden={view === 'web'} aria-label={preview.desktop}>
           {view === 'compare' && <h2 className="preview-label">{preview.desktop}</h2>}
-          <HostWindow key={`desktop-${scenario}`} client={desktop} active={view !== 'web'} {...appearance} />
+          <ServiceHostWindow key={`desktop-${scenario}`} client={desktop} active={view !== 'web'} {...appearance} />
         </section>
         <section className="preview-slot" hidden={view === 'desktop'} aria-label={preview.web}>
           {view === 'compare' && <h2 className="preview-label">{preview.web}</h2>}
-          <HostWindow key={`web-${scenario}`} client={web} active={view !== 'desktop'} {...appearance} />
+          <ServiceHostWindow key={`web-${scenario}`} client={web} active={view !== 'desktop'} {...appearance} />
         </section>
       </div>
-    </main>
+    </main></LanguageProvider>
   </AppearanceProvider>
 }

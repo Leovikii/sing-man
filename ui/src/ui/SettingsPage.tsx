@@ -61,6 +61,6 @@ export function SettingsPage({ host, locale, language, platform, appVersion, cor
     appearance={<>
       <SettingChoice label={text.theme} value={theme} values={[["system", text.system], ["light", text.light], ["dark", text.dark]]} onChange={onTheme} />
       <SettingChoice label={text.colors} value={scheme} values={[["pink", text.schemes.pink], ["mauve", text.schemes.mauve], ["blue", text.schemes.blue]]} onChange={onScheme} />
-      <SettingChoice label={text.language} value={language} values={[["product", text.productDefault], ["zh-Hans", "简体中文"], ["en", "English"]]} onChange={onLanguage} />
+      <SettingChoice label={text.language} value={language} values={[["system", text.system], ["zh-Hans", "简体中文"], ["en", "English"]]} onChange={onLanguage} />
     </>} />
 }
