@@ -1,19 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Button, Checkbox, Spinner, Toast, ToastBody, Toaster, ToastTitle, Tooltip, useToastController } from '@fluentui/react-components'
-import { Dismiss16Regular, Shield16Regular } from '@fluentui/react-icons'
+import { Button, Checkbox, Spinner, Tooltip } from '@fluentui/react-components'
+import { Shield16Regular } from '@fluentui/react-icons'
 import { getCurrentWindow } from '@tauri-apps/api/window'
-import { renderChangelog } from './utils/changelog'
 import * as Backend from './api/backend'
 import { useApp } from './state/AppContext'
-import DesktopDashboard, { updatedLabel } from './components/DesktopDashboard'
+import DesktopDashboard from './components/DesktopDashboard'
 import { ServiceWindow, ServiceStatusNotice, serviceStatusContent, serviceStatusLabel, type SettingsTab } from 'sing-ui/service-shell'
-import { ConfigurationDialog, useConfigurationDialog } from 'sing-ui/profile-configuration'
+import { ConfigurationDialog, formatConfigurationDate, useConfigurationDialog } from 'sing-ui/profile-configuration'
 import { useLanguage } from 'sing-ui/language'
 import { AppLogs } from './components/AppLogsDialog'
 import { DesktopConfiguration, useDesktopPortOverride } from './components/DesktopConfiguration'
 import SettingsPage, { EditorDialogs } from './components/SettingsPage'
-import { ScrollArea } from './components/ScrollArea'
 import { ProductDialog } from 'sing-ui/dialog'
+import { AppUpdateDialog, useUpdatePrompt } from 'sing-ui/update-action'
 import { WindowCaptionButtons } from 'sing-ui/chrome'
 import { brandButtonStyle } from 'sing-ui/theme'
 import { desktopServiceStatus } from './state/serviceStatus'
@@ -49,7 +48,7 @@ export default function App() {
   const [settingsView, setSettingsView] = useState<SettingsTab | null>(null)
   const activeProfile = app.activeProfile?.id ?? ''
   const profiles = useMemo(() => app.profiles.map(profile => ({ id: profile.id, name: profile.name, address: profile.url })), [app.profiles])
-  const updated = updatedLabel(locale, app.activeProfile?.updated)
+  const updated = formatConfigurationDate(locale, app.activeProfile?.updated)
   const configuration = useConfigurationDialog(profiles.find(profile => profile.id === activeProfile), updated)
   const loadConfiguration = useCallback(async (id: string | null, signal: AbortSignal) => {
     signal.throwIfAborted()
@@ -61,33 +60,10 @@ export default function App() {
   const addProfile = () => configuration.open('add', document.activeElement instanceof HTMLElement ? document.activeElement : null)
   const [showQuitConfirm, setShowQuitConfirm] = useState(false)
   const [showUwpModal, setShowUwpModal] = useState(false)
-  const [showUpdateDialog, setShowUpdateDialog] = useState(false)
-  const promptedVersions = useRef(new Set<string>())
   const [recoveringProxy, setRecoveringProxy] = useState(false)
   const [rememberCloseChoice, setRememberCloseChoice] = useState(false)
   const updateCheckStarted = useRef(false)
   const handoffStarted = useRef(false)
-  const errorToastId = useRef<string | null>(null)
-  const toastSequence = useRef(0)
-  const { dispatchToast, updateToast, dismissToast } = useToastController('app-notifications')
-
-  useEffect(() => {
-    if (!app.showErrorAlert || serviceControlsOpen) {
-      if (errorToastId.current) dismissToast(errorToastId.current)
-      errorToastId.current = null
-      return
-    }
-    const content = <Toast>
-      <ToastTitle action={<Button appearance="transparent" size="small" icon={<Dismiss16Regular />} onClick={() => app.setErrorAlert('')} aria-label={t("Dismiss error")} />}>{t("Error")}</ToastTitle>
-      <ToastBody className="app-toast-body" tabIndex={0} aria-label={t("Error details")}>{t(app.errorAlertMessage)}
-      </ToastBody>
-    </Toast>
-    if (errorToastId.current) updateToast({ toastId: errorToastId.current, content })
-    else {
-      errorToastId.current = `app-error-${++toastSequence.current}`
-      dispatchToast(content, { toastId: errorToastId.current, intent: 'error', timeout: -1 })
-    }
-  }, [app.showErrorAlert, app.errorAlertMessage, app.setErrorAlert, dispatchToast, updateToast, dismissToast, serviceControlsOpen, t])
 
   const reportBackendError = (error: unknown) => {
     app.setErrorAlert(error instanceof Error ? error.message : String(error))
@@ -105,22 +81,8 @@ export default function App() {
     }
   }, [app.checkProgramUpdate, app.initialized, app.initialHandoff, app.programUpdatesEnabled])
 
-  const canShowUpdate = app.programUpdateState === 'available' && !showUpdateDialog && windowActive
-    && !serviceControlsOpen && !configuration.request?.open && !app.permissionDialog && !app.showEditor && !showUwpModal && !showQuitConfirm
-  useEffect(() => {
-    const version = app.programRemoteVer
-    if (!canShowUpdate || promptedVersions.current.has(version)) return
-    const showWhenClear = () => {
-      if (promptedVersions.current.has(version) || document.querySelector('[role="dialog"][aria-modal="true"]')) return
-      promptedVersions.current.add(version)
-      setShowUpdateDialog(true)
-    }
-    // Wait for any existing Fluent dialog, including its exit motion.
-    const observer = new MutationObserver(showWhenClear)
-    observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-modal'] })
-    showWhenClear()
-    return () => observer.disconnect()
-  }, [app.programRemoteVer, canShowUpdate])
+  const updatePrompt = useUpdatePrompt(app.programUpdateState === 'available' ? app.programRemoteVer : undefined,
+    !windowActive || serviceControlsOpen || Boolean(configuration.request?.open || app.permissionDialog || app.showEditor || showUwpModal || showQuitConfirm))
 
   useEffect(() => {
     if (!app.initialized || !app.initialHandoff || handoffStarted.current) return
@@ -177,7 +139,6 @@ export default function App() {
     }
   }
 
-  const changelog = useMemo(() => renderChangelog(app.programChangelog), [app.programChangelog])
   const kernelUpdating = app.updateState === 'updating'
   const operation = recoveringProxy ? 'recovering' : !app.coreExists && kernelUpdating ? 'installingCore'
     : app.serviceOperation ?? (app.isProcessing ? 'working' : undefined)
@@ -244,6 +205,9 @@ export default function App() {
             close={{ label: t('Close'), onClick: requestQuit }} />}
       dashboard={<DesktopDashboard active={settingsView === null} portOverridePending={portOverride.busy} status={status} action={action} notice={statusNotice} />}
       tab={settingsView} onTab={setSettingsView} settingsNotice={statusNotice}
+      notification={app.showErrorAlert && !serviceControlsOpen ? {
+        message: app.errorAlertMessage, intent: 'error', onDismiss: () => app.setErrorAlert(''),
+      } : undefined}
       settingsContent={tab => {
         switch (tab) {
           case 'profiles': return <DesktopConfiguration profiles={profiles} profileId={activeProfile} updated={updated} running={app.running} busy={serviceBusy}
@@ -251,10 +215,9 @@ export default function App() {
           case 'logs': return <AppLogs />
           case 'app': return <SettingsPage showUwpModal={showUwpModal && app.permissionDialog !== 'uwp'}
             onOpenUwp={() => { setShowUwpModal(true); void app.loadUwpApps() }}
-            onCloseUwp={() => setShowUwpModal(false)} onOpenChangelog={() => { promptedVersions.current.add(app.programRemoteVer); setShowUpdateDialog(true) }} />
+            onCloseUwp={() => setShowUwpModal(false)} onOpenChangelog={updatePrompt.show} />
         }
       }}>
-      <Toaster toasterId="app-notifications" position="top" limit={1} offset={{ vertical: 48 }} style={{ width: 'min(360px, calc(100vw - 32px))' }} />
       <EditorDialogs />
       {configuration.request && <ConfigurationDialog key={configuration.request.id} request={configuration.request} profileId={activeProfile} running={app.running}
         read={loadConfiguration} onCommand={app.mutateProfile} acceptsHttp onClose={configuration.close} />}
@@ -297,31 +260,11 @@ export default function App() {
         />
       </ProductDialog>
 
-      <ProductDialog
-        open={showUpdateDialog}
-        closeLabel={t('Close')}
-        title={t('Update Sing Man')}
-        onOpenChange={setShowUpdateDialog}
-        width="md"
-        footer={(
-          <div className="dialog-actions-stretch">
-            <Button appearance="primary" className="winbox-primary-button winbox-dialog-button" disabled={app.isChangingUpdateChannel || kernelUpdating || app.programUpdateState !== 'available'}
-              onClick={() => { setShowUpdateDialog(false); openSettings(); void app.performProgramUpdate() }}>
-              {t("Update now")}
-            </Button>
-            <Button appearance="secondary" className="winbox-secondary-button winbox-dialog-button" onClick={() => setShowUpdateDialog(false)}>{t("Later")}</Button>
-          </div>
-        )}
-      >
-        <p>{app.programLocalVer} → {app.programRemoteVer}</p>
-        <p>{t('Sing Man will restart after the update.')}</p>
-        {changelog ? <ScrollArea key={app.programRemoteVer} maxHeight="45vh" style={{ minHeight: 0 }}><div className="markdown-body" onClick={(event) => {
-          const link = (event.target as Element).closest('a')
-          if (!link) return
-          event.preventDefault()
-          void Backend.BrowserOpenURL(link.href).catch(reportBackendError)
-        }} dangerouslySetInnerHTML={{ __html: changelog }} /></ScrollArea> : <p>{t('Release notes unavailable')}</p>}
-      </ProductDialog>
+      <AppUpdateDialog open={updatePrompt.open} onOpenChange={updatePrompt.setOpen}
+        version={app.programLocalVer} nextVersion={app.programRemoteVer}
+        disabled={app.isChangingUpdateChannel || kernelUpdating || app.programUpdateState !== 'available'}
+        onUpdate={() => { updatePrompt.setOpen(false); openSettings(); void app.performProgramUpdate() }}
+        notes={app.programChangelog} onOpenLink={url => void Backend.BrowserOpenURL(url).catch(reportBackendError)} />
     </ServiceWindow>
   )
 }

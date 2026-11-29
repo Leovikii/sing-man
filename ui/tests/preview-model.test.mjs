@@ -17,7 +17,7 @@ test('a simulated startup failure preserves the stopped layout and can be retrie
 })
 
 test('a failed update preserves the service, port mode and previous timestamp', () => {
-  const running = createPreview('source', 'update-failure')
+  const running = createPreview('openwrt', 'update-failure')
   const allPorts = finishOperation(running, { kind: 'mode', value: 'all' }, time)
   const failed = finishOperation(allPorts, { kind: 'update' }, time)
   assert.equal(failed.updated, running.updated)
@@ -30,7 +30,7 @@ test('a failed update preserves the service, port mode and previous timestamp', 
 })
 
 test('all three port modes can be selected while preserving a stopped service', () => {
-  let model = createPreview('source', 'standby')
+  let model = createPreview('openwrt', 'standby')
   for (const [value, label] of [['common', '常用端口'], ['all', '全部端口'], ['config', '按配置']]) {
     model = finishOperation(model, { kind: 'mode', value }, time)
     assert.equal(model.mode, value)
@@ -40,16 +40,16 @@ test('all three port modes can be selected while preserving a stopped service', 
 })
 
 test('the same activity and error are rendered in the selected language', () => {
-  const model = finishOperation(createPreview('source', 'update-failure'), { kind: 'update' }, time)
+  const model = finishOperation(createPreview('openwrt', 'update-failure'), { kind: 'update' }, time)
   assert.equal(hostMessage({ key: model.notice.message }, uiText['zh-Hans']), '配置校验失败，继续使用当前配置。')
   assert.match(hostMessage({ key: model.logs.at(-1).message }, uiText.en), /^Configuration validation failed/)
   assert.equal(hostMessage({ text: 'sing-box detail' }, uiText['zh-Hans']), 'sing-box detail')
 })
 
-test('configuration preview uses the selected profile or the single-source sample', () => {
+test('configuration preview uses the selected profile and platform sample', () => {
   const home = previewConfiguration('profiles', 'Home')
   const travel = previewConfiguration('profiles', 'Travel')
-  const router = previewConfiguration('source', 'Home')
+  const router = previewConfiguration('openwrt', 'Home')
   assert.notEqual(home.filename, travel.filename)
   assert.notEqual(JSON.parse(home.content).inbounds[0].listen_port, JSON.parse(travel.content).inbounds[0].listen_port)
   assert.equal(JSON.parse(router.content).inbounds[0].type, 'tun')

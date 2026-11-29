@@ -1,6 +1,11 @@
 import type { Locale } from './types'
 
 const chinese: Readonly<Record<string, string>> = {
+  "Admin password": "管理密码",
+  "Sign in": "登录",
+  "Success": "成功",
+  "Sign-in failed. Try again.": "登录失败，请重试。",
+  "Connecting…": "正在连接…",
   "Proxy all ports": "代理所有端口",
   "No address saved": "未设置地址",
   "When off, use the profile’s port rules.": "关闭时按配置的端口规则运行",
@@ -23,7 +28,6 @@ const chinese: Readonly<Record<string, string>> = {
   "Stop sing-box to delete the selected profile": "停止 sing-box 后可删除当前配置",
   "Switching profile…": "正在切换配置…",
   "Could not switch profile": "切换配置失败",
-  "Restore previous": "恢复上一版",
   "Discard changes": "放弃修改",
   "Enter a profile name": "请输入配置名称",
   "Enter an HTTPS address": "请输入 HTTPS 地址",
@@ -69,6 +73,9 @@ const chinese: Readonly<Record<string, string>> = {
   "Download failed": "下载失败",
   "Retry download": "重试下载",
   "Downloading sing-box…": "正在下载内核…",
+  "Manage existing sing-box": "接管现有 sing-box",
+  "Configuration changed on the device": "设备上的配置已更改",
+  "Use device configuration": "使用设备配置",
   "Configuration missing": "缺少配置",
   "No configuration": "缺少配置",
   "Add a configuration or update the selected one.": "添加配置或更新当前配置",

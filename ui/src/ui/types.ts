@@ -20,7 +20,7 @@ export type Mode = ConnectionMode | PortMode
 export type Status = 'loading' | 'standby' | 'stopped' | 'running' | 'error' | 'unavailable' | 'coreMissing' | 'configMissing' | 'recovering' | 'recoveryFailed' | 'permissionRequired' | 'networkTimeout'
 
 export type Operation =
-  | { kind: 'start' | 'stop' | 'restart' | 'update' | 'retry' | 'restore' | 'dashboard' }
+  | { kind: 'start' | 'stop' | 'restart' | 'update' | 'retry' | 'dashboard' }
   | { kind: 'mode'; value: Mode }
 
 export interface ConfigurationPreview {

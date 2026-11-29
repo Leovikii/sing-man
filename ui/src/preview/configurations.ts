@@ -22,6 +22,6 @@ const samples = {
 export const profiles = Object.keys(samples)
 
 export function previewConfiguration(configuration: ConfigurationFixture, profile: string): ConfigurationPreview {
-  if (configuration === 'source') return router
+  if (configuration === 'openwrt' && profile === 'Home') return router
   return profile === 'Travel' ? samples.Travel : samples.Home
 }

@@ -29,7 +29,7 @@
 .service-mode-row .service-modes { flex: 1 1 168px; min-inline-size: min(100%, 168px); max-inline-size: 232px; margin-inline-start: auto; }
 .service-port-row .setting-switch { padding-block: 0; }
 .service-port-row .setting-switch .fui-Switch__label { font-weight: 600; }
-.service-profile-row .service-profile-select, .service-profile-row > bdi { flex: 1 1 104px; min-inline-size: min(100%, 104px); }
+.service-profile-row .service-profile-select { flex: 1 1 104px; min-inline-size: min(100%, 104px); }
 .service-profile-value { flex: 1 1 auto; min-width: 0; overflow: hidden; text-align: start; text-overflow: ellipsis; white-space: nowrap; }
 .service-profile-chevron { flex: none; }
 .service-profile-actions { display: flex; flex: none; align-items: center; gap: var(--ui-gap-compact); margin-inline-start: auto; }

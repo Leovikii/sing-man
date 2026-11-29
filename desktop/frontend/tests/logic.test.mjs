@@ -31,7 +31,7 @@ assert(bounded.endsWith('new\n'))
 assert(!bounded.startsWith('ld\n'), 'truncate on a line boundary')
 console.log('PASS: log batches are ordered and bounded, including oversized single lines')
 
-const { renderChangelog } = await import('../src/utils/changelog.ts')
+const { renderChangelog } = await import('../../../ui/src/ui/changelog.ts')
 assert.equal(renderChangelog('[unsafe](javascript:alert%281%29)').includes('<a'), false)
 assert.equal(renderChangelog('[unsafe](data:text/html,test)').includes('<a'), false)
 assert.match(renderChangelog('[release](https://example.com/?a=1&b=2)'), /href="https:\/\/example.com\/\?a=1&amp;b=2"/)

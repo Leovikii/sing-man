@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, type ComponentProps, type FormEvent, type ReactNode } from 'react'
 import { Button, Dropdown, Field, Input, MessageBar, MessageBarBody, Spinner } from '@fluentui/react-components'
-import { DocumentSettings16Regular } from '@fluentui/react-icons'
+import { Code16Regular, DocumentSettings16Regular } from '@fluentui/react-icons'
 import { ConfigurationContent } from './ConfigurationContent'
 import { configAddress, type FrontendHost, type HostProfile, type ProfileCommand } from './host'
 import { useLanguage } from './LanguageProvider'
@@ -13,19 +13,31 @@ export type QuickConfigurationAction = 'add' | 'edit' | 'delete'
 type ConfigurationAction = QuickConfigurationAction | 'preview'
 type OpenConfiguration = (action: ConfigurationAction, trigger: HTMLElement | null) => void
 
+export function formatConfigurationDate(locale: string, updated?: string | null) {
+  if (!updated) return ''
+  const date = updated.trim().replace(/^(\d{4}-\d{2}-\d{2}) /, '$1T')
+  const time = /^\d{10}$/.test(date) ? Number(date) * 1000 : /^\d{13}$/.test(date) ? Number(date) : Date.parse(date)
+  return Number.isFinite(time) ? new Intl.DateTimeFormat(locale, { dateStyle: 'short' }).format(time) : updated
+}
+
 interface ProfilePickerProps {
   profiles: readonly HostProfile[]
   profileId: string
+  source?: string
   disabled: boolean
   onProfile(id: string): void
 }
 
-export function ProfilePicker({ profiles, profileId, disabled, onProfile }: ProfilePickerProps) {
+export function ProfilePicker({ profiles, profileId, source, disabled, onProfile }: ProfilePickerProps) {
   const { t } = useLanguage()
   const id = useId()
   const [open, setOpen] = useState(false)
   useEffect(() => { if (disabled) setOpen(false) }, [disabled])
   const name = profiles.find(profile => profile.id === profileId)?.name
+  if (source !== undefined) {
+    return <Input className="service-profile-select" aria-label={t('Configuration URL')} readOnly value={source}
+      placeholder={t('No address saved')} title={source || undefined} input={{ dir: 'ltr' }} />
+  }
   return <Dropdown className="service-profile-select" aria-label={t('Profile')} aria-describedby={id}
     button={{ className: 'service-profile-select-button', children: <span id={id} className="service-profile-value" title={name}>{name ?? t('Choose a profile')}</span> }}
     expandIcon={{ className: 'service-profile-chevron' }} listbox={{ className: 'service-profile-options' }}
@@ -36,7 +48,7 @@ export function ProfilePicker({ profiles, profileId, disabled, onProfile }: Prof
   </Dropdown>
 }
 
-export function ConfigurationCard({ profiles, profileId, source, updated, running, busy, canManage = true, onSelect, onOpen, onRestore }: {
+export function ConfigurationCard({ profiles, profileId, source, updated, running, busy, canManage = true, onSelect, onOpen }: {
   profiles: readonly HostProfile[]
   profileId: string
   source?: string
@@ -46,7 +58,6 @@ export function ConfigurationCard({ profiles, profileId, source, updated, runnin
   canManage?: boolean
   onSelect(id: string): Promise<void>
   onOpen: OpenConfiguration
-  onRestore?(): void
 }) {
   const { t } = useLanguage()
   const switching = useRef(false)
@@ -68,21 +79,31 @@ export function ConfigurationCard({ profiles, profileId, source, updated, runnin
   return <SettingsCard title={t(remote ? 'Remote configuration' : 'Profiles')} icon={<DocumentSettings16Regular aria-hidden="true" />}
     action={!remote && canManage && <Button size="small" disabled={locked} onClick={event => onOpen('add', event.currentTarget)}>{t('Add profile')}</Button>}>
     <div className="configuration-selector">
-      {remote ? <bdi className="configuration-source">{source || t('No address saved')}</bdi>
-        : <ProfilePicker profiles={profiles} profileId={profileId} disabled={locked} onProfile={id => void select(id)} />}
+      <ProfilePicker profiles={profiles} profileId={profileId} source={source} disabled={locked} onProfile={id => void select(id)} />
       <div className="configuration-actions">
         <Button size="small" disabled={locked || (!remote && !selected)} onClick={event => onOpen('preview', event.currentTarget)}>{t('Preview')}</Button>
         {canManage && <Button size="small" disabled={locked || (!remote && !selected)} onClick={event => onOpen('edit', event.currentTarget)}>{t('Edit')}</Button>}
         {!remote && canManage && <Button size="small" disabledFocusable={locked || !canDelete}
           title={running && selected ? t('Stop sing-box to delete the selected profile') : undefined}
           onClick={event => { if (!locked && canDelete) onOpen('delete', event.currentTarget) }}>{t('Delete profile')}</Button>}
-        {onRestore && <Button size="small" disabled={locked} onClick={onRestore}>{t('Restore previous')}</Button>}
       </div>
     </div>
     {pending ? <div className="configuration-meta" role="status"><Spinner size="tiny" />{t('Switching profile…')}</div>
       : updated && <p className="configuration-meta">{t('Last updated')} {updated}</p>}
     {error && <MessageBar intent="error"><MessageBarBody>{t(error)}</MessageBarBody></MessageBar>}
   </SettingsCard>
+}
+
+export function ConfigurationPage({ overrides, notice, ...card }: ComponentProps<typeof ConfigurationCard> & {
+  overrides?: ReactNode
+  notice?: ReactNode
+}) {
+  const { t } = useLanguage()
+  return <div className="service-settings-page">
+    <ConfigurationCard {...card} />
+    {notice}
+    {overrides && <SettingsCard title={t('Config override')} icon={<Code16Regular aria-hidden="true" />}>{overrides}</SettingsCard>}
+  </div>
 }
 
 interface ConfigurationRequest {

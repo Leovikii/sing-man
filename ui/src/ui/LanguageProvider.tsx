@@ -4,6 +4,7 @@ import { translate } from './translations'
 import type { LanguagePreference, Locale } from './types'
 
 export type { Locale } from './types'
+export { translate } from './translations'
 
 const readBrowserLocale = () => browserLanguage(navigator.languages?.length ? navigator.languages : [navigator.language])
 

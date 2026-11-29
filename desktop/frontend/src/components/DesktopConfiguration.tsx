@@ -1,19 +1,19 @@
 import { useEffect, useRef, useState } from 'react'
 import { useEventCallback } from '@fluentui/react-components'
-import { ConfigurationCard } from 'sing-ui/profile-configuration'
+import { ConfigurationPage } from 'sing-ui/profile-configuration'
 import type { ComponentProps } from 'react'
 import { ConfigPortOverride, type ConfigPortOverrideProps } from 'sing-ui/service-shell'
 import * as Backend from '../api/backend'
 import { useApp } from '../state/AppContext'
 import { DesktopOverrides } from './SettingsPage'
 
-export function DesktopConfiguration({ portOverride, ...card }: Omit<ComponentProps<typeof ConfigurationCard>, 'onSelect'> & { portOverride: ConfigPortOverrideProps }) {
+export function DesktopConfiguration({ portOverride, ...card }: Omit<ComponentProps<typeof ConfigurationPage>, 'onSelect'> & { portOverride: ConfigPortOverrideProps }) {
   const app = useApp()
-  return <div className="service-settings-page">
-    <ConfigurationCard {...card} onSelect={app.switchProfile} />
-    <DesktopOverrides busy={card.busy} ports={<ConfigPortOverride {...portOverride}
-      disabled={portOverride.disabled || app.isProcessing || Boolean(app.pendingMode) || app.isSavingProfiles || app.savingInboundOverride} />} />
-  </div>
+  return <ConfigurationPage {...card} onSelect={app.switchProfile} overrides={<>
+    <ConfigPortOverride {...portOverride}
+      disabled={portOverride.disabled || app.isProcessing || Boolean(app.pendingMode) || app.isSavingProfiles || app.savingInboundOverride} />
+    <DesktopOverrides busy={card.busy} />
+  </>} />
 }
 
 export function useDesktopPortOverride(): ConfigPortOverrideProps {

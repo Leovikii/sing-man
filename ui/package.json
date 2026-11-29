@@ -10,6 +10,7 @@
     "./preferences": "./src/ui/useAppearance.ts",
     "./appearance-settings": "./src/ui/AppearanceSettings.tsx",
     "./application-settings": "./src/ui/ApplicationSettings.tsx",
+    "./update-action": "./src/ui/UpdateAction.tsx",
     "./application-logs": "./src/ui/ApplicationLogs.tsx",
     "./styles.css": "./src/styles.css",
     "./motion": "./src/ui/motion.ts",
@@ -33,6 +34,7 @@
   "dependencies": {
     "@fluentui/react-components": "9.74.7",
     "@fluentui/react-icons": "2.0.341",
+    "marked": "18.0.5",
     "react": "19.3.0",
     "react-dom": "19.3.0"
   },

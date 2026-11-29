@@ -1,7 +1,7 @@
 .configuration-selector { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ui-gap); min-inline-size: 0; }
-.configuration-selector > .service-profile-select, .configuration-source { flex: 1 1 104px; min-inline-size: min(100%, 104px); }
+.configuration-selector > .service-profile-select { flex: 1 1 104px; min-inline-size: min(100%, 104px); }
 .configuration-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ui-gap); max-inline-size: 100%; margin-inline-start: auto; }
-.configuration-source { overflow-wrap: anywhere; }
+.service-profile-select .fui-Input__input { min-inline-size: 0; padding-inline: var(--ui-control-padding); text-overflow: ellipsis; }
 .configuration-meta { display: flex; align-items: center; gap: var(--ui-gap); margin: 0; color: var(--colorNeutralForeground3); font-size: var(--ui-caption-size); line-height: var(--ui-caption-line); }
 .service-profile-select-button.service-profile-select-button { min-inline-size: 0; }
 .service-profile-options.service-profile-options { max-block-size: min(300px, 50dvh); max-inline-size: calc(100vw - 24px); }

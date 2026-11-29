@@ -1,5 +1,6 @@
 import type { UiMessage, UiText } from './text'
 import type { ConfigurationPreview, Mode, Operation, PreferenceStore, SettingsModel, Status } from './types'
+import type { UpdateState } from './UpdateAction'
 
 export type HostMessage = { key: UiMessage } | { text: string }
 export interface HostProfile { id: string; name: string; address?: string }
@@ -10,6 +11,18 @@ export interface InboundOverrideState {
   editable: boolean
   restartRequired?: boolean
 }
+
+export type UpdateTarget = 'app' | 'core'
+export interface HostUpdate {
+  id?: string
+  state: UpdateState
+  version?: string
+  progress?: number
+  notes?: string
+  error?: string
+}
+
+export interface ModeControl { label: string; options: readonly Mode[]; requiresInboundOverride?: boolean }
 
 export type DashboardStatus = { state: 'ready'; url: string; managed?: boolean }
   | { state: 'loading' }
@@ -29,12 +42,17 @@ export interface HostSnapshot {
   source?: string
   updatedAt: string | null
   coreVersion: string | null
+  appVersion?: string
   logs: readonly HostLog[]
   settings: SettingsModel
   inboundOverride?: InboundOverrideState
-  canRestoreConfiguration: boolean
   dashboard: DashboardStatus
   canManageProfiles: boolean
+  canAdoptCore?: boolean
+  externalConfigurationEdit?: boolean
+  modeControl?: ModeControl
+  portOverride?: boolean
+  updates?: Partial<Record<UpdateTarget, HostUpdate>>
   notice?: HostNotice
 }
 
@@ -43,6 +61,9 @@ export type HostCommand = Operation
   | { kind: 'selectProfile'; id: string }
   | { kind: 'saveSettings'; settings: SettingsModel }
   | { kind: 'setInboundOverride'; enabled: boolean }
+  | { kind: 'adoptCore' }
+  | { kind: 'checkUpdate'; target: UpdateTarget; background?: boolean }
+  | { kind: 'installUpdate'; target: UpdateTarget }
   | ProfileCommand
 
 export type ProfileCommand = { kind: 'saveProfile'; id: string | null; name: string; address: string; requestId?: string }
@@ -50,7 +71,7 @@ export type ProfileCommand = { kind: 'saveProfile'; id: string | null; name: str
 
 export interface FrontendHost {
   preferences: PreferenceStore
-  modeControl?: { label: string; options: readonly Mode[]; requiresInboundOverride?: boolean }
+  modeControl?: ModeControl
   platform: string
   appVersion: string
   read(signal: AbortSignal): Promise<HostSnapshot>
@@ -83,6 +104,6 @@ export function emptySnapshot(): HostSnapshot {
   return {
     status: 'loading', mode: null, profiles: [], activeProfileId: null,
     updatedAt: null, coreVersion: null, logs: [], settings: {},
-    canRestoreConfiguration: false, dashboard: { state: 'unavailable', canOpenInBrowser: false }, canManageProfiles: false,
+    dashboard: { state: 'unavailable', canOpenInBrowser: false }, canManageProfiles: false,
   }
 }

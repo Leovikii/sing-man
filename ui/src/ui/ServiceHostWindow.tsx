@@ -1,19 +1,19 @@
 import { useCallback, useState } from 'react'
-import { Button, MessageBar, MessageBarBody } from '@fluentui/react-components'
+import { Button } from '@fluentui/react-components'
 import { hostMessage, type FrontendHost, type HostCommand } from './host'
-import { DashboardPanel, ServiceWindow, ServiceStatusNotice, serviceStatusContent, serviceStatusLabel, type ServiceIssue, type ServiceStatus, type SettingsTab } from './ServiceShell'
-import { ConfigurationCard, ConfigurationDialog, useConfigurationDialog } from './ProfileConfiguration'
+import { ConfigPortOverride, ServiceDashboard, ServiceWindow, ServiceStatusNotice, serviceStatusContent, serviceStatusLabel, type ServiceIssue, type ServiceStatus, type SettingsTab } from './ServiceShell'
+import { ConfigurationPage, ConfigurationDialog, formatConfigurationDate, useConfigurationDialog } from './ProfileConfiguration'
 import { ApplicationSettings, StartupSettings } from './ApplicationSettings'
 import { ApplicationLogs } from './ApplicationLogs'
 import { InboundOverrideSettings } from './InboundOverrideSettings'
-import { Code16Regular } from '@fluentui/react-icons'
-import { SettingsCard } from './SettingsLayout'
 import { uiText } from './text'
 import { useHost } from './useHost'
 import { WindowCaptionButtons } from './WindowTitleBar'
 import { useLanguage } from './LanguageProvider'
 import type { useAppearance } from './useAppearance'
 import type { Status } from './types'
+import { AppUpdateDialog, UpdateProgress, useUpdatePrompt, VersionRow } from './UpdateAction'
+import type { UpdateTarget } from './host'
 
 type AppearancePreferences = Pick<ReturnType<typeof useAppearance>, 'theme' | 'scheme' | 'language' | 'locale' | 'onTheme' | 'onScheme' | 'onLanguage' | 'ready' | 'error'>
 const serviceIssues: Partial<Record<Status, ServiceIssue>> = {
@@ -28,11 +28,14 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
   const text = uiText[locale]
   const { snapshot, status, pending, execute, notice, setNotice } = useHost(client)
   const [settings, setSettings] = useState<SettingsTab | null>(null)
+  const [serviceControlsOpen, setServiceControlsOpen] = useState(false)
+  const [clearedLogs, setClearedLogs] = useState<string[]>([])
+  const [copiedLogs, setCopiedLogs] = useState(false)
+  const availableAppVersion = snapshot.updates?.app?.state === 'available' ? snapshot.updates.app.version : undefined
   const profileId = snapshot.activeProfileId ?? ''
   const source = snapshot.source
   const load = useCallback<FrontendHost['readConfiguration']>((id, signal) => client.readConfiguration(id, signal), [client])
-  const date = snapshot.updatedAt ? new Date(snapshot.updatedAt) : null
-  const updated = date && !Number.isNaN(date.valueOf()) ? new Intl.DateTimeFormat(locale, { dateStyle: 'short' }).format(date) : ''
+  const updated = formatConfigurationDate(locale, snapshot.updatedAt)
   const configuration = useConfigurationDialog(snapshot.profiles.find(profile => profile.id === profileId), updated)
   const busy = status === 'loading' || status === 'unavailable' || Boolean(pending)
   const pendingMode = pending?.kind === 'mode' ? pending.value : undefined
@@ -45,74 +48,109 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
   const reportWindowError = () => setNotice({ intent: 'error', message: { key: 'operationFailed' } })
   const modeLabels = { ...text.modeLabels, ...text.portLabels }
   const { inboundOverride } = snapshot
-  const modeControl = !client.modeControl?.requiresInboundOverride || inboundOverride?.enabled ? client.modeControl : undefined
+  const offeredMode = snapshot.modeControl ?? client.modeControl
+  const modeControl = !offeredMode?.requiresInboundOverride || inboundOverride?.enabled ? offeredMode : undefined
   const modes = modeControl?.options.map(value => ({ value, label: modeLabels[value] })) ?? []
   const showInboundSettings = inboundOverride && (inboundOverride.editable || (inboundOverride.enabled && client.openInboundEditor))
   const { autostart, startupDelay } = snapshot.settings
   const saveSettings = (settings: typeof snapshot.settings) => void execute({ kind: 'saveSettings', settings: { ...snapshot.settings, ...settings } })
+  const installing = Object.values(snapshot.updates ?? {}).some(update => update.state === 'updating')
+  const coreUpdate = snapshot.updates?.core
+  const installingCore = status === 'coreMissing' && coreUpdate?.state === 'updating'
+  const updatePrompt = useUpdatePrompt(availableAppVersion, installing || serviceControlsOpen || Boolean(pending || configuration.request?.open))
+  const portOverride = snapshot.portOverride === undefined ? undefined : {
+    enabled: snapshot.portOverride, disabled: status === 'unavailable' || installing || Boolean(pending && pending.kind !== 'mode'),
+    busy: pending?.kind === 'mode', error: '', onChange: (enabled: boolean) => void execute({ kind: 'mode', value: enabled ? 'all' : 'config' }),
+  }
+  const versionRow = (target: UpdateTarget, version: string | null) => {
+    const update = snapshot.updates?.[target]
+    const install = () => void execute({ kind: 'installUpdate', target })
+    return <VersionRow version={version} error={update?.error} update={update && {
+      kind: target === 'app' ? 'program' : 'kernel',
+      state: pending?.kind === 'checkUpdate' && pending.target === target ? 'checking' : update.state,
+      progress: update.progress ?? 0, remoteVersion: update.version ?? '', onUpdate: target === 'app' ? updatePrompt.show : install,
+      onRetry: install, onCheck: () => void execute({ kind: 'checkUpdate', target }), coreExists: Boolean(version),
+      running: status === 'running', disabled: busy || installing, restartOnSuccess: false,
+    }} />
+  }
+  const logLines = snapshot.logs.map(log => [
+    log.time ? '[' + log.time + '] ' : '',
+    '[' + log.level + '] ',
+    hostMessage(log.message, text),
+  ].join(''))
+  const logText = logLines.filter(line => !clearedLogs.includes(line)).join('\n')
   const service: ServiceStatus = {
     state: status === 'running' || status === 'loading' || status === 'unavailable' ? status : 'stopped',
     issue: serviceIssues[status],
     operation: pending?.kind === 'start' ? 'starting' : pending?.kind === 'stop' ? 'stopping'
-      : pending?.kind === 'restart' ? 'restarting' : status === 'recovering' ? 'recovering' : undefined,
+      : pending?.kind === 'restart' ? 'restarting' : installingCore ? 'installingCore' : status === 'recovering' ? 'recovering' : undefined,
   }
-  const panel = snapshot.dashboard
-  const panelUrl = service.state === 'running' && panel.state === 'ready' ? panel.url : null
-  const dashboardUnavailable = service.state === 'running' && !service.operation && !panelUrl
-  const dashboardLoading = dashboardUnavailable && panel.state === 'loading'
-  const canOpenDashboard = panel.state === 'browserOnly' || (panel.state === 'unavailable' && panel.canOpenInBrowser)
   const content = serviceStatusContent(service)
   const action = status === 'unavailable' || status === 'recoveryFailed'
     ? <Button appearance="primary" disabled={Boolean(pending)} onClick={() => void execute({ kind: 'retry' })}>{text.retry}</Button>
+    : installingCore ? <UpdateProgress kind="kernel" progress={coreUpdate.progress ?? 0} />
     : service.operation ? undefined : canStart
       ? <Button appearance="primary" disabled={powerBusy} onClick={() => void execute({ kind: 'start' })}>{t('Start')}</Button>
       : status === 'configMissing' ? <Button appearance="primary" disabled={busy} onClick={() => setSettings('profiles')}>{t('Open settings')}</Button>
-        : dashboardUnavailable && canOpenDashboard
-          ? <Button disabled={busy} onClick={() => void execute({ kind: 'dashboard' })}>{t('Open in browser')}</Button> : undefined
+        : status === 'coreMissing' && coreUpdate
+          ? <Button appearance="primary" disabled={busy || installing} onClick={() => void execute({ kind: 'installUpdate', target: 'core' })}>
+            {t(coreUpdate.state === 'installError' ? 'Retry download' : 'Download sing-box')}</Button> : undefined
   const persistent = status === 'unavailable' || status === 'permissionRequired' || status === 'recoveryFailed' || status === 'error'
   const restartNotice = status === 'running' && inboundOverride?.restartRequired && <ServiceStatusNotice
     title="Restart to apply changes" intent="info" action={<Button disabled={busy} onClick={() => void execute({ kind: 'restart' })}>{t('Restart')}</Button>} />
   const duplicateStartFailure = status === 'error' && notice && 'key' in notice.message && notice.message.key === 'startFailed'
+  const statusNotice = persistent ? <ServiceStatusNotice title={content.title} description={content.description} action={action} /> : restartNotice
 
   return <ServiceWindow controls={{
-      running: snapshot.status === 'running', busy, powerBusy, pendingMode, status: t(serviceStatusLabel(service)),
+      running: snapshot.status === 'running', busy: busy || installing, powerBusy: powerBusy || installing,
+      pendingMode: portOverride ? undefined : pendingMode, portOverride, status: t(serviceStatusLabel(service)),
       profiles: snapshot.profiles, profileId, canManageProfiles: snapshot.canManageProfiles, updated,
-      source, profileLabel: source !== undefined ? t('Remote configuration') : undefined,
+      source,
       modes, mode: snapshot.mode ?? '', modeLabel: modeControl ? t(modeControl.label) : undefined,
       onToggle: () => void execute({ kind: status === 'running' ? 'stop' : 'start' }),
       onRestart: () => void execute({ kind: 'restart' }), onUpdate: () => void execute({ kind: 'update' }),
       onProfile: id => void execute({ kind: 'selectProfile', id }),
       onMode: value => { const mode = modes.find(option => option.value === value); if (mode) void execute({ kind: 'mode', value: mode.value }) },
-      onConfiguration: configuration.open,
+      onConfiguration: configuration.open, onVisibilityChange: setServiceControlsOpen,
+      updateAvailable: Boolean(availableAppVersion), error: notice?.intent === 'error' ? hostMessage(notice.message, text) : undefined,
     }}
     caption={windowControls && <WindowCaptionButtons label={t('Window controls')}
       minimize={{ label: t('Minimize'), onClick: () => void windowControls.minimize().catch(reportWindowError) }}
       close={{ label: t('Close'), onClick: () => void windowControls.close().catch(reportWindowError) }} />}
-    dashboard={<DashboardPanel active={!settings} url={panelUrl} loading={dashboardLoading || Boolean(content.loading)}
-        message={t(!dashboardUnavailable ? content.title : dashboardLoading ? 'Loading dashboard…' : panel.state === 'disabled' ? 'Dashboard disabled' : panel.state === 'browserOnly' ? 'Dashboard in browser' : 'Dashboard unavailable')}
-        description={dashboardUnavailable ? t('sing-box is running.') : content.description && t(content.description)} action={action} notice={restartNotice} />}
+    dashboard={<ServiceDashboard active={!settings} status={service} panel={snapshot.dashboard} action={action} notice={statusNotice}
+        description={status === 'coreMissing' && coreUpdate?.state === 'installError' ? 'Download failed' : undefined}
+        preservePanel={pending?.kind === 'mode'} onRetry={() => void execute({ kind: 'retry' })}
+        onOpen={() => void execute({ kind: 'dashboard' })} />}
     tab={settings} onTab={setSettings}
-    settingsNotice={persistent ? <ServiceStatusNotice title={content.title} description={content.description} action={action} /> : restartNotice}
-    settingsContent={tab => tab === 'app' ? <ApplicationSettings platform={client.platform} appVersion={client.appVersion}
-          coreVersion={snapshot.coreVersion ?? '—'}
+    settingsNotice={statusNotice}
+    settingsContent={tab => tab === 'app' ? <ApplicationSettings platform={client.platform} appVersion={versionRow('app', snapshot.appVersion ?? client.appVersion)}
+          coreVersion={versionRow('core', snapshot.coreVersion)}
           appearance={{ theme, scheme, language, onTheme, onScheme, onLanguage, disabled: !ready, error }}
-          general={autostart !== undefined && <StartupSettings enabled={autostart} disabled={busy} onChange={autostart => saveSettings({ autostart })}
-            delay={startupDelay !== undefined ? { enabled: startupDelay, onChange: startupDelay => saveSettings({ startupDelay }) } : undefined} />} />
-          : tab === 'logs' ? <ApplicationLogs text={snapshot.logs.map(log =>
-            `${log.time ? `[${log.time}] ` : ''}[${log.level}] ${hostMessage(log.message, text)}`).join('\n')} />
-            : <div className="service-settings-page">
-              <ConfigurationCard profiles={snapshot.profiles} profileId={profileId} source={source} updated={updated} running={snapshot.status === 'running'} busy={busy}
+          general={snapshot.canAdoptCore ? <Button disabled={busy} onClick={() => void execute({ kind: 'adoptCore' })}>{t('Manage existing sing-box')}</Button>
+            : autostart !== undefined && <StartupSettings enabled={autostart} disabled={busy} onChange={autostart => saveSettings({ autostart })}
+              delay={startupDelay !== undefined ? { enabled: startupDelay, onChange: startupDelay => saveSettings({ startupDelay }) } : undefined} />} />
+          : tab === 'logs' ? <ApplicationLogs text={logText} copied={copiedLogs}
+            onCopy={() => void navigator.clipboard.writeText(logText).then(() => setCopiedLogs(true)).catch(reportWindowError)}
+            onClear={() => { setClearedLogs(logLines); setCopiedLogs(false) }} />
+            : <ConfigurationPage profiles={snapshot.profiles} profileId={profileId} source={source} updated={updated} running={snapshot.status === 'running'} busy={busy}
                 canManage={source !== undefined || snapshot.canManageProfiles} onSelect={id => executeOrThrow({ kind: 'selectProfile', id })}
-                onOpen={configuration.open} onRestore={snapshot.canRestoreConfiguration ? () => void execute({ kind: 'restore' }) : undefined} />
-              {showInboundSettings && <SettingsCard title={t('Config override')} icon={<Code16Regular aria-hidden="true" />}>
-                <InboundOverrideSettings state={inboundOverride} disabled={busy} busy={pending?.kind === 'setInboundOverride'}
+                onOpen={configuration.open}
+              notice={snapshot.externalConfigurationEdit && <ServiceStatusNotice title="Configuration changed on the device" intent="info"
+                action={<Button disabled={busy} onClick={() => void execute({ kind: 'adoptCore' })}>{t('Use device configuration')}</Button>} />}
+              overrides={(portOverride || showInboundSettings) && <>
+                {portOverride && <ConfigPortOverride {...portOverride} />}
+                {showInboundSettings && <InboundOverrideSettings state={inboundOverride} disabled={busy} busy={pending?.kind === 'setInboundOverride'}
                   onChange={enabled => void execute({ kind: 'setInboundOverride', enabled })}
-                  onEdit={client.openInboundEditor ? () => void client.openInboundEditor?.().catch(reportWindowError) : undefined} />
-              </SettingsCard>}
-            </div>}
-    panelOverlay={notice && !duplicateStartFailure && !configuration.request?.open && <div className="dashboard-notice"><MessageBar intent={notice.intent}><MessageBarBody>{hostMessage(notice.message, text)}</MessageBarBody></MessageBar></div>}>
+                  onEdit={client.openInboundEditor ? () => void client.openInboundEditor?.().catch(reportWindowError) : undefined} />}
+              </>} />}
+    notification={notice && !duplicateStartFailure && !configuration.request?.open && !(notice.intent === 'error' && serviceControlsOpen)
+      ? { message: hostMessage(notice.message, text), intent: notice.intent, onDismiss: () => setNotice(null) } : undefined}>
     {configuration.request && <ConfigurationDialog key={configuration.request.id} request={configuration.request}
       profileId={profileId} running={snapshot.status === 'running'} source={source} read={load} onCommand={snapshot.canManageProfiles ? executeOrThrow : undefined}
       onSaveSource={source !== undefined ? address => executeOrThrow({ kind: 'saveSource', address }) : undefined} onClose={configuration.close} />}
+    <AppUpdateDialog open={updatePrompt.open} onOpenChange={updatePrompt.setOpen}
+      version={snapshot.appVersion ?? client.appVersion} nextVersion={availableAppVersion} notes={snapshot.updates?.app?.notes}
+      disabled={busy || installing || !availableAppVersion}
+      onUpdate={() => { updatePrompt.setOpen(false); setSettings('app'); void execute({ kind: 'installUpdate', target: 'app' }) }} />
   </ServiceWindow>
 }

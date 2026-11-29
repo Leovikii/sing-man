@@ -17,8 +17,8 @@ import type { ColorScheme, ThemeMode } from 'sing-ui/appearance'
 import type { useAppearance } from 'sing-ui/preferences'
 import { appendLog, cleanLog } from '../utils/logUtils'
 import { isNewerVersion, isVersion } from '../utils/versionCompare'
+import type { UpdateState } from 'sing-ui/update-action'
 
-export type UpdateState = 'idle' | 'checking' | 'available' | 'updating' | 'success' | 'latest' | 'checkError' | 'installError'
 export type EditingType = 'tun' | 'mixed' | 'mirror'
 type LifecycleRevision = Record<'core' | 'startup' | 'permission' | 'failure' | 'proxy' | 'inbound', number>
 type ConnectionMode = { tunMode: boolean; sysProxy: boolean }

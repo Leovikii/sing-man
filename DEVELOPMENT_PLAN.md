@@ -6,13 +6,13 @@
 
 ## 结论与交付范围
 
-采用同仓库维护。`ui/` 是 `sing-ui` 的唯一维护位置，Desktop 和 WebUI 可在同一个 PR 中变更共享界面、宿主契约及适配器。第一阶段已迁移 WinBox 的 Windows 宿主并完成单 EXE 的界面交互评审。保留原实现的后端功能沿用 WinBox 基线，迁移改动按本轮回归结果验收。NSIS 安装和升级单独验收。同一套前端随后接入 OpenWrt 25.12，交付经过参考设备验证的 APK。Linux 桌面和 Debian 服务端 WebUI 按下文的接口边界在后续版本接入。 [Windows 评审记录](desktop/README.md#评审版验证记录)
+采用同仓库维护。`ui/` 是 `sing-ui` 的唯一维护位置，Desktop 和 WebUI 可在同一个 PR 中变更共享界面、宿主契约及适配器。第一阶段已迁移 WinBox 的 Windows 宿主并完成单 EXE 的界面交互评审。保留原实现的后端功能沿用 WinBox 基线，迁移改动按本轮回归结果验收。NSIS 安装和升级单独验收。服务端首发支持 OpenWrt 25.12，同期构建 Linux x64 通用二进制，为后续 Debian 服务接入提供相同的 Go 宿主。Linux 桌面另行接入。 [Windows 评审记录](desktop/README.md#评审版验证记录) · [服务端开发规范](docs/SERVER_DEVELOPMENT.md)
 
 | 产品 | 首发范围 | 运行与交付方式 |
 | --- | --- | --- |
 | 脚本 | Debian/Ubuntu、OpenWrt APK | `shell/` 继续单独构建、测试和发布 `sm.sh` |
 | Desktop | Windows x64 | Tauri 2、WinBox Rust 宿主、WebView2。本阶段单 EXE，后续正式分发使用当前用户 NSIS |
-| WebUI | OpenWrt 25.12 APK，首发以一台实测设备及其固件和架构为准 | Go HTTP 宿主内置静态资源，由独立 `procd` 服务托管并操作系统现有的 sing-box 服务 |
+| WebUI | OpenWrt 25.12 APK，首发支持以实测固件和架构为准。同期产出 Linux x64 通用构建 | Go HTTP 宿主内置共享 UI。OpenWrt 通过 `procd` 托管，Debian 后续通过 `systemd` 接入 |
 
 ## 品牌与发布标识
 
@@ -41,9 +41,9 @@
 | `shell/` | 原 Bash 管理入口和测试 |
 | `ui/` | `sing-ui` 共享 React 源码、样式、主题、契约、组件测试和独立预览 |
 | `desktop/` | `frontend/` 保存桌面入口和 Tauri 适配器。`src-tauri/` 保存 WinBox Rust 后端、托盘资源及 NSIS 配置 |
-| `webui/` | `frontend/` 保存浏览器入口和同源 HTTP 适配器。Go 服务和 OpenWrt 打包配方同属 WebUI |
+| `server/` | 浏览器入口、同源 HTTP 适配器、Go 服务端、平台适配器及 OpenWrt 和通用 Linux 构建配方。 [文件结构](docs/SERVER_DEVELOPMENT.md#文件结构与依赖方向) |
 
-根目录的 pnpm 工作区已包含 `ui/` 和 `desktop/frontend/`，接入 OpenWrt 时加入 `webui/frontend/`。图形宿主用 `workspace:*` 引用 `sing-ui` 私有工作区包，从统一入口使用组件、样式和宿主类型。根目录维护同一份锁文件，各宿主分别构建静态产物。以后有外部项目接入时，可从同一目录发布带版本、类型和样式入口的包。 [前端宿主接入](docs/FRONTEND_HOST.md)
+根目录的 pnpm 工作区包含 `ui/`、`desktop/frontend/` 和 `server/frontend/`。图形宿主用 `workspace:*` 引用 `sing-ui` 私有工作区包，从统一入口使用组件、样式和宿主类型。根目录维护同一份锁文件，各宿主分别构建静态产物。 [前端宿主接入](docs/FRONTEND_HOST.md)
 
 ### 共享前端开发规范
 
@@ -103,20 +103,7 @@ WinBox 仓库计划发布最后一个过渡版本，负责识别旧安装、迁�
 
 ## 第二阶段 · OpenWrt WebUI
 
-1. **验证设备和安装包。** 先用 OpenWrt 25.12 x86_64 虚拟机贯通启动与 APK 安装，再在选定路由器上复测。固定固件版本、设备架构、`apk --print-arch`、存储、内存、内核包来源和配置路径。构建时先生成 WebUI 静态产物，再由 Go 通过 `go:embed` 内置资源，按目标 OpenWrt 架构生成发布 APK。WebUI 通过指定管理网接口的 HTTPS 提供静态资源和同源 API。首次通过本机管理通道设置访问权限，配置、日志与写操作要求认证，写操作校验来源。服务命令、文件路径与配置下载按明确范围处理。sing-box 仍由系统包提供。 [Go embed](https://pkg.go.dev/embed) · [OpenWrt 25.12 发布公告](https://lists.openwrt.org/pipermail/openwrt-announce/2026-March/000081.html)
-2. **接入原生服务。** 用 `ubus` 查询 `procd` 的真实运行状态，用原生 init 脚本启停和重启，按 UCI 读取配置与工作目录，以 `logread` 提供有限日志。`ubus` 查询失败显示状态不可用。识别既有 UCI、自启和配置，安装默认只探测，显式接管后开始写入。脚本在 OpenWrt 持有 `/var/lock/sm-manager.lock` 直到退出，WebUI 的写操作使用同一文件锁并在冲突时提示。回读时校验生效配置的版本或内容摘要，发现手工修改时刷新并要求重新确认。 [脚本锁定义](shell/src/config.sh) · [脚本先获取锁再进菜单](shell/src/entry.sh)
-3. **实现配置应用与恢复。** 支持保存 HTTPS 订阅、下载、原文预览和恢复上一版。配置覆盖按[不限端口覆盖](#不限端口覆盖)接入，识别 Linux 模板的 TCP、UDP 端口分支。每次从下载原文生成独立候选，保存其余路由与 DNS 规则。用实际内核和 UCI 工作目录校验候选，在目标目录内原子替换，并保存上一版、操作阶段和原运行状态。运行中的服务重启并通过就绪检查后提交覆盖状态和成功时间，失败恢复原文件与运行状态。已停止的服务只应用配置。重启时核对未完成操作并恢复，回滚失败保留恢复材料和具体错误。 [脚本配置更新](shell/src/modules/sb.sh) · [端口规则模板](https://github.com/Leovikii/misc/blob/d72766b3e141e7403329a6a1541de3f40224682d/sing-sub/templates/linux.json)
-4. **验证自启和固件升级。** 保留既有安装的自启选择。全新部署沿用原方案的自启和约 30 秒启动延时默认值。延时只影响开机，由与原生自启互斥的开机路径实现，最终调用原生 sing-box init 并复查当前启用状态。手动启动立即生效，手动停止取消尚未执行的延迟启动。同机部署时让脚本识别延迟策略，启用/禁用操作共用同一份启动状态。现有脚本直接操作原生启动链接，启用延迟前须验证配套脚本的协作路径。验证开机调度、包升级改动启动链接后的恢复，以及 WebUI 卸载时恢复原生自启方式。保留设置的同架构 `sysupgrade` 分别核对持久配置清单和软件包恢复，提供待恢复提示及重装路径。 [OpenWrt rc.common](https://github.com/openwrt/openwrt/blob/openwrt-25.12/package/base-files/files/etc/rc.common) · [OpenWrt sysupgrade](https://openwrt.org/docs/guide-user/installation/generic.sysupgrade)
-
-| 验收场景 | 通过标准 |
-| --- | --- |
-| 安装与访问 | 安装、重装和卸载 APK；缺少核心或 UCI 配置时有明确状态；断外网时手机和桌面浏览器仍可使用管理界面；无授权请求无法读取配置或变更服务 |
-| 现有设备接管 | 审阅现有配置、实际 UCI 路径及自启状态后接管；保留已保存配置和自启选择；脚本占用锁时 WebUI 写操作可重试；多个浏览器的并发请求依次提交或得到冲突状态 |
-| 运行与配置 | 真实启停和重启；测试下载失败、无效配置、模板不匹配、核心起不来、操作中断和恢复旧版；验证运行与停止两种原状态及手工改动保护 |
-| 官方面板与浏览器布局 | 验证手机和桌面浏览器中的同源加载、面板断线与恢复、停机时使用管理页面、窄屏抽屉及设置分页。 [统一界面与官方面板](#统一界面与官方面板) |
-| 重启与升级 | 验证启用、禁用及延迟自启；延迟期间手动启停行为明确；验证升级和重装后自启、访问设置、持久配置与面板的恢复；卸载面板后原生工具仍可管理服务 |
-
-在虚拟机和参考路由器分别记录结果。设备报告包含 APK 架构、固件版本、安装占用、空闲内存、首次加载和配置切换断流时间。WebUI 首发管理已安装的核心，内核安装和升级沿用脚本。是否加入 WebUI 在线升级由设备验证和后续评审决定。
+通过同一 Go 服务端构建 OpenWrt APK 和 Linux x64 通用二进制。OpenWrt 首发提供一键安装、更新与卸载，以及面板安装和更新 sing-box、更新 Sing Man、服务与自启控制、配置管理和 Dashboard。正式放行前在虚拟机和参考路由器验证离线回滚、固件升级与重装。Linux 通用构建同期验收版本及内嵌前端，Debian 服务适配后续验收。实施按独立规范跟踪。 [服务端开发规范](docs/SERVER_DEVELOPMENT.md) · [开发顺序与验收](docs/SERVER_DEVELOPMENT.md#开发顺序与验收)
 
 ## CI、发布与回退
 
@@ -126,7 +113,7 @@ Commit 消息、PR 标题和正文遵循极简英文规范。 [开发规则](AGE
 | --- | --- |
 | `ui/` 或前端工作区依赖 | 锁文件安装、类型检查、共享测试、桌面和 WebUI 入口构建及宽窄布局回归。若影响宿主行为，复跑各自适配器测试 |
 | `desktop/` | Windows CI 构建前端和锁定依赖的 Rust 后端，执行 `cargo fmt`、`cargo test --locked`、Clippy 及 IPC 回归，产出未签名 x64 NSIS 测试件。发布候选另跑已安装 Windows 验收矩阵 |
-| `webui/` | Go 单元和 API 测试，覆盖认证、错误映射、配置校验、冲突和中断恢复。生成目标架构 APK，发布候选另跑 OpenWrt 虚拟机及参考设备验收矩阵 |
+| `server/` | Go 单元和 API 测试、通用 Linux x64 构建与冒烟测试、目标架构 APK 构建。发布候选另跑 OpenWrt 虚拟机及参考设备验收。 [服务端发布规范](docs/SERVER_DEVELOPMENT.md#构建发布与开发约定) |
 | `shell/` 或 OpenWrt 共用规则 | 沿用 ShellCheck、脚本回归、Debian/Ubuntu 与 OpenWrt 自启测试；接入同机写锁、自启协调及版本选择的回归。脚本行为改动遵循现有 `SCRIPT_VERSION` 规则 |
 
 构建产物分三路验收和发布。每个候选包记录 Git 提交、产品版本、目标架构、依赖锁文件和 SHA-256，并附平台验收结果。产品发布按自身验收放行，Windows 可先于 OpenWrt 交付。
@@ -146,10 +133,10 @@ Commit 消息、PR 标题和正文遵循极简英文规范。 [开发规则](AGE
 | --- | ---: | --- |
 | 原版基线、源码导入与构建入口 | 1 | 可复现的 WinBox 基线和锁文件构建 |
 | Windows 真实接入与 UI 实测 | 3–5 | Windows x64 单 EXE、功能对照表和验收记录；评审后安排 NSIS |
-| OpenWrt 真实接入、设备与固件验证 | 4–6 | 参考固件和架构的 APK、安装及恢复说明 |
+| OpenWrt 服务端和 Linux 通用构建 | 按服务端里程碑跟踪 | APK、Linux x64 通用二进制、安装与双更新、参考固件验收和恢复说明。 [服务端进度](docs/SERVER_DEVELOPMENT.md#开发顺序与验收) |
 | 发布渠道与跨入口回归 | 1–2 | 独立工作流、校验值、测试记录和对应源码清单 |
 
-原迁移和发布计划估算为 **9–14 人日**，假设 Windows 构建工具链、测试环境、OpenWrt 参考设备和发布配置可用。统一界面与官方面板接入在两端验证后补充工期。WinBox 过渡版本及设备、签名的等待时间单独评估。Windows 优先交付。OpenWrt 正式支持范围由参考设备实测决定。
+表中工期保留 Windows 迁移及共用发布基线的原估算。OpenWrt 正式支持范围由参考设备实测决定。WinBox 过渡版本及设备、签名的等待时间单独评估。
 
 1. **Windows 发布身份。** 确定 Sing Man 正式包的应用标识、安装及数据目录，并与 WinBox 过渡版本核对交接目标。
 2. **OpenWrt 首发设备。** 实施前指定参考路由器、固件和架构，并确认保留设置的同架构固件升级测试路径。

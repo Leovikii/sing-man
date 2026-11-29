@@ -23,6 +23,7 @@ root.render(<FrontendApp client={client} />)
 | `openInboundEditor()` | 可选。宿主提供入站编辑入口，前端仅在覆盖开启时展示 |
 | `HostSnapshot.settings` | 仅提供支持的设置。省略 `autostart` 或 `startupDelay` 时隐藏对应控件，布尔值 `false` 表示已关闭 |
 | `HostSnapshot.source` | 提供地址时显示单来源配置。多档案宿主通过 `profiles`、`activeProfileId` 和 `canManageProfiles` 提供列表及操作 |
+| `HostSnapshot.portOverride` | 支持「代理所有端口」时提供已确认的布尔值，浮窗与配置页共用开关和交互。使用 `mode` 提交 `all` 或 `config` |
 
 前端串行提交修改，取消过期读取，保留传输失败前的配置和日志供查看。读取期间收到的新通知合并成一次后续刷新，已完成的有效快照继续更新界面。后端适配器负责传输超时与真正的服务就绪检查。收到中止信号后，丢弃已经失效的返回值，已交给宿主执行的动作仍由宿主负责收尾。日志可返回原文或界面文案键，前端以纯文本显示。
 
@@ -31,10 +32,12 @@ root.render(<FrontendApp client={client} />)
 | 启动、停止、重启、状态或恢复重试 | `start`、`stop`、`restart`、`retry` |
 | 切换连接模式或端口范围 | `mode`，值来自宿主的 `modeControl.options` |
 | 保存入站覆盖 | `setInboundOverride`，宿主回传确认状态。启动、停机和重启由服务命令独立执行 |
-| 保存远程地址、更新、恢复上一版 | `saveSource`、`update`、`restore`。`canRestoreConfiguration` 为真时显示恢复入口 |
+| 保存远程地址、更新 | `saveSource`、`update` |
 | 选择、新建、编辑或删除桌面档案 | `selectProfile`、`saveProfile`、`removeProfile`。`saveProfile` 的 `id` 为 `null` 时新建，编辑时保持原 ID。`canManageProfiles` 控制修改入口 |
 | 保存开机启动等宿主设置 | `saveSettings`。外观和语言使用 `preferences.save` |
 | 打开 Dashboard | `dashboard`。类型化 `DashboardStatus` 表达加载中、内嵌就绪、已关闭、在浏览器中打开或不可用 |
+| 接管原生核心 | `adoptCore`。服务端按 `canAdoptCore` 提供入口。确认使用外部修改后的设备配置也走此命令 |
+| 检查、安装应用或核心 | `checkUpdate` 和 `installUpdate`，`target` 为 `app` 或 `core`。快照按能力提供版本行状态，异步安装以任务 ID 和实际状态为准 |
 
 ## Windows 桌面宿主
 
@@ -59,7 +62,9 @@ Windows 通过共享外观提供器调用 Tauri `set_window_theme`，DWM 确认�
 
 ## 统一界面的宿主接入
 
-- 服务控件通过快照和订阅更新，操作结束后回读实际状态。多配置宿主按 ID 读取原文，删除时复核内核及当前配置状态，删除后清空选中 ID。单来源宿主使用 `saveSource`。
+- OpenWrt 及后续 Debian 通过同一浏览器 HTTP 适配器消费 `FrontendHost`。服务端目录、API、能力声明、更新任务和验收以服务端开发规范为准。 [服务端开发规范](SERVER_DEVELOPMENT.md)
+- 桌面和浏览器共用配置字段和页面、配置覆盖卡、日志页、版本行、应用更新弹窗和通知、关于卡，以及 Dashboard 外壳和状态。宿主传入数据、能力和动作。单来源地址与多档案选择使用同一字段组件及尺寸。
+- 服务控件通过快照和订阅更新，操作结束后回读实际状态。Windows 和 OpenWrt 使用共享的档案命令及配置弹窗，按 ID 读取原文。删除当前档案时复核内核状态，成功后清空选中 ID。单来源宿主使用 `saveSource`。
 - 连接模式、端口覆盖和入站编辑各自声明能力。端口覆盖按当前配置判断，后端校验并提交。入站编辑通过配置页的宿主模块接入。 [端口覆盖](../DEVELOPMENT_PLAN.md#不限端口覆盖)
 - Windows 前端通过初始化快照读取 `inboundOverride`，通过 `set_inbound_override` 保存。`set_service_running` 处理启停，连接模式和原始入站共用核心运行流程。
 - 宿主提供 Dashboard 地址和可用状态。OpenWrt 管理服务托管外壳，接入时验证 HTTPS、同源加载、鉴权和核心停机后的恢复。 [Dashboard 接入](#dashboard-接入)

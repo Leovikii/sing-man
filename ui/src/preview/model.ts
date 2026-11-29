@@ -3,7 +3,7 @@ import type { UiMessage } from '../ui/text'
 export { configAddress } from '../ui/host.ts'
 
 export type Scenario = 'standby' | 'running' | 'start-failure' | 'update-failure' | 'unavailable' | 'config-missing' | 'recovery-failure'
-export type ConfigurationFixture = 'profiles' | 'source'
+export type ConfigurationFixture = 'profiles' | 'openwrt'
 
 type Entry = { time: string; level: 'INFO' | 'ERROR'; message: UiMessage }
 
@@ -12,7 +12,6 @@ export interface PreviewModel {
   status: Status
   mode: Mode
   profile: string
-  source: string
   coreVersion: string
   fault: 'start' | 'update' | null
   logs: Entry[]
@@ -21,19 +20,18 @@ export interface PreviewModel {
 }
 
 export function createPreview(configuration: ConfigurationFixture, scenario: Scenario): PreviewModel {
-  const singleSource = configuration === 'source'
+  const openwrt = configuration === 'openwrt'
   const running = scenario === 'running' || scenario === 'update-failure'
   return {
     configuration,
     status: running ? 'running' : scenario === 'unavailable' ? 'unavailable' : scenario === 'config-missing' ? 'configMissing'
-      : scenario === 'recovery-failure' ? 'recoveryFailed' : singleSource ? 'stopped' : 'standby',
+      : scenario === 'recovery-failure' ? 'recoveryFailed' : openwrt ? 'stopped' : 'standby',
     fault: scenario === 'start-failure' ? 'start' : scenario === 'update-failure' ? 'update' : null,
-    mode: singleSource ? 'config' : 'tun',
+    mode: openwrt ? 'config' : 'tun',
     profile: 'Home',
-    source: 'https://example.net/router.json',
     updated: false,
     coreVersion: '1.14.0',
-    logs: singleSource ? [
+    logs: openwrt ? [
       { time: '09:42:08', level: 'INFO', message: 'configLoaded' },
       { time: '09:42:09', level: 'INFO', message: 'configValid' },
       { time: '09:42:09', level: 'INFO', message: 'configuredPorts' },
@@ -57,7 +55,7 @@ function report(model: PreviewModel, message: UiMessage, level: Entry['level'], 
 const portMessages: Record<PortMode, UiMessage> = { config: 'portConfig', common: 'portCommon', all: 'portAll' }
 
 export function finishOperation(model: PreviewModel, operation: Operation, time: string): PreviewModel {
-  const singleSource = model.configuration === 'source'
+  const openwrt = model.configuration === 'openwrt'
   const next = { ...model, notice: null }
   if (operation.kind === 'start' && model.fault === 'start') {
     return report({ ...next, status: 'error', fault: null }, 'startFailed', 'ERROR', time)
@@ -75,16 +73,14 @@ export function finishOperation(model: PreviewModel, operation: Operation, time:
       return { ...report({ ...next, status: 'stopped' }, 'stopped', 'INFO', time), notice: null }
     case 'retry':
       return report({ ...next, status: 'stopped' }, 'reconnected', 'INFO', time)
-    case 'restore':
-      return report({ ...next, updated: true }, 'restored', 'INFO', time)
     case 'dashboard':
       return report(next, 'dashboardPreview', 'INFO', time)
     case 'update': {
-      const message = singleSource ? (model.status === 'running' ? 'configApplied' : 'configStaged') : 'profileUpdated'
+      const message = openwrt ? (model.status === 'running' ? 'configApplied' : 'configStaged') : 'profileUpdated'
       return report({ ...next, updated: true }, message, 'INFO', time)
     }
     case 'mode': {
-      const message = singleSource ? portMessages[operation.value as PortMode] : 'modeChanged'
+      const message = openwrt ? portMessages[operation.value as PortMode] : 'modeChanged'
       if (!message) return next
       return report({ ...next, mode: operation.value }, message, 'INFO', time)
     }

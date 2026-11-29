@@ -4,7 +4,6 @@ import {
   Checkbox,
   MessageBar,
   MessageBarBody,
-  ProgressBar,
   Spinner,
   Tab,
   TabList,
@@ -14,20 +13,20 @@ import {
   Tooltip,
 } from '@fluentui/react-components'
 import {
-  Code16Regular,
   Edit16Regular,
   QuestionCircle16Regular,
   Info24Regular,
 } from '@fluentui/react-icons'
 import * as Backend from '../api/backend'
-import { useApp, type UpdateState } from '../state/AppContext'
+import { useApp } from '../state/AppContext'
+import { VersionRow } from 'sing-ui/update-action'
 import { ProductDialog } from 'sing-ui/dialog'
 import { ScrollArea } from './ScrollArea'
 import { ExpandMotion, PageMotion } from 'sing-ui/motion'
 import { ApplicationSettings, StartupSettings } from 'sing-ui/application-settings'
 import { SettingsSelect } from 'sing-ui/appearance-settings'
 import { InboundOverrideSettings } from 'sing-ui/inbound-override'
-import { SettingsCard, SettingsRow as SettingRow, SettingsSwitch } from 'sing-ui/settings'
+import { SettingsRow as SettingRow, SettingsSwitch } from 'sing-ui/settings'
 import { useLanguage } from 'sing-ui/language'
 
 interface SettingsPageProps {
@@ -97,40 +96,6 @@ function StartupSetting() {
   }
 
   return <StartupSettings enabled={enabled === true} disabled={enabled === null} busy={busy} onChange={() => void toggle()} />
-}
-
-function UpdateAction({ kind, state, progress, onCheck, onUpdate, onRetry, coreExists, remoteVersion, running, disabled = false }: {
-  kind: 'program' | 'kernel'
-  state: UpdateState
-  progress: number
-  onCheck: () => void
-  onUpdate: () => void
-  onRetry: () => void
-  coreExists?: boolean
-  remoteVersion: string
-  running?: boolean
-  disabled?: boolean
-}) {
-  const { t } = useLanguage()
-  const installMissingKernel = kind === 'kernel' && !coreExists
-  const status = state === 'checking' ? 'Checking'
-    : state === 'success' ? (kind === 'program' ? 'Restarting' : 'Updated')
-      : state === 'latest' && !installMissingKernel ? 'Latest'
-        : state === 'checkError' ? 'Update check failed'
-          : state === 'installError' ? 'Update failed'
-            : state === 'available' ? 'Update available' : null
-  const needsUpdate = state === 'available' || installMissingKernel
-  const retry = state === 'checkError' || state === 'installError'
-  const label = retry ? 'Retry' : installMissingKernel ? 'Download' : state === 'available' ? kind === 'program' ? 'View update' : 'Update' : 'Check'
-  const action = state === 'installError' ? onRetry : needsUpdate ? onUpdate : onCheck
-  return <div className="update-control">
-    {state === 'updating' ? <div className="progress-action"><span role="status">{progress === 100 ? t('Installing…') : `${progress}%`}</span>
-      <ProgressBar aria-label={t(kind === 'program' ? 'Application download' : 'Kernel download')} className="progress-action-bar" value={progress === 100 ? undefined : progress / 100} />
-    </div> : <Button appearance="secondary" disabled={disabled || state === 'checking' || state === 'success'}
-      onClick={action}>{t(label)}</Button>}
-    {status && <span role="status">{t(status)}{state === 'available' && ` · ${remoteVersion}`}</span>}
-    {kind === 'kernel' && running && (state === 'available' || state === 'installError') && <span>{t('Updating restarts sing-box.')}</span>}
-  </div>
 }
 
 function UwpDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
@@ -243,9 +208,17 @@ export default function SettingsPage({ showUwpModal, onOpenUwp, onCloseUwp, onOp
 
   return <>
       <ApplicationSettings platform="Windows"
-        appVersion={<div className="version-row"><span>{app.programLocalVer}</span>{app.programUpdatesEnabled && <UpdateAction kind="program" state={app.programUpdateState} progress={app.programDownloadProgress} remoteVersion={app.programRemoteVer} onCheck={() => void app.checkProgramUpdate()} onUpdate={onOpenChangelog} onRetry={() => void app.performProgramUpdate()} disabled={app.isChangingUpdateChannel || app.updateState === 'updating'} />}</div>}
-        coreVersion={<div className="version-row"><span>{app.coreExists ? app.localVer : '—'}</span><UpdateAction kind="kernel" state={app.updateState} progress={app.downloadProgress} remoteVersion={app.remoteVer} onCheck={() => void app.checkUpdate()} onUpdate={() => void app.performUpdate()} onRetry={() => void app.performUpdate()} coreExists={app.coreExists} running={app.running} disabled={app.isChangingUpdateChannel || app.programUpdateState === 'updating'} /></div>}
-        aboutAction={<Button appearance="secondary" size="small" className="winbox-secondary-button winbox-small-button setting-action-button" onClick={() => void Backend.BrowserOpenURL('https://github.com/Leovikii/sing-man').catch((error) => app.setErrorAlert(error instanceof Error ? error.message : String(error)))} icon={<span className="github-icon" aria-hidden="true" />} aria-label={t("GitHub repository")}>GitHub</Button>}
+        appVersion={<VersionRow version={app.programLocalVer} update={app.programUpdatesEnabled ? {
+          kind: 'program', state: app.programUpdateState, progress: app.programDownloadProgress, remoteVersion: app.programRemoteVer,
+          onCheck: () => void app.checkProgramUpdate(), onUpdate: onOpenChangelog, onRetry: () => void app.performProgramUpdate(),
+          disabled: app.isChangingUpdateChannel || app.updateState === 'updating',
+        } : undefined} />}
+        coreVersion={<VersionRow version={app.coreExists ? app.localVer : null} update={{
+          kind: 'kernel', state: app.updateState, progress: app.downloadProgress, remoteVersion: app.remoteVer,
+          onCheck: () => void app.checkUpdate(), onUpdate: () => void app.performUpdate(), onRetry: () => void app.performUpdate(),
+          coreExists: app.coreExists, running: app.running, disabled: app.isChangingUpdateChannel || app.programUpdateState === 'updating',
+        }} />}
+        onOpenRepository={url => void Backend.BrowserOpenURL(url).catch(error => app.setErrorAlert(error instanceof Error ? error.message : String(error)))}
         aboutExtra={<>
           <SettingsSwitch label={t("Pre-release updates")} checked={app.preRelease} disabled={channelLocked} onChange={() => void app.handlePreReleaseToggle()} />
           <SettingRow label={t("Download proxy")} htmlFor={proxySwitch}>
@@ -269,16 +242,15 @@ export default function SettingsPage({ showUwpModal, onOpenUwp, onCloseUwp, onOp
   </>
 }
 
-export function DesktopOverrides({ ports, busy }: { ports: React.ReactNode; busy: boolean }) {
+export function DesktopOverrides({ busy }: { busy: boolean }) {
   const app = useApp()
   const { t } = useLanguage()
-  return <SettingsCard title={t("Config override")} icon={<Code16Regular aria-hidden="true" />}>
-    {ports}
+  return <>
     <SettingRow label={t("Log level")}><SettingsSelect label={t("Log level")} value={app.logLevel} values={logLevels} onChange={(value) => void app.handleLogLevelChange(value)} /></SettingRow>
     <SettingsSwitch label={t("Log output")} checked={app.logToFile} onChange={() => void app.handleLogToFileToggle()} />
     <InboundOverrideSettings state={app.inboundOverride} disabled={busy} busy={app.savingInboundOverride}
       onChange={enabled => void app.changeInboundOverride(enabled)} onEdit={() => void app.openEditor('tun')}>
       <SettingsSwitch label="IPv6" checked={app.ipv6Enabled} disabled={busy} onChange={() => void app.handleIPv6Toggle()} />
     </InboundOverrideSettings>
-  </SettingsCard>
+  </>
 }

@@ -1,21 +1,26 @@
 import type { ComponentProps, ReactNode } from 'react'
+import { Button } from '@fluentui/react-components'
 import { AppearanceSettings } from './AppearanceSettings'
 import { useLanguage } from './LanguageProvider'
 import { ExpandMotion } from './motion'
 import { SettingsLayout, SettingsSwitch } from './SettingsLayout'
 
-export function ApplicationSettings({ appearance, ...settings }: {
+export function ApplicationSettings({ appearance, onOpenRepository, ...settings }: {
   platform: string
   appVersion: ReactNode
   coreVersion: ReactNode
   general?: ReactNode
-  aboutAction?: ReactNode
+  onOpenRepository?(url: string): void
   aboutExtra?: ReactNode
   appearance: ComponentProps<typeof AppearanceSettings>
 }) {
   const { t } = useLanguage()
+  const repository = 'https://github.com/Leovikii/sing-man'
   return <SettingsLayout {...settings} labels={{ about: t('About'), platform: t('Platform'), appVersion: t('App version'),
     core: t('Kernel version'), general: t('General'), appearance: t('Appearance') }}
+    aboutAction={<Button as="a" href={repository} target="_blank" rel="noopener noreferrer" appearance="secondary" size="small"
+      icon={<span className="github-icon" aria-hidden="true" />} aria-label={t('GitHub repository')}
+      onClick={event => { if (onOpenRepository) { event.preventDefault(); onOpenRepository(repository) } }}>GitHub</Button>}
     appearance={<AppearanceSettings {...appearance} />} />
 }
 

@@ -24,8 +24,8 @@ sb::sync_openwrt_config_path() {
     SB_CONFIG_DIR=$(dirname "$configured")
 }
 
-sb::download_openwrt_apk() {
-    local release="$1" version="$2" dest="$3" arch asset url digest actual
+sb::openwrt_asset() {
+    local release="$1" version="$2" arch asset url digest
     arch=$(apk --print-arch) || return 1
     [[ "$arch" =~ ^[a-zA-Z0-9_-]+$ ]] || { log::err "无法识别 APK 架构。"; return 1; }
     asset="sing-box_${version}_openwrt_${arch}.apk"
@@ -39,6 +39,15 @@ sb::download_openwrt_apk() {
     if [[ ! "$digest" =~ ^sha256:([0-9a-fA-F]{64})$ ]]; then
         log::err "官方 APK 缺少有效 SHA-256 摘要，已取消安装。"; return 1
     fi
+    printf '%s\t%s\n' "$url" "$digest"
+}
+
+sb::download_openwrt_apk() {
+    local release="$1" version="$2" dest="$3" asset url digest actual
+    asset=$(sb::openwrt_asset "$release" "$version") || return 1
+    IFS=$'\t' read -r url digest <<< "$asset"
+    local arch
+    arch=$(apk --print-arch) || return 1
     log::info "正在下载官方 OpenWrt APK v$version ($arch)..."
     net::download "$url" "$dest" || return 1
     actual=$(sha256sum "$dest" | awk '{print $1}') || return 1
@@ -46,6 +55,37 @@ sb::download_openwrt_apk() {
     if [[ "${actual,,}" != "${digest,,}" ]]; then
         log::err "APK SHA-256 校验失败，未执行安装。"; return 1
     fi
+}
+
+sb::openwrt_release_version() {
+    local release="$1" tag version
+    tag=$(jq -er 'select(.draft == false and .prerelease == false) | .tag_name' <<< "$release") || return 1
+    version="${tag#v}"
+    version::is_valid "$version" && ! version::is_prerelease "$version" || return 1
+    printf '%s\n' "$version"
+}
+
+# The server runs this entry under its own transaction lock.
+sb::openwrt_worker() {
+    local release version
+    case "${1:-}" in
+        service)
+            case "${2:-}" in
+                start|stop|restart|enable|disable) svc::_procd sing-box "$2" ;;
+                *) return 2 ;;
+            esac ;;
+        check)
+            release=$(net::fetch "$SB_RELEASE_URL") || return 1
+            version=$(sb::openwrt_release_version "$release") || return 1
+            sb::openwrt_asset "$release" "$version" >/dev/null || return 1
+            printf '%s\n' "$version" ;;
+        download)
+            version="${2:-}"
+            version::is_valid "$version" && ! version::is_prerelease "$version" && [[ "${3:-}" == /* ]] || return 1
+            release=$(net::fetch "https://api.github.com/repos/SagerNet/sing-box/releases/tags/v$version") || return 1
+            sb::download_openwrt_apk "$release" "$version" "$3" ;;
+        *) return 2 ;;
+    esac
 }
 
 sb::restore_openwrt_package() {
@@ -70,16 +110,12 @@ sb::install_openwrt() {
     if ! sys::has_procd; then
         log::err "当前环境缺少原生 procd / ubus，无法安装服务。"; return 1
     fi
-    local release tag version current="" had_package=0 was_active=0 autostart=""
+    local release version current="" had_package=0 was_active=0 autostart=""
     log::info "正在检查 Sing-box 官方 GitHub 最新正式版..."
     release=$(net::fetch "$SB_RELEASE_URL") || return 1
-    tag=$(jq -er 'select(.draft == false and .prerelease == false) | .tag_name' <<< "$release") || {
+    version=$(sb::openwrt_release_version "$release") || {
         log::err "GitHub 未返回有效的正式版 Release。"; return 1;
     }
-    version="${tag#v}"
-    if ! version::is_valid "$version" || version::is_prerelease "$version"; then
-        log::err "正式版版本号无效: $tag"; return 1
-    fi
     if apk info --exists sing-box >/dev/null 2>&1; then
         had_package=1
         current=$(sb::version)
