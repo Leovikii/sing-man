@@ -1,32 +1,18 @@
 import { useEffect, useRef, useState } from 'react'
-import { Button, useEventCallback } from '@fluentui/react-components'
-import { ArrowLeft16Regular, Code16Regular } from '@fluentui/react-icons'
-import { SettingsCard } from 'sing-ui/settings'
+import { useEventCallback } from '@fluentui/react-components'
+import { ConfigurationCard } from 'sing-ui/profile-configuration'
+import type { ComponentProps } from 'react'
 import { ConfigPortOverride, type ConfigPortOverrideProps } from 'sing-ui/service-shell'
-import { useLanguage } from 'sing-ui/language'
 import * as Backend from '../api/backend'
 import { useApp } from '../state/AppContext'
 import { DesktopOverrides } from './SettingsPage'
 
-export function DesktopConfiguration({ onPreview, onEdit, portOverride }: {
-  onPreview(): void
-  onEdit(): void
-  portOverride: ConfigPortOverrideProps
-}) {
+export function DesktopConfiguration({ portOverride, ...card }: Omit<ComponentProps<typeof ConfigurationCard>, 'onSelect'> & { portOverride: ConfigPortOverrideProps }) {
   const app = useApp()
-  const { t } = useLanguage()
   return <div className="service-settings-page">
-    <SettingsCard title={t("Current profile")} icon={<Code16Regular aria-hidden="true" />}>
-      <div className="service-current-profile">
-        <span>{app.activeProfile?.name || t('No profile selected')}</span>
-        <div className="service-settings-actions">
-          <Button appearance="secondary" onClick={onPreview} disabled={!app.activeProfile}>{t("Preview")}</Button>
-          <Button appearance="secondary" onClick={onEdit} disabled={app.isProcessing}>{t("Manage profiles")}</Button>
-        </div>
-      </div>
-    </SettingsCard>
-    <DesktopOverrides ports={<ConfigPortOverride {...portOverride}
-      disabled={portOverride.disabled || app.isProcessing || app.isModeSaving || app.isSavingProfiles} />} />
+    <ConfigurationCard {...card} onSelect={app.switchProfile} />
+    <DesktopOverrides busy={card.busy} ports={<ConfigPortOverride {...portOverride}
+      disabled={portOverride.disabled || app.isProcessing || Boolean(app.pendingMode) || app.isSavingProfiles || app.savingInboundOverride} />} />
   </div>
 }
 
@@ -52,7 +38,7 @@ export function useDesktopPortOverride(): ConfigPortOverrideProps {
   }, [id, updated, app.initialized, busy])
 
   const apply = useEventCallback(async (checked: boolean) => {
-    if (!id || writing.current || disabled || app.isProcessing || app.isModeSaving || app.isSavingProfiles) return
+    if (!id || writing.current || disabled || app.isProcessing || app.pendingMode || app.isSavingProfiles || app.savingInboundOverride) return
     if (typeof current?.enabled !== 'boolean' || current.enabled === checked) return
     writing.current = true
     setBusy(true)
@@ -69,9 +55,4 @@ export function useDesktopPortOverride(): ConfigPortOverrideProps {
   })
   const error = failure?.id === id && failure?.updated === updated ? failure?.message : current?.error
   return { enabled: current?.enabled, busy, disabled, error: error ?? '', onChange: apply }
-}
-
-export function ConfigurationBack({ onBack }: { onBack(): void }) {
-  const { t } = useLanguage()
-  return <div className="service-settings-actions"><Button appearance="subtle" icon={<ArrowLeft16Regular />} onClick={onBack}>{t("Back to configuration")}</Button></div>
 }

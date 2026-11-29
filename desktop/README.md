@@ -4,7 +4,7 @@ Windows x64 评审版沿用 WinBox `v3.0.0` 的 Tauri 后端及运行流程。�
 
 Windows 宿主使用 DWM 应用 Mica，并将操作结果返回给前端。收到成功确认后，前端让原生材质透过窗口底层。DWM 调用失败时使用当前主题的实色背景。设置通过共享纵向布局让卡片按内容撑开，由窗口内的滚动容器处理空间不足。 [DWM 窗口属性](https://learn.microsoft.com/en-us/windows/win32/api/dwmapi/ne-dwmapi-dwmwindowattribute)
 
-统一界面在 Windows 上默认以 1040×720 CSS px 打开。可缩窄窗口试用底部浮层，在设置里切换配置、日志和应用分页。支持端口覆盖的配置会在浮层和「配置覆盖」同步显示「代理所有端口」。运行配置启用官方 sing-box API 面板时，主区域加载当次本机面板。首次连接时在官方表单填写当前配置中的 API 地址和密钥，URL 留空时可从齿轮打开配置预览核对监听地址和端口。 [统一界面与官方面板](../DEVELOPMENT_PLAN.md#统一界面与官方面板) · [端口覆盖](../DEVELOPMENT_PLAN.md#不限端口覆盖)
+Windows 首次以 1040×720 CSS px 居中打开，退出时保存普通窗口的尺寸、位置和最大化状态。下次启动在首次显示前恢复窗口，原位置已移出屏幕时由 Windows 移回可见区域。可缩窄窗口试用底部浮层，在设置里切换配置、日志和应用分页。支持端口覆盖的配置会在浮层和「配置覆盖」同步显示「代理所有端口」。主页优先加载已配置的官方面板，其次加载可内嵌的 Clash 面板。自动补齐的官方面板提供 API 地址和复制密钥入口。 [Dashboard 接入](../docs/FRONTEND_HOST.md#dashboard-接入) · [端口覆盖](../DEVELOPMENT_PLAN.md#不限端口覆盖)
 
 ## 构建单程序评审版
 
@@ -20,9 +20,13 @@ pnpm build:review
 
 当前构建目标输出 `desktop/src-tauri/target/x86_64-pc-windows-msvc/release/sing-man.exe`。窗口、托盘和安装器显示 `Sing Man`，「关于」的系统平台显示 `Windows`。Windows x64 单程序 Release 资产命名为 `sing-man-windows-x64.exe`。 [命名规范](../DEVELOPMENT_PLAN.md#品牌与发布标识)
 
-运行需要系统 WebView2。前端资源内置，sing-box 通过设置页的核心下载入口安装到评审版数据目录。先下载核心，再添加 HTTPS 配置档案并选择模式。需要直接查看界面时可先打开设置。评审版使用 `%LOCALAPPDATA%\com.leovikii.sing-man.review` 和单独的启动项，应用更新关闭，核心下载和更新可用。使用 TUN/Mixed、系统代理或 UWP 选项时仍按实际 Windows 权限和系统行为执行。关闭窗口遵循设置，结束评审时可以从托盘退出。
+运行需要系统 WebView2。前端资源内置，sing-box 可从首页或设置页下载到评审版数据目录。下载后添加 HTTPS 配置档案并选择模式。评审版使用 `%LOCALAPPDATA%\com.leovikii.sing-man.review` 和单独的启动项，核心下载和更新可用。Sing Man 自更新由安装版提供，单文件评审版关闭自更新。使用 TUN/Mixed、系统代理或 UWP 选项时仍按实际 Windows 权限和系统行为执行。关闭窗口遵循设置，结束评审时可以从托盘退出。
+
+交付给用户的测试程序须使用 `tauri.review.conf.json` 的应用标识，才能继续读取同一份评审数据。带 `uiqa` 标识的程序使用独立目录，仅用于自动化验证。
 
 ## 实测范围
+
+智能连接并行检查直接访问和基础网络，最多重试一次，检测总时限为 4 秒。检测期间可手动启动。应用日志记录探测结果、耗时、内核退出状态及更新阶段，通过原有轮转保留跨次启动的记录。`core/box.log` 仍按应用会话重置。
 
 共享 UI 和桌面单元测试由 `pnpm test` 执行。构建两个前端后，可用 Playwright 和 Edge 运行生产前端与模拟 IPC 的回归。用例覆盖 1040×720、400×480 和 320×350 CSS 像素布局、浮层键盘与焦点、设置分页、面板状态保留、Mica 回退及平台名称。模拟 IPC 验证忙碌锁定、模式切换失败、不限端口及档案替换重试。
 
@@ -37,6 +41,7 @@ node desktop/frontend/tests/desktop-ui.mjs 'C:/path/to/playwright'
 ```powershell
 cargo test --manifest-path desktop/src-tauri/Cargo.toml --locked real_core_start_stop_restart_without_system_proxy -- --ignored --nocapture
 cargo test --manifest-path desktop/src-tauri/Cargo.toml --locked real_native_api_panels -- --ignored --nocapture
+cargo test --manifest-path desktop/src-tauri/Cargo.toml --locked real_core_profile_deletion_protects_only_the_live_selection -- --ignored
 ```
 
 正式验收覆盖 Sing Man 的全新安装、已安装通知协议、同产品升级和 updater 签名。旧 WinBox 的兼容代码和迁移测试归原仓库的最后一个过渡版本，该版本的更新地址直接指向本仓库的 Windows 更新渠道。 [WinBox 过渡发布](../DEVELOPMENT_PLAN.md#winbox-过渡发布)
@@ -48,13 +53,43 @@ cargo test --manifest-path desktop/src-tauri/Cargo.toml --locked real_native_api
 | 核查项 | 处理结果 |
 | --- | --- |
 | 档案卡片裁切 | Fluent 下拉框的默认最小宽度覆盖了共享层的约束。共享档案卡片现可收缩并省略长名称，低窗口保留卡片内容高度并可滚动。空档案沿用 WinBox 的添加入口 |
-| 窗口内弹窗 | Windows 与 WebUI 共用 ProductDialog，按各自样式排版，统一忙碌关闭和焦点恢复 |
+| 窗口内弹窗 | 共用 ProductDialog，按可用尺寸排版，统一忙碌关闭和焦点恢复 |
 | 运行中操作 | 按后端忙碌状态锁定档案和模式操作。模式切换或档案操作失败时显示错误；后端拒绝删除正在运行的活动档案 |
 | 档案替换与预览 | 先完成新增和编辑，再切换活动档案并删除旧档案。新档案下载失败时保留旧档案。预览在阻塞任务池读取已下载的原文 |
 
 WinBox 原有存储按文件原子替换。档案状态、列表和配置文件涉及多次写入，进程中断或某一步磁盘写入失败时可能保留部分变更。本次验证了订阅下载失败的重试，跨文件中断恢复仍待验证。 [存储实现](src-tauri/src/storage.rs#L111)
 
 ### 评审版验证记录
+
+`3.0.1-test.18` 统一设置和配置下拉框的选中竖条，配置覆盖的日志级别保留英文原值。两个前端生产构建、12 项前端测试和 Edge 回归通过。 [前端设计规范](../docs/UI_DESIGN.md)
+
+`3.0.1-test.18` Windows x64 单文件 SHA-256 为 `400769c562c942f92ce1cdc547c267c16a0fe3b22c347bc09f620ec265b65759`。
+
+`3.0.1-test.17` 按主输入方式选择控件尺寸，沿用 `3.0.1-test.16` 的评审应用标识。已验证原评审目录的档案、选中项及缓存可读。Windows 前端构建、Edge 回归、12 项前端测试和 66 项 Rust 测试通过。
+
+`3.0.1-test.17` Windows x64 单文件 SHA-256 为 `e45cb018b17589aa32b4b824542166db6194962e8fb0ee73f876152f93411a7f`。
+
+`3.0.1-test.16` 统一主题、配色和语言的宿主偏好契约，接通 Windows 入站覆盖。两个前端生产构建、12 项前端测试、Edge 界面回归、66 项 Rust 测试及 3 项真实内核集成测试通过。同源码的隔离 WebView2 副本验证了偏好跨 WebView 数据目录重开、入站覆盖生效、保留原始入站，以及启停和重启。
+
+`3.0.1-test.16` Windows x64 单文件 SHA-256 为 `493427090a1498b907b92b0c0a20a8e48ad870fe6c017ff5b49391ff2f1da329`。
+
+`3.0.1-test.15` 调整配置浮窗按钮和删除入口。桌面与 WebUI 构建、Edge 回归及 Windows WebView2 实测通过。真实内核回归验证运行中保护当前配置、允许删除其他配置，停机后删除当前配置会清空选择。
+
+`3.0.1-test.14` 使用共享下拉框与配置弹窗。桌面和 WebUI 生产构建、12 项前端测试和 64 项 Rust 测试通过。Edge 回归覆盖长列表、切换失败回退、320×350 短窗和模拟软键盘。Windows WebView2 实测预览、编辑、添加下载、当前配置删除保护及关闭后的焦点恢复。
+
+`3.0.1-test.13` 在实际 Windows 窗口验证了重启恢复尺寸和位置、从最小化恢复最大化及原普通窗口、托盘启动、屏幕外坐标恢复和损坏记录回退。桌面生产构建及 Edge 界面回归通过。
+
+`3.0.1-test.12` 在 iframe 加载完成前保留面板占位。通过桌面和 WebUI 生产构建、Edge 慢加载回归，并在实际 WebView2 逐帧确认官方面板登录前的蓝灰色闪帧已消失。
+
+`3.0.1-test.11` 通过桌面和 WebUI 生产构建、Edge 界面回归、12 项前端测试、64 项 Rust 测试和 2 项真实核心集成测试。Windows WebView2 验证了官方面板空缓存下载和登录、MetaCubeXD 内嵌及显式关闭面板后内核继续运行。真实核心集成测试覆盖面板资源下载失败。
+
+`3.0.1-test.10` 使用 `color_scheme` 保存配色。桌面和 WebUI 构建、前端和 Rust 回归通过。Windows WebView2 实测保存紫色后重开应用，配色正确加载。
+
+`3.0.1-test.9` 通过桌面和 WebUI 生产构建、13 项前端测试及 Edge 界面回归。六套主题验证文字、按下、选中和焦点对比度。Windows 150% 缩放下验证跟随系统、Mica、配色保存、窄窗焦点和官方 Dashboard。
+
+`3.0.1-test.8` 通过桌面和 WebUI 生产构建、Edge 界面回归、12 项前端测试、63 项常规 Rust 测试及 2 项真实核心集成测试。用本地探测服务验证了跳转、异常正文、重试和截止时间。Windows 实测智能检测在 861 毫秒后进入待机，重启后可在日志页查看上一会话记录。
+
+`3.0.1-test.7` 通过桌面和 WebUI 生产构建、12 项前端测试、61 项常规 Rust 测试及 2 项真实核心集成测试。Edge 回归覆盖宽窗、窄屏和短窗，验证智能检测结果、延迟快照、授权取消、初始化重试、应用更新自动弹出及内核页内更新。应用更新流程使用模拟 IPC。独立 Windows QA 实例实测 WebView2 窗口、键盘焦点、主题、Mica 及官方 Dashboard。
 
 `3.0.1-test.6` 通过桌面和 WebUI 生产构建、Edge 界面回归、12 项前端测试、61 项常规 Rust 测试及 2 项真实核心集成测试。覆盖端口切换时配置卡片无 DOM 更新、键盘焦点、重复操作拦截、切换失败和共用界面的并排预览。
 

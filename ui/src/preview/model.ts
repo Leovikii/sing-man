@@ -1,13 +1,14 @@
-import type { Host, Mode, Operation, PortMode, Status } from '../ui/types'
+import type { Mode, Operation, PortMode, Status } from '../ui/types'
 import type { UiMessage } from '../ui/text'
 export { configAddress } from '../ui/host.ts'
 
 export type Scenario = 'standby' | 'running' | 'start-failure' | 'update-failure' | 'unavailable' | 'config-missing' | 'recovery-failure'
+export type ConfigurationFixture = 'profiles' | 'source'
 
 type Entry = { time: string; level: 'INFO' | 'ERROR'; message: UiMessage }
 
 export interface PreviewModel {
-  host: Host
+  configuration: ConfigurationFixture
   status: Status
   mode: Mode
   profile: string
@@ -19,20 +20,20 @@ export interface PreviewModel {
   updated: boolean
 }
 
-export function createPreview(host: Host, scenario: Scenario): PreviewModel {
-  const web = host === 'web'
+export function createPreview(configuration: ConfigurationFixture, scenario: Scenario): PreviewModel {
+  const singleSource = configuration === 'source'
   const running = scenario === 'running' || scenario === 'update-failure'
   return {
-    host,
+    configuration,
     status: running ? 'running' : scenario === 'unavailable' ? 'unavailable' : scenario === 'config-missing' ? 'configMissing'
-      : scenario === 'recovery-failure' ? 'recoveryFailed' : web ? 'stopped' : 'standby',
+      : scenario === 'recovery-failure' ? 'recoveryFailed' : singleSource ? 'stopped' : 'standby',
     fault: scenario === 'start-failure' ? 'start' : scenario === 'update-failure' ? 'update' : null,
-    mode: web ? 'config' : 'tun',
+    mode: singleSource ? 'config' : 'tun',
     profile: 'Home',
     source: 'https://example.net/router.json',
     updated: false,
     coreVersion: '1.14.0',
-    logs: web ? [
+    logs: singleSource ? [
       { time: '09:42:08', level: 'INFO', message: 'configLoaded' },
       { time: '09:42:09', level: 'INFO', message: 'configValid' },
       { time: '09:42:09', level: 'INFO', message: 'configuredPorts' },
@@ -56,7 +57,7 @@ function report(model: PreviewModel, message: UiMessage, level: Entry['level'], 
 const portMessages: Record<PortMode, UiMessage> = { config: 'portConfig', common: 'portCommon', all: 'portAll' }
 
 export function finishOperation(model: PreviewModel, operation: Operation, time: string): PreviewModel {
-  const web = model.host === 'web'
+  const singleSource = model.configuration === 'source'
   const next = { ...model, notice: null }
   if (operation.kind === 'start' && model.fault === 'start') {
     return report({ ...next, status: 'error', fault: null }, 'startFailed', 'ERROR', time)
@@ -79,11 +80,11 @@ export function finishOperation(model: PreviewModel, operation: Operation, time:
     case 'dashboard':
       return report(next, 'dashboardPreview', 'INFO', time)
     case 'update': {
-      const message = web ? (model.status === 'running' ? 'configApplied' : 'configStaged') : 'profileUpdated'
+      const message = singleSource ? (model.status === 'running' ? 'configApplied' : 'configStaged') : 'profileUpdated'
       return report({ ...next, updated: true }, message, 'INFO', time)
     }
     case 'mode': {
-      const message = web ? portMessages[operation.value as PortMode] : 'modeChanged'
+      const message = singleSource ? portMessages[operation.value as PortMode] : 'modeChanged'
       if (!message) return next
       return report({ ...next, mode: operation.value }, message, 'INFO', time)
     }

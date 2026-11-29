@@ -11,17 +11,18 @@ import {
 import * as Backend from '../api/backend'
 import { EventsOn } from '../api/backend'
 import type { InitDataDto, ProfileDto, StateSyncDto, UWPAppDto } from '../api/backend'
+import type { ServiceOperation } from 'sing-ui/service-shell'
+import type { InboundOverrideState, ProfileCommand } from 'sing-ui'
+import type { ColorScheme, ThemeMode } from 'sing-ui/appearance'
+import type { useAppearance } from 'sing-ui/preferences'
 import { appendLog, cleanLog } from '../utils/logUtils'
 import { isNewerVersion, isVersion } from '../utils/versionCompare'
 
-export type UpdateState = 'idle' | 'checking' | 'available' | 'updating' | 'success' | 'latest' | 'error'
+export type UpdateState = 'idle' | 'checking' | 'available' | 'updating' | 'success' | 'latest' | 'checkError' | 'installError'
 export type EditingType = 'tun' | 'mixed' | 'mirror'
-
-export interface ProfileDraft extends ProfileDto {
-  id: string
-  name: string
-  url: string
-}
+type LifecycleRevision = Record<'core' | 'startup' | 'permission' | 'failure' | 'proxy' | 'inbound', number>
+type ConnectionMode = { tunMode: boolean; sysProxy: boolean }
+const fixedInboundOverride: InboundOverrideState = { enabled: true, editable: false }
 
 interface AppContextValue {
   elevated: boolean
@@ -32,16 +33,24 @@ interface AppContextValue {
   initialHandoff: Backend.HandoffAction | null
   continueHandoff: () => Promise<void>
   initialized: boolean
+  initializationFailed: boolean
   retryInitialization: () => void
   running: boolean
   coreExists: boolean
   profileReady: boolean
   proxyError: string | null
-  msg: string
+  serviceOperation: ServiceOperation | undefined
+  startupStatus: Backend.StartupStatus
+  serviceFailure: Backend.ServiceFailure
+  permissionPending: boolean
+  restartRequired: boolean
+  inboundOverride: InboundOverrideState
+  savingInboundOverride: boolean
+  changeInboundOverride: (enabled: boolean) => Promise<void>
   tunMode: boolean
   sysProxy: boolean
   isProcessing: boolean
-  isModeSaving: boolean
+  pendingMode: ConnectionMode | undefined
   showErrorAlert: boolean
   errorAlertMessage: string
   autoConnectState: string
@@ -56,7 +65,7 @@ interface AppContextValue {
   setWindowCloseRequested: (requested: boolean) => void
   refreshData: () => Promise<InitDataDto>
   handleServiceToggle: () => Promise<{ error: string } | undefined>
-  handleSwitchMode: (target: { tunMode: boolean; sysProxy: boolean }) => Promise<{ error: string } | undefined>
+  handleSwitchMode: (target: ConnectionMode) => Promise<{ error: string } | undefined>
   handleRestartCore: () => Promise<void>
   handleMirrorToggle: () => Promise<void>
   handleAutoConnectChange: (state: string) => Promise<void>
@@ -71,21 +80,10 @@ interface AppContextValue {
   activeProfile: ProfileDto | null
   switchProfile: (id: string) => Promise<void>
   updateActiveProfile: () => Promise<void>
-  showManageProfilesModal: boolean
-  setShowManageProfilesModal: (open: boolean) => void
-  manageProfilesList: ProfileDraft[]
-  setManageProfilesList: (profiles: ProfileDraft[]) => void
-  removeProfileFromManageList: (id: string) => void
-  addNewDraftProfile: () => void
-  saveManageProfiles: () => Promise<void>
+  mutateProfile: (command: ProfileCommand) => Promise<void>
   isSavingProfiles: boolean
-  isManageProfilesChanged: boolean
-  manageProfilesError: string
-  setManageProfilesError: (message: string) => void
-  openManageProfiles: () => void
 
   localVer: string
-  kernelChangelog: string
   remoteVer: string
   updateState: UpdateState
   downloadProgress: number
@@ -114,15 +112,17 @@ interface AppContextValue {
   programUpdateState: UpdateState
   programDownloadProgress: number
   programChangelog: string
-  checkProgramUpdate: () => Promise<void>
+  checkProgramUpdate: (background?: boolean) => Promise<void>
   performProgramUpdate: () => Promise<void>
   isChangingUpdateChannel: boolean
 
-  accentColor: string
-  themeMode: string
+  colorScheme: ColorScheme
+  themeMode: ThemeMode
   isDark: boolean
-  setThemeColor: (color: string) => Promise<void>
-  setThemeMode: (mode: string) => Promise<void>
+  setColorScheme: (scheme: ColorScheme) => void
+  setThemeMode: (mode: ThemeMode) => void
+  appearanceReady: boolean
+  appearanceError: string
 
   uwpApps: UWPAppDto[]
   uwpSelectedSIDs: string[]
@@ -146,34 +146,53 @@ interface LogContextValue {
 }
 
 const LogContext = createContext<LogContextValue | null>(null)
-const ThemeContext = createContext<{ isDark: boolean; accentColor: string } | null>(null)
+const ThemeContext = createContext<{ isDark: boolean; initialized: boolean } | null>(null)
 
-const initialTheme = document.documentElement.dataset.themeMode || 'system'
-
-export function AppProvider({ children }: { children: ReactNode }) {
+export function AppProvider({ children, appearance }: { children: ReactNode; appearance: ReturnType<typeof useAppearance> }) {
   const [initialized, setInitialized] = useState(false)
+  const [initializationFailed, setInitializationFailed] = useState(false)
   const [initializationAttempt, setInitializationAttempt] = useState(0)
   const retryInitialization = useCallback(() => setInitializationAttempt(value => value + 1), [])
-  const lifecycleRevision = useRef(0)
+  const lifecycleRevision = useRef<LifecycleRevision>({ core: 0, startup: 0, permission: 0, failure: 0, proxy: 0, inbound: 0 })
   const modeRevision = useRef(0)
   const [running, setRunning] = useState(false)
   const [coreExists, setCoreExists] = useState(true)
   const [profileReady, setProfileReady] = useState(false)
   const [proxyError, setProxyError] = useState<string | null>(null)
-  const [msg, setMsg] = useState('READY')
-  const [tunMode, setTunMode] = useState(false)
-  const [sysProxy, setSysProxy] = useState(false)
+  const [startupStatus, setStartupStatus] = useState<Backend.StartupStatus>(null)
+  const [serviceFailure, setServiceFailure] = useState<Backend.ServiceFailure>(null)
+  const [startFailed, setStartFailed] = useState(false)
+  const [permissionPending, setPermissionPending] = useState(false)
+  const [restartRequired, setRestartRequired] = useState(false)
+  const [inboundOverride, setInboundOverride] = useState(fixedInboundOverride)
+  const inboundOverrideRef = useRef(inboundOverride)
+  const inboundOverrideWrite = useRef(false)
+  const [savingInboundOverride, setSavingInboundOverride] = useState(false)
+  const confirmInboundOverride = useCallback((state: InboundOverrideState) => {
+    inboundOverrideRef.current = state
+    setInboundOverride(state)
+  }, [])
+  const [localOperation, setLocalOperation] = useState<ServiceOperation>()
+  const [nativeOperation, setNativeOperation] = useState<ServiceOperation>()
+  const nativeOperationRef = useRef<ServiceOperation>(undefined)
+  const [{ tunMode, sysProxy }, setMode] = useState<ConnectionMode>({ tunMode: false, sysProxy: false })
+  const confirmedMode = useRef<ConnectionMode>({ tunMode, sysProxy })
+  const confirmMode = useCallback((mode: ConnectionMode) => {
+    if (mode.tunMode === confirmedMode.current.tunMode && mode.sysProxy === confirmedMode.current.sysProxy) return
+    confirmedMode.current = mode
+    setMode(mode)
+  }, [])
   const [localProcessing, setIsProcessing] = useState(false)
-  const [isModeSaving, setIsModeSaving] = useState(false)
-  const modeSaveInFlight = useRef(false)
+  const [pendingMode, setPendingMode] = useState<ConnectionMode>()
+  const modeSaveInFlight = useRef<Promise<ConnectionMode | undefined> | 'applying' | null>(null)
+  const serviceToggleInFlight = useRef(false)
   const [coreBusy, setCoreBusy] = useState(false)
-  const [coreLocked, setCoreLocked] = useState(false)
   const [showErrorAlert, setShowErrorAlert] = useState(false)
   const [errorAlertMessage, setErrorAlertMessage] = useState('')
   const [elevated, setElevated] = useState(false)
   const [permissionDialog, setPermissionDialog] = useState<'connect' | 'uwp' | null>(null)
   const [authorizing, setAuthorizing] = useState(false)
-  const isProcessing = !initialized || localProcessing || coreBusy || coreLocked || authorizing
+  const isProcessing = !initialized || localProcessing || coreBusy || authorizing
   const [initialHandoff, setInitialHandoff] = useState<Backend.HandoffAction | null>(null)
   const authorizationInFlight = useRef(false)
   const [autoConnectState, setAutoConnectState] = useState('smart')
@@ -189,11 +208,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [profiles, setProfiles] = useState<ProfileDto[]>([])
   const [activeProfile, setActiveProfile] = useState<ProfileDto | null>(null)
   const [isUpdatingProfile, setIsUpdatingProfile] = useState(false)
-  const [showManageProfilesModal, setShowManageProfilesModal] = useState(false)
-  const [manageProfilesList, setManageProfilesList] = useState<ProfileDraft[]>([])
   const [isSavingProfiles, setIsSavingProfiles] = useState(false)
   const profilesSaving = useRef(false)
-  const [manageProfilesError, setManageProfilesError] = useState('')
 
   const [appLogContent, setAppLogContent] = useState('')
   const pendingLog = useRef('')
@@ -202,7 +218,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [copyState, setCopyState] = useState('Copy')
 
   const [localVer, setLocalVer] = useState('Unknown')
-  const [kernelChangelog, setKernelChangelog] = useState('')
   const [remoteVer, setRemoteVer] = useState('Unknown')
   const [updateState, setUpdateStateValue] = useState<UpdateState>('idle')
   const [downloadProgress, setDownloadProgress] = useState(0)
@@ -226,16 +241,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [editorError, setEditorError] = useState('')
 
   const [programUpdatesEnabled, setProgramUpdatesEnabled] = useState(false)
-  const [programLocalVer, setProgramLocalVer] = useState('Unknown')
+  const [programLocalVer, setProgramLocalVer] = useState('—')
   const [programRemoteVer, setProgramRemoteVer] = useState('Unknown')
   const [programUpdateState, setProgramUpdateStateValue] = useState<UpdateState>('idle')
   const [programDownloadProgress, setProgramDownloadProgress] = useState(0)
   const [programChangelog, setProgramChangelog] = useState('')
 
-  const [accentColor, setAccentColor] = useState('#0090FF')
-  const [themeMode, setThemeModeState] = useState(initialTheme)
-  const [isDark, setIsDark] = useState(() => document.documentElement.classList.contains('dark'))
-  const nativeTheme = useRef(Promise.resolve())
+  const { theme: themeMode, scheme: colorScheme, dark: isDark, onTheme: setThemeMode, onScheme: setColorScheme,
+    ready: appearanceReady, error: appearanceError } = appearance
 
   const [uwpApps, setUwpApps] = useState<UWPAppDto[]>([])
   const [uwpSelectedSIDs, setUwpSelectedSIDs] = useState<string[]>([])
@@ -261,6 +274,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setProgramUpdateStateValue(state)
   }, [])
 
+  const setOperation = useCallback((operation?: ServiceOperation) => {
+    nativeOperationRef.current = operation
+    setNativeOperation(operation)
+  }, [])
+  const serviceOperation = nativeOperation ?? localOperation ?? (coreBusy ? 'working' : undefined)
+
   const setErrorAlert = useCallback((message: string) => {
     const cleaned = cleanLog(message)
     setErrorAlertMessage(cleaned)
@@ -270,17 +289,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const persistMode = useCallback(async (tun: boolean, proxy: boolean) => {
     const result = await Backend.SaveMode(tun, proxy)
     if (result !== 'Success') {
-      setMsg('Error')
       setErrorAlert(result)
       return false
     }
     return true
   }, [setErrorAlert])
 
-  const applyInitData = useCallback(async (data: InitDataDto, revision: number, modeVersion: number) => {
+  const applyInitData = useCallback((data: InitDataDto, revision: LifecycleRevision, modeVersion: number, initial = false) => {
+    const current = lifecycleRevision.current
+    if (revision.inbound === current.inbound) confirmInboundOverride(data.inboundOverride)
     let nextTun = data.tunMode
     let nextProxy = data.sysProxy
-    if (modeVersion === modeRevision.current && !nextTun && !nextProxy) {
+    if (inboundOverrideRef.current.enabled && modeVersion === modeRevision.current && !nextTun && !nextProxy) {
       nextProxy = true
       if (!defaultModePersisted.current) {
         defaultModePersisted.current = true
@@ -289,20 +309,22 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
 
     // A delayed snapshot must not overwrite newer lifecycle events.
-    if (revision === lifecycleRevision.current) {
-      if (data.permissionPending && !data.autostart) setPermissionDialog('connect')
+    if (revision.permission === current.permission) {
+      if (initial && data.permissionPending && !data.autostart) setPermissionDialog('connect')
+      setPermissionPending(data.permissionPending)
+    }
+    if (revision.startup === current.startup) setStartupStatus(data.startupStatus)
+    if (revision.failure === current.failure) setServiceFailure(data.serviceFailure ?? null)
+    if (revision.proxy === current.proxy) setProxyError(data.proxyError)
+    if (revision.core === current.core) {
       setCoreBusy(data.coreBusy)
-      setCoreLocked(data.startupStatus === 'Detecting')
       setRunning(data.running)
-      setMsg(data.coreExists ? (data.coreBusy ? 'Working...' : data.running ? 'Running' : data.startupStatus || 'Offline') : 'Kernel Missing')
+      if (!data.coreBusy) setOperation()
     }
     if (modeVersion === modeRevision.current) {
-      setTunMode(nextTun)
-      setSysProxy(nextProxy)
+      confirmMode({ tunMode: nextTun, sysProxy: nextProxy })
     }
     setElevated(Boolean(data.elevated))
-    setProxyError(data.proxyError)
-    if (data.proxyError) setErrorAlert(data.proxyError)
     setInitialHandoff(data.handoffAction ?? null)
     setProgramUpdatesEnabled(data.programUpdatesEnabled)
     setCoreExists(data.coreExists)
@@ -318,87 +340,91 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setLogLevel(data.logLevel)
     setLogToFile(data.logToFile)
     setCloseBehavior(data.closeBehavior || 'ask')
-    setAccentColor(data.accentColor || '#0090FF')
-    setThemeModeState(data.themeMode || 'system')
-  }, [persistMode, setErrorAlert])
+  }, [confirmInboundOverride, confirmMode, persistMode, setOperation])
 
   const refreshData = useCallback(async () => {
-    const revision = lifecycleRevision.current
+    const revision = { ...lifecycleRevision.current }
     const modeVersion = modeRevision.current
     const data = await Backend.getInitData()
-    await applyInitData(data, revision, modeVersion)
+    applyInitData(data, revision, modeVersion)
     return data
   }, [applyInitData])
 
   const applyLogSnapshot = useCallback((content: string, revision: number) => {
-    if (revision !== logRevision.current) return
+    if (revision !== logRevision.current) return false
     window.clearTimeout(logTimer.current)
     logTimer.current = undefined
     pendingLog.current = ''
     setAppLogContent(appendLog('', content))
+    return true
   }, [])
+
+  const readLogSnapshot = useCallback(async (cancelled?: () => boolean) => {
+    for (let attempt = 0; attempt < 3 && !cancelled?.(); attempt++) {
+      const revision = logRevision.current
+      const log = await Backend.GetAppLog()
+      if (cancelled?.() || applyLogSnapshot(log, revision)) return
+    }
+  }, [applyLogSnapshot])
 
   useEffect(() => {
     let cancelled = false
     setInitialized(false)
+    setInitializationFailed(false)
     const unlisten = [
       EventsOn('show-authorization', () => setPermissionDialog('connect')),
       EventsOn<{ pending: boolean; prompt: boolean }>('permission-required', ({ pending, prompt }) => {
-        lifecycleRevision.current++
-        setMsg('Stopped')
+        lifecycleRevision.current.permission++
+        setPermissionPending(pending)
         if (pending && prompt) setPermissionDialog('connect')
+        else if (!pending) setPermissionDialog(current => current === 'connect' ? null : current)
       }),
       EventsOn('window-close-requested', () => setWindowCloseRequested(true)),
       EventsOn('core-starting', () => {
-        lifecycleRevision.current++
-        setMsg('Starting...')
+        lifecycleRevision.current.core++
+        setOperation('starting')
+        setStartFailed(false)
       }),
       EventsOn('core-stopping', () => {
-        lifecycleRevision.current++
-        setMsg('Stopping...')
+        lifecycleRevision.current.core++
+        setOperation('stopping')
       }),
       EventsOn('core-restarting', () => {
-        lifecycleRevision.current++
-        setMsg('Restarting...')
+        lifecycleRevision.current.core++
+        setOperation('restarting')
       }),
       EventsOn<Backend.StartupStatus>('startup-status', status => {
-        lifecycleRevision.current++
-        setCoreLocked(status === 'Detecting')
-        if (status) setMsg(status)
-        else setMsg(previous => ['Detecting', 'Standby', 'Net Timeout'].includes(previous) ? 'Stopped' : previous)
+        lifecycleRevision.current.startup++
+        setStartupStatus(status)
+      }),
+      EventsOn<Backend.ServiceFailure>('service-failure', failure => {
+        lifecycleRevision.current.failure++
+        setServiceFailure(failure)
+      }),
+      EventsOn<string | null>('proxy-recovery-error', error => {
+        lifecycleRevision.current.proxy++
+        setProxyError(error)
       }),
       EventsOn<boolean>('core-busy', busy => {
-        lifecycleRevision.current++
+        lifecycleRevision.current.core++
         setCoreBusy(busy)
-        if (!busy) setMsg(previous => ['Starting...', 'Stopping...', 'Restarting...', 'Working...'].includes(previous) ? 'Stopped' : previous)
+        if (!busy) setOperation()
       }),
       EventsOn<boolean>('status', (isRunning) => {
-        lifecycleRevision.current++
+        lifecycleRevision.current.core++
         setRunning(isRunning)
-        setMsg((previous) => {
-          if (!isRunning && ['Starting...', 'Restarting...', 'Working...', 'Error'].includes(previous)) return previous
-          if (!isRunning && previous !== 'Standby' && previous !== 'Net Timeout') return 'Stopped'
-          return isRunning ? 'Running' : previous
-        })
+        if (isRunning) {
+          setStartFailed(false)
+          if (nativeOperationRef.current === 'starting' || nativeOperationRef.current === 'restarting') setRestartRequired(false)
+        }
       }),
       EventsOn<StateSyncDto>('state-sync', (state) => {
-        lifecycleRevision.current++
         modeRevision.current++
-        setTunMode(state.tunMode)
-        setSysProxy(state.sysProxy)
-        if (!state.tunMode && !state.sysProxy && !defaultModePersisted.current) {
+        if (inboundOverrideRef.current.enabled && !state.tunMode && !state.sysProxy && !defaultModePersisted.current) {
           defaultModePersisted.current = true
-          setSysProxy(true)
+          confirmMode({ tunMode: false, sysProxy: true })
           void persistMode(false, true)
-        }
-      }),
-      EventsOn<string>('log', (logMessage) => {
-        const cleaned = cleanLog(logMessage)
-        if (cleaned.startsWith('Error:') || cleaned.includes('failed')) {
-          setMsg('Error')
-        } else {
-          setMsg(cleaned)
-        }
+        } else confirmMode(state)
       }),
       EventsOn<number>('download-progress', (progress) => {
         if (updateStateRef.current === 'updating') setDownloadProgress(progress)
@@ -421,21 +447,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
       try {
         await Backend.waitForEventsReady()
         if (cancelled) return
-        const revision = lifecycleRevision.current
+        void Backend.getProductVersion().then(version => {
+          if (!cancelled && isVersion(version)) setProgramLocalVer(version)
+        }).catch(() => {})
+        const revision = { ...lifecycleRevision.current }
         const modeVersion = modeRevision.current
         const data = await Backend.getInitData()
         if (!cancelled) {
-          await applyInitData(data, revision, modeVersion)
+          applyInitData(data, revision, modeVersion, true)
           setInitialized(true)
         }
-        const logVersion = logRevision.current
-        const log = await Backend.GetAppLog()
-        if (!cancelled) applyLogSnapshot(log, logVersion)
-      } catch (error) {
-        if (!cancelled) {
-          setMsg('Error')
-          setErrorAlert(error instanceof Error ? error.message : String(error))
-        }
+        await readLogSnapshot(() => cancelled).catch(() => {})
+      } catch {
+        if (!cancelled) setInitializationFailed(true)
       }
     })()
 
@@ -447,132 +471,128 @@ export function AppProvider({ children }: { children: ReactNode }) {
       unlisten.forEach((remove) => remove())
       timeoutRefs.current.splice(0).forEach((timeout) => window.clearTimeout(timeout))
     }
-  }, [applyInitData, applyLogSnapshot, persistMode, initializationAttempt, setErrorAlert])
-
-  useEffect(() => {
-    const media = window.matchMedia('(prefers-color-scheme: dark)')
-    // Cache the authoritative snapshot as well as user changes for the next launch.
-    try { localStorage.setItem('themeMode', themeMode) } catch { /* Storage may be unavailable. */ }
-    const apply = () => {
-      const dark = themeMode === 'dark' || (themeMode === 'system' && media.matches)
-      setIsDark(dark)
-      document.documentElement.classList.toggle('dark', dark)
-    }
-    apply()
-    media.addEventListener('change', apply)
-    return () => media.removeEventListener('change', apply)
-  }, [themeMode])
-
-  useEffect(() => {
-    if (!initialized) return
-    const root = document.documentElement
-    let active = true
-    delete root.dataset.nativeMica
-    nativeTheme.current = nativeTheme.current.then(async () => {
-      if (!active) return
-      try {
-        await Backend.SetWindowTheme(themeMode, isDark)
-        if (active) root.dataset.nativeMica = 'windows'
-      } catch { /* The window keeps its opaque theme surface. */ }
-    })
-    return () => { active = false }
-  }, [initialized, themeMode, isDark])
+  }, [applyInitData, confirmMode, readLogSnapshot, persistMode, initializationAttempt, setOperation])
 
   const handleServiceToggle = useCallback(async () => {
-    if (isProcessing || modeSaveInFlight.current || authorizationInFlight.current) return undefined
+    const saving = modeSaveInFlight.current
+    if (isProcessing || serviceToggleInFlight.current || saving === 'applying' || authorizationInFlight.current || inboundOverrideWrite.current) return undefined
     if (!coreExists) {
-      setMsg('KERNEL MISSING!')
       return { error: 'kernel-missing' }
     }
 
-    setErrorAlert('')
+    serviceToggleInFlight.current = true
     setIsProcessing(true)
     const willStart = !running
-    setMsg(willStart ? 'Starting...' : 'Stopping...')
+    setLocalOperation(willStart ? 'starting' : 'stopping')
+    if (willStart) setStartFailed(false)
     try {
-      const result = await Backend.ApplyState(willStart ? tunMode : false, willStart ? sysProxy : false)
-      if (result === 'permission-required') { setPermissionDialog('connect'); setMsg('Stopped'); return undefined }
+      if (saving && !await saving) return undefined
+      const result = await Backend.SetServiceRunning(willStart)
+      if (result === 'permission-required') { setPermissionPending(true); setPermissionDialog('connect'); return }
       if (!['Success', 'Stopped', 'Already stopped'].includes(result)) {
-        setMsg('Error')
-        if (result !== 'config-missing') setErrorAlert(result)
-        return result === 'config-missing' ? { error: 'config-missing' } : undefined
+        if (result === 'config-missing') { setProfileReady(false); return { error: result } }
+        if (willStart) setStartFailed(true)
+        else if (result !== 'Error: Failed to restore system proxy') setErrorAlert(result)
+      } else if (inboundOverrideRef.current.restartRequired) {
+        await refreshData().catch(error => setErrorAlert(error instanceof Error ? error.message : String(error)))
       }
-      return undefined
     } catch (error) {
-      const message = cleanLog(error instanceof Error ? error.message : String(error))
-      setMsg('Error')
-      setErrorAlert(message)
-      return undefined
+      if (willStart) setStartFailed(true)
+      else setErrorAlert(error instanceof Error ? error.message : String(error))
     } finally {
+      serviceToggleInFlight.current = false
+      setLocalOperation(undefined)
       setIsProcessing(false)
     }
-  }, [coreExists, isProcessing, running, setErrorAlert, sysProxy, tunMode])
+  }, [coreExists, isProcessing, refreshData, running, setErrorAlert])
 
-  const handleSwitchMode = useCallback(async (target: { tunMode: boolean; sysProxy: boolean }) => {
-    if (isProcessing || modeSaveInFlight.current) return undefined
-    if (target.tunMode === tunMode && target.sysProxy === sysProxy) return undefined
+  const changeInboundOverride = useCallback(async (enabled: boolean) => {
+    const state = inboundOverrideRef.current
+    if (!state.editable || state.enabled === enabled || isProcessing || modeSaveInFlight.current
+      || serviceToggleInFlight.current || inboundOverrideWrite.current) return
+    inboundOverrideWrite.current = true
+    setSavingInboundOverride(true)
+    setErrorAlert('')
+    try {
+      const next = await Backend.SetInboundOverride(enabled)
+      lifecycleRevision.current.inbound++
+      confirmInboundOverride(next)
+    } catch (error) {
+      setErrorAlert(error instanceof Error ? error.message : String(error))
+    } finally {
+      inboundOverrideWrite.current = false
+      setSavingInboundOverride(false)
+    }
+  }, [confirmInboundOverride, isProcessing, setErrorAlert])
+
+  const handleSwitchMode = useCallback(async (target: ConnectionMode) => {
+    if (isProcessing || serviceToggleInFlight.current || modeSaveInFlight.current || inboundOverrideWrite.current || !inboundOverrideRef.current.enabled) return undefined
+    const previous = confirmedMode.current
+    if (target.tunMode === previous.tunMode && target.sysProxy === previous.sysProxy) return undefined
     if (!coreExists) {
-      setMsg('KERNEL MISSING!')
       return { error: 'kernel-missing' }
     }
-    const previous = { tun: tunMode, proxy: sysProxy }
-    modeSaveInFlight.current = true
-    setIsModeSaving(true)
+    modeSaveInFlight.current = 'applying'
+    setPendingMode(target)
     if (running) setIsProcessing(true)
     try {
       if (!running) {
         const revision = modeRevision.current
-        const saved = await persistMode(target.tunMode, target.sysProxy)
-        if (saved && revision === modeRevision.current) {
+        const saving = persistMode(target.tunMode, target.sysProxy).then(saved => {
+          if (!saved || revision !== modeRevision.current) return
           modeRevision.current++
-          setTunMode(target.tunMode)
-          setSysProxy(target.sysProxy)
-        }
+          confirmMode(target)
+          return target
+        })
+        modeSaveInFlight.current = saving
+        await saving
         return undefined
       }
-      setMsg('Restarting...')
+      setLocalOperation('restarting')
       const result = await Backend.ApplyState(target.tunMode, target.sysProxy)
-      if (result === 'permission-required') { setPermissionDialog('connect'); setMsg('Stopped'); return undefined }
+      if (result === 'permission-required') { setPermissionPending(true); setPermissionDialog('connect'); return }
       if (!['Success', 'Stopped', 'Already stopped'].includes(result)) {
-        setTunMode(previous.tun)
-        setSysProxy(previous.proxy)
-        setMsg('Error')
+        confirmMode(previous)
         if (result !== 'config-missing') setErrorAlert(cleanLog(result))
       }
       return result === 'config-missing' ? { error: 'config-missing' } : undefined
     } catch (error) {
       const message = cleanLog(error instanceof Error ? error.message : String(error))
-      setTunMode(previous.tun)
-      setSysProxy(previous.proxy)
-      setMsg('Error')
+      confirmMode(previous)
       setErrorAlert(message)
       return undefined
     } finally {
-      modeSaveInFlight.current = false
-      setIsModeSaving(false)
-      setIsProcessing(false)
+      modeSaveInFlight.current = null
+      setPendingMode(undefined)
+      if (running) {
+        setLocalOperation(undefined)
+        setIsProcessing(false)
+      }
     }
-  }, [coreExists, isProcessing, persistMode, running, setErrorAlert, sysProxy, tunMode])
+  }, [confirmMode, coreExists, isProcessing, persistMode, running, setErrorAlert])
 
   const handleRestartCore = useCallback(async () => {
-    if (isProcessing || modeSaveInFlight.current) return
+    if (isProcessing || modeSaveInFlight.current || inboundOverrideWrite.current) return
     setIsProcessing(true)
-    setMsg('Restarting...')
+    setLocalOperation('restarting')
     try {
       const result = await Backend.RestartCore()
-      if (result === 'permission-required') { setPermissionDialog('connect'); setMsg('Stopped'); return }
+      if (result === 'permission-required') { setPermissionPending(true); setPermissionDialog('connect'); return }
       if (result !== 'Success') {
-        setMsg('Error')
+        setStartFailed(true)
         setErrorAlert(result)
+      } else if (inboundOverrideRef.current.restartRequired) {
+        await refreshData().catch(error => setErrorAlert(error instanceof Error ? error.message : String(error)))
       }
     } catch (error) {
       const message = cleanLog(error instanceof Error ? error.message : String(error))
-      setMsg('Error')
+      setStartFailed(true)
       setErrorAlert(message)
     } finally {
+      setLocalOperation(undefined)
       setIsProcessing(false)
     }
-  }, [isProcessing, setErrorAlert])
+  }, [isProcessing, refreshData, setErrorAlert])
 
   const handleMirrorToggle = useCallback(async () => {
     const next = !mirrorEnabled
@@ -633,43 +653,36 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [setErrorAlert])
 
   const switchProfile = useCallback(async (id: string) => {
-    if (activeProfile?.id === id || isProcessing || modeSaveInFlight.current) return
+    if (activeProfile?.id === id) return
+    if (isProcessing || profilesSaving.current || modeSaveInFlight.current) throw new Error('Could not switch profile')
+    profilesSaving.current = true
     setIsProcessing(true)
     try {
       const result = await Backend.SelectProfile(id)
-      if (result === 'Success') {
-        setMsg('Switched')
-        await refreshData()
-      } else {
-        setMsg('Error')
-        setErrorAlert(cleanLog(result))
-      }
+      if (result !== 'Success') throw new Error(cleanLog(result))
+      await refreshData()
     } catch (error) {
-      const message = cleanLog(error instanceof Error ? error.message : String(error))
-      setMsg('Error')
-      setErrorAlert(message)
+      await refreshData().catch(() => {})
+      throw error
     } finally {
+      profilesSaving.current = false
       setIsProcessing(false)
     }
-  }, [activeProfile?.id, isProcessing, refreshData, setErrorAlert])
+  }, [activeProfile?.id, isProcessing, refreshData])
 
   const updateActiveProfile = useCallback(async () => {
     if (isUpdatingProfile || isProcessing || modeSaveInFlight.current) return
     setIsUpdatingProfile(true)
     setIsProcessing(true)
-    setMsg('Updating...')
     try {
       const result = await Backend.UpdateActiveProfile()
       if (result === 'Success') {
-        setMsg('Updated')
         await refreshData()
       } else {
-        setMsg('Error')
         setErrorAlert(cleanLog(result))
       }
     } catch (error) {
       const message = cleanLog(error instanceof Error ? error.message : String(error))
-      setMsg('Error')
       setErrorAlert(message)
     } finally {
       setIsUpdatingProfile(false)
@@ -677,98 +690,31 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }, [isProcessing, isUpdatingProfile, refreshData, setErrorAlert])
 
-  const openManageProfiles = useCallback(() => {
-    setManageProfilesError('')
-    setManageProfilesList(profiles.map((profile) => ({ ...profile, name: profile.name || '', url: profile.url || '' })))
-    setManageProfilesList((current) => current.length ? current : [{ id: `new_${crypto.randomUUID()}`, name: '', url: '' }])
-    setShowManageProfilesModal(true)
-  }, [profiles])
-
-  const removeProfileFromManageList = useCallback((id: string) => {
-    setManageProfilesList((current) => current.filter((profile) => profile.id !== id))
-  }, [])
-
-  const addNewDraftProfile = useCallback(() => {
-    setManageProfilesList((current) => [...current, { id: `new_${crypto.randomUUID()}`, name: '', url: '' }])
-  }, [])
-
-  const saveManageProfiles = useCallback(async () => {
-    if (profilesSaving.current) return
-    const drafts = manageProfilesList.map(profile => ({ ...profile, name: profile.name.trim(), url: profile.url.trim() }))
-    for (const draft of drafts) {
-      let error = ''
-      if (!draft.name || !draft.url) error = 'Name and URL cannot be empty'
-      else if ([...draft.name].length > 128) error = 'Profile name must be at most 128 characters'
-      else {
-        try {
-          const url = new URL(draft.url)
-          if (!['http:', 'https:'].includes(url.protocol) || !url.hostname) error = 'Only HTTP and HTTPS URLs are supported'
-        } catch { error = 'Invalid subscription URL' }
-      }
-      if (error) { setManageProfilesError(error); return }
-    }
+  const mutateProfile = useCallback(async (command: ProfileCommand) => {
+    if (profilesSaving.current || isProcessing || modeSaveInFlight.current) throw new Error('Operation failed')
     profilesSaving.current = true
     setIsSavingProfiles(true)
-    setManageProfilesError('')
-    const errors: string[] = []
-    const confirmed = [...drafts]
     try {
-      for (const [index, draft] of drafts.entries()) {
-        try {
-          const original = profiles.find(profile => profile.id === draft.id)
-          if (original && (original.name !== draft.name || original.url !== draft.url)) {
-            const result = await Backend.EditProfile(draft.id, draft.name, draft.url)
-            if (result !== 'Success') throw new Error(result)
-          } else if (!original && draft.id.startsWith('new_')) {
-            setMsg('Downloading Config...')
-            confirmed[index] = await Backend.AddProfile(draft.id.slice(4), draft.name, draft.url)
-            setManageProfilesList([...confirmed])
-            const added = confirmed[index]
-            setProfiles(current => current.some(profile => profile.id === added.id) ? current : [...current, added])
-          }
-        } catch (error) { errors.push(error instanceof Error ? error.message : String(error)) }
+      if (command.kind === 'removeProfile') await Backend.DeleteProfile(command.id)
+      else if (command.id === null) await Backend.AddProfile(command.requestId ?? crypto.randomUUID(), command.name, command.address)
+      else {
+        const result = await Backend.EditProfile(command.id, command.name, command.address)
+        if (result !== 'Success') throw new Error(cleanLog(result))
       }
-      setManageProfilesList(confirmed)
-      if (!errors.length) {
-        const retained = new Set(confirmed.map(profile => profile.id))
-        try {
-          if (activeProfile && !retained.has(activeProfile.id) && confirmed.length) {
-            const selected = await Backend.SelectProfile(confirmed[0].id)
-            if (selected !== 'Success') throw new Error(selected)
-          }
-          for (const original of profiles) {
-            if (!retained.has(original.id)) await Backend.DeleteProfile(original.id)
-          }
-        } catch (error) { errors.push(error instanceof Error ? error.message : String(error)) }
-      }
-      try {
-        const data = await Backend.getInitData()
-        setProfiles(data.profiles)
-        setActiveProfile(data.activeProfile)
-        setProfileReady(data.profileReady ?? Boolean(data.activeProfile))
-      } catch (error) { errors.push(error instanceof Error ? error.message : String(error)) }
-      if (errors.length) {
-        setMsg('Error saving some changes')
-        setManageProfilesError(cleanLog([...new Set(errors)].join('\n')))
-      } else {
-        setMsg('Changes saved')
-        setShowManageProfilesModal(false)
-      }
+      await refreshData()
     } finally {
       profilesSaving.current = false
       setIsSavingProfiles(false)
     }
-  }, [activeProfile, manageProfilesList, profiles])
+  }, [isProcessing, refreshData])
 
   const loadAppLog = useCallback(async () => {
     try {
-      const revision = logRevision.current
-      const content = await Backend.GetAppLog()
-      applyLogSnapshot(content, revision)
+      await readLogSnapshot()
     } catch {
       setErrorAlert('Failed to load app log')
     }
-  }, [applyLogSnapshot, setErrorAlert])
+  }, [readLogSnapshot, setErrorAlert])
 
   const clearAppLog = useCallback(async () => {
     const result = await Backend.ClearAppLog()
@@ -797,51 +743,40 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (kernelUpdateInFlight.current || updateChannelChanging.current || programUpdateStateRef.current === 'updating') return
     kernelUpdateInFlight.current = true
     setUpdateState('checking')
-    setErrorAlert('')
     try {
       const release = await Backend.CheckUpdate()
       const version = release.version.trim()
-      setKernelChangelog(release.changelog)
       if (!isVersion(version)) throw new Error('The release service returned an invalid kernel version')
       setRemoteVer(version)
       setUpdateState(!coreExists || !isVersion(localVer) || isNewerVersion(version, localVer) ? 'available' : 'latest')
-    } catch (error) {
-      const message = cleanLog(error instanceof Error ? error.message : String(error))
-      setMsg('Check Failed')
-      setErrorAlert(message)
-      setUpdateState('error')
+    } catch {
+      setUpdateState('checkError')
     } finally {
       kernelUpdateInFlight.current = false
     }
-  }, [coreExists, localVer, setErrorAlert, setUpdateState])
+  }, [coreExists, localVer, setUpdateState])
 
   const performUpdate = useCallback(async () => {
     if (kernelUpdateInFlight.current || updateChannelChanging.current || programUpdateStateRef.current === 'updating') return
     kernelUpdateInFlight.current = true
     setUpdateState('updating')
     setDownloadProgress(0)
-    setErrorAlert('')
-    setMsg('Init Download...')
     try {
       // update_kernel already resolves the release, verifies and installs it.
       const result = await Backend.UpdateKernel(mirrorEnabled ? mirrorUrl : '', coreExists ? remoteVer : null)
       if (result !== 'Success') throw new Error(result)
       const data = await refreshData()
       if (!data.coreExists || !isVersion(data.localVersion)) throw new Error('Could not verify the installed kernel version')
-      setMsg('Updated!')
       setUpdateState('success')
       timeoutRefs.current.push(window.setTimeout(() => {
         if (updateStateRef.current === 'success') setUpdateState('idle')
       }, 2000))
-    } catch (error) {
-      const message = cleanLog(error instanceof Error ? error.message : String(error))
-      setMsg('Update Failed')
-      setErrorAlert(message)
-      setUpdateState('error')
+    } catch {
+      setUpdateState('installError')
     } finally {
       kernelUpdateInFlight.current = false
     }
-  }, [coreExists, remoteVer, mirrorEnabled, mirrorUrl, refreshData, setErrorAlert, setUpdateState])
+  }, [coreExists, remoteVer, mirrorEnabled, mirrorUrl, refreshData, setUpdateState])
 
   const loadOverrideEditor = useCallback(async (type: 'tun' | 'mixed') => {
     const revision = ++editorRevision.current
@@ -904,7 +839,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setEditorContent(savedContent)
       setEditorOriginalContent(savedContent)
       setSaveBtnText('Saved')
-      if (running && editingType !== 'mirror') setMsg('RESTART TO APPLY')
+      if (running && editingType !== 'mirror') setRestartRequired(true)
       setShowEditor(false)
     } catch (error) {
       if (revision === editorRevision.current) setEditorError(error instanceof Error ? error.message : String(error))
@@ -922,19 +857,21 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setEditorBusy(true)
     try {
       await Backend.resetOverride(editingType)
+      if (running) setRestartRequired(true)
       if (revision === editorRevision.current) await loadOverrideEditor(editingType)
     } catch (error) {
       if (revision === editorRevision.current) setEditorError(error instanceof Error ? error.message : String(error))
     } finally {
       if (revision === editorRevision.current) { editorInFlight.current = false; setEditorBusy(false) }
     }
-  }, [editingType, loadOverrideEditor])
+  }, [editingType, loadOverrideEditor, running])
 
   const switchEditorTab = useCallback(async (type: 'tun' | 'mixed') => {
     if (!editorInFlight.current && type !== editingType) await loadOverrideEditor(type)
   }, [editingType, loadOverrideEditor])
 
-  const checkProgramUpdate = useCallback(async () => {
+  const checkProgramUpdate = useCallback(async (background = false) => {
+    if (!programUpdatesEnabled) return
     if (programUpdateCheckInFlight.current || updateChannelChanging.current || programUpdateStateRef.current === 'updating') return
     programUpdateCheckInFlight.current = true
     setProgramUpdateState('checking')
@@ -945,54 +882,30 @@ export function AppProvider({ children }: { children: ReactNode }) {
         if (!isVersion(localVersion)) throw new Error('Could not read the application version')
         setProgramLocalVer(localVersion)
       }
-      if (!programUpdatesEnabled) {
-        setProgramUpdateState('idle')
-        return
-      }
       const result = await Backend.CheckProgramUpdate()
       if (!isVersion(result.version)) throw new Error('The release service returned an invalid application version')
       setProgramRemoteVer(result.version)
-      setProgramChangelog(result.changelog || 'No changelog provided.')
+      setProgramChangelog(result.changelog)
       setProgramUpdateState(isNewerVersion(result.version, localVersion) ? 'available' : 'latest')
-    } catch (error) {
-      const message = cleanLog(error instanceof Error ? error.message : String(error))
-      setMsg('Update Check Failed')
-      setErrorAlert(message)
-      setProgramUpdateState('error')
+    } catch {
+      setProgramUpdateState(background ? 'idle' : 'checkError')
     } finally {
       programUpdateCheckInFlight.current = false
     }
-  }, [programLocalVer, programUpdatesEnabled, setErrorAlert, setProgramUpdateState])
+  }, [programLocalVer, programUpdatesEnabled, setProgramUpdateState])
 
   const performProgramUpdate = useCallback(async () => {
     if (programUpdateCheckInFlight.current || updateChannelChanging.current || updateStateRef.current === 'updating' || programUpdateStateRef.current === 'updating') return
     setProgramUpdateState('updating')
     setProgramDownloadProgress(0)
-    setErrorAlert('')
     try {
       const result = await Backend.UpdateProgram(mirrorEnabled ? mirrorUrl : '', programRemoteVer)
       if (result !== 'Success') throw new Error(result)
       setProgramUpdateState('success')
-    } catch (error) {
-      const message = cleanLog(error instanceof Error ? error.message : String(error))
-      setMsg('Update Failed')
-      setErrorAlert(message)
-      setProgramUpdateState('error')
+    } catch {
+      setProgramUpdateState('installError')
     }
-  }, [programRemoteVer, mirrorEnabled, mirrorUrl, setErrorAlert, setProgramUpdateState])
-
-  const setThemeColor = useCallback(async (color: string) => {
-    setAccentColor(color)
-    const result = await Backend.SaveTheme(themeMode, color)
-    if (result !== 'Success') setErrorAlert(result)
-  }, [setErrorAlert, themeMode])
-
-  const setThemeMode = useCallback(async (mode: string) => {
-    if (!['light', 'dark', 'system'].includes(mode)) return
-    setThemeModeState(mode)
-    const result = await Backend.SaveTheme(mode, accentColor)
-    if (result !== 'Success') setErrorAlert(result)
-  }, [accentColor, setErrorAlert])
+  }, [programRemoteVer, mirrorEnabled, mirrorUrl, setProgramUpdateState])
 
   const loadUwpApps = useCallback(async (draft?: string[]) => {
     setUwpLoading(true)
@@ -1050,8 +963,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (updating) setProgramUpdateState('success')
       else setInitialHandoff(null)
     } catch (error) {
-      if (updating) setProgramUpdateState('error')
-      setErrorAlert(error instanceof Error ? error.message : String(error))
+      if (updating) setProgramUpdateState('installError')
+      else setErrorAlert(error instanceof Error ? error.message : String(error))
     }
   }, [initialHandoff, setErrorAlert, setProgramUpdateState])
 
@@ -1072,46 +985,50 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [permissionDialog, setErrorAlert, uwpSelectedSIDs])
 
   const isEditorChanged = editorContent !== editorOriginalContent
-  const isManageProfilesChanged = useMemo(() => JSON.stringify(profiles) !== JSON.stringify(manageProfilesList), [profiles, manageProfilesList])
 
   const value = useMemo<AppContextValue>(() => ({
-    initialized, retryInitialization, running, coreExists, profileReady, proxyError, msg, tunMode, sysProxy, isProcessing, isModeSaving, showErrorAlert, errorAlertMessage,
+    initialized, initializationFailed, retryInitialization, running, coreExists, profileReady, proxyError, serviceOperation,
+    startupStatus, serviceFailure: startFailed ? 'startFailed' : serviceFailure, permissionPending, restartRequired,
+    inboundOverride, savingInboundOverride, changeInboundOverride,
+    tunMode, sysProxy, isProcessing, pendingMode, showErrorAlert, errorAlertMessage,
     elevated, permissionDialog, setPermissionDialog, authorizing, authorize, initialHandoff, continueHandoff,
     autoConnectState, mirrorUrl, mirrorEnabled, ipv6Enabled, preRelease, logLevel, logToFile, closeBehavior,
     windowCloseRequested, setWindowCloseRequested,
     refreshData, handleServiceToggle, handleSwitchMode, handleRestartCore, handleMirrorToggle,
     handleAutoConnectChange, handleIPv6Toggle, handlePreReleaseToggle, handleLogLevelChange, handleLogToFileToggle,
     handleCloseBehaviorChange, setErrorAlert,
-    profiles, activeProfile, switchProfile, updateActiveProfile, showManageProfilesModal,
-    setShowManageProfilesModal, manageProfilesList, setManageProfilesList, removeProfileFromManageList, addNewDraftProfile, saveManageProfiles,
-    isSavingProfiles, isManageProfilesChanged, manageProfilesError, setManageProfilesError, openManageProfiles,
-    localVer, remoteVer, kernelChangelog, updateState, downloadProgress, checkUpdate, performUpdate, showEditor, setShowEditor,
+    profiles, activeProfile, switchProfile, updateActiveProfile, mutateProfile, isSavingProfiles,
+    localVer, remoteVer, updateState, downloadProgress, checkUpdate, performUpdate, showEditor, setShowEditor,
     editingType, editorContent, setEditorContent, editorDefaultContent, isEditorChanged, saveBtnText, showResetConfirm,
     setShowResetConfirm, editorError, editorBusy, switchEditorTab, openEditor, saveEditor, confirmReset,
     programUpdatesEnabled, programLocalVer, programRemoteVer, programUpdateState, programDownloadProgress, programChangelog, checkProgramUpdate,
-    performProgramUpdate, isChangingUpdateChannel, accentColor, themeMode, isDark, setThemeColor, setThemeMode,
+    performProgramUpdate, isChangingUpdateChannel, colorScheme, themeMode, isDark, setColorScheme, setThemeMode,
+    appearanceReady, appearanceError,
     uwpApps, uwpSelectedSIDs, uwpLoading, uwpSaving, uwpHasChanges, loadUwpApps, toggleUwpApp, selectAllUwp,
     deselectAllUwp, saveExemptions,
   }), [
     elevated, permissionDialog, authorizing, authorize, initialHandoff, continueHandoff,
-    accentColor, activeProfile, autoConnectState, closeBehavior,
+    appearanceReady, appearanceError,
+    inboundOverride, savingInboundOverride, changeInboundOverride,
+    colorScheme, activeProfile, autoConnectState, closeBehavior,
     coreExists, profileReady, proxyError, downloadProgress, editorContent, editorDefaultContent, editorError, editorBusy,
     handleAutoConnectChange, handleCloseBehaviorChange, handleIPv6Toggle, handleLogLevelChange, handleLogToFileToggle,
     handleMirrorToggle, handlePreReleaseToggle, handleServiceToggle, handleSwitchMode, handleRestartCore,
-    initialized, retryInitialization, isDark, isEditorChanged, isManageProfilesChanged, isProcessing, isModeSaving, isSavingProfiles,
-    loadUwpApps, localVer, manageProfilesError, manageProfilesList, mirrorEnabled,
-    mirrorUrl, msg, openEditor, openManageProfiles, performProgramUpdate, performUpdate, preRelease, profiles,
+    initialized, initializationFailed, retryInitialization, running, isDark, isEditorChanged, isProcessing, pendingMode, isSavingProfiles,
+    loadUwpApps, localVer, mutateProfile, mirrorEnabled,
+    mirrorUrl, serviceOperation, startupStatus, serviceFailure, startFailed, permissionPending, restartRequired,
+    openEditor, performProgramUpdate, performUpdate, preRelease, profiles, checkProgramUpdate, checkUpdate,
     programChangelog, programDownloadProgress, programLocalVer, programRemoteVer, programUpdatesEnabled, programUpdateState, refreshData,
-    remoteVer, kernelChangelog, removeProfileFromManageList, isChangingUpdateChannel, saveBtnText, saveEditor, saveExemptions, setEditorContent,
-    setErrorAlert, showEditor, showErrorAlert, showManageProfilesModal, showResetConfirm,
+    remoteVer, isChangingUpdateChannel, saveBtnText, saveEditor, saveExemptions, setEditorContent,
+    setErrorAlert, showEditor, showErrorAlert, showResetConfirm,
     switchEditorTab, switchProfile, sysProxy, themeMode, tunMode, updateActiveProfile,
     updateState, uwpApps, uwpHasChanges, uwpLoading, uwpSaving, uwpSelectedSIDs, windowCloseRequested,
-    ipv6Enabled, logLevel, logToFile, errorAlertMessage, setShowManageProfilesModal,
-    setShowResetConfirm, setWindowCloseRequested, setThemeColor, setThemeMode,
+    ipv6Enabled, logLevel, logToFile, errorAlertMessage,
+    setShowResetConfirm, setWindowCloseRequested, setColorScheme, setThemeMode,
     deselectAllUwp, selectAllUwp, toggleUwpApp, confirmReset,
   ])
 
-  const themeValue = useMemo(() => ({ isDark, accentColor }), [isDark, accentColor])
+  const themeValue = useMemo(() => ({ isDark, initialized }), [isDark, initialized])
   const logValue = useMemo<LogContextValue>(() => ({
     appLogContent, copyState, clearAppLog, copyAppLog,
   }), [appLogContent, clearAppLog, copyAppLog, copyState])

@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { emptySnapshot, HostError, type FrontendHost, type HostCommand, type HostNotice } from './host'
 
-export function useHost(client: FrontendHost, active: boolean) {
-  const [snapshot, setSnapshot] = useState(() => emptySnapshot(client.kind))
+export function useHost(client: FrontendHost) {
+  const [snapshot, setSnapshot] = useState(emptySnapshot)
   const [pending, setPending] = useState<HostCommand | null>(null)
   const [unavailable, setUnavailable] = useState(false)
   const [notice, setNotice] = useState<HostNotice | null>(null)
   const reading = useRef<AbortController | null>(null)
-  const writing = useRef<AbortController | null>(null)
+  const writing = useRef<{ controller: AbortController; command: HostCommand; result?: Promise<boolean> } | null>(null)
   const refreshQueued = useRef(false)
 
   const refresh = useCallback(async (): Promise<void> => {
@@ -38,7 +38,6 @@ export function useHost(client: FrontendHost, active: boolean) {
   }, [client])
 
   useEffect(() => {
-    if (!active) return
     void refresh()
     const visibleRefresh = () => { if (!document.hidden) void refresh() }
     const unsubscribe = client.subscribe?.(visibleRefresh)
@@ -54,41 +53,49 @@ export function useHost(client: FrontendHost, active: boolean) {
       reading.current = null
       refreshQueued.current = false
     }
-  }, [active, client, refresh])
+  }, [client, refresh])
 
-  useEffect(() => () => { writing.current?.abort() }, [client])
+  useEffect(() => () => { writing.current?.controller.abort() }, [client])
 
-  const execute = useCallback(async (command: HostCommand) => {
-    if (writing.current) return false
-    const request = new AbortController()
+  const execute = useCallback(async (command: HostCommand): Promise<boolean> => {
+    const current = writing.current
+    if (current) {
+      if (command.kind !== 'start' || current.command.kind !== 'mode') return false
+      if (!await current.result || writing.current) return false
+    }
+    const controller = new AbortController()
+    const request: NonNullable<typeof writing.current> = { controller, command }
     reading.current?.abort()
     reading.current = null
     writing.current = request
     setPending(command)
     setNotice(null)
-    try {
-      const next = await client.execute(command, request.signal)
-      if (request.signal.aborted) return false
-      setSnapshot(next)
-      setUnavailable(false)
-      setNotice(next.notice ?? null)
-      return next.notice?.intent !== 'error'
-    } catch (error) {
-      if (!request.signal.aborted) {
-        setNotice({ intent: 'error', message: { key: error instanceof HostError ? error.key : 'operationFailed' } })
-        refreshQueued.current = true
-      }
-      return false
-    } finally {
-      writing.current = null
-      if (!request.signal.aborted) {
-        setPending(null)
-        if (refreshQueued.current) {
-          refreshQueued.current = false
-          void refresh()
+    request.result = (async () => {
+      try {
+        const next = await client.execute(command, controller.signal)
+        if (controller.signal.aborted) return false
+        setSnapshot(next)
+        setUnavailable(false)
+        setNotice(next.notice ?? null)
+        return next.notice?.intent !== 'error'
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          setNotice({ intent: 'error', message: { key: error instanceof HostError ? error.key : 'operationFailed' } })
+          refreshQueued.current = true
+        }
+        return false
+      } finally {
+        writing.current = null
+        if (!controller.signal.aborted) {
+          setPending(null)
+          if (refreshQueued.current) {
+            refreshQueued.current = false
+            void refresh()
+          }
         }
       }
-    }
+    })()
+    return request.result
   }, [client, refresh])
 
   return { snapshot, status: unavailable ? 'unavailable' as const : snapshot.status, pending, notice, setNotice, execute }

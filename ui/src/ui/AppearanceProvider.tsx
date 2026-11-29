@@ -3,9 +3,11 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createAppearanceTheme } from './catppuccin'
 import type { ColorScheme, ThemeMode } from './types'
 
+export type { ColorScheme, ThemeMode } from './types'
+
 export interface WindowsMica {
   platform: 'windows'
-  setWindowTheme(mode: ThemeMode): Promise<void>
+  setWindowTheme(mode: ThemeMode, dark: boolean): Promise<void>
 }
 
 interface AppearanceProps {
@@ -18,8 +20,8 @@ interface AppearanceProps {
 
 export function AppearanceProvider({ mode, systemDark, scheme, children, mica }: AppearanceProps) {
   const dark = mode === 'dark' || (mode === 'system' && systemDark)
-  const [appliedMica, setAppliedMica] = useState<WindowsMica>()
-  const nativeMica = Boolean(mica && mica === appliedMica)
+  const [appliedMica, setAppliedMica] = useState<{ host: WindowsMica; mode: ThemeMode; dark: boolean }>()
+  const nativeMica = Boolean(appliedMica && appliedMica.host === mica && appliedMica.mode === mode && appliedMica.dark === dark)
   const { theme, style } = useMemo(() => createAppearanceTheme(scheme, dark, nativeMica), [scheme, dark, nativeMica])
   const queue = useRef(Promise.resolve())
 
@@ -29,17 +31,18 @@ export function AppearanceProvider({ mode, systemDark, scheme, children, mica }:
     queue.current = queue.current.then(async () => {
       if (!active) return
       try {
-        await mica.setWindowTheme(mode)
-        if (active) setAppliedMica(mica)
+        await mica.setWindowTheme(mode, dark)
+        if (active) setAppliedMica({ host: mica, mode, dark })
       } catch {
         if (active) setAppliedMica(undefined)
       }
     })
     return () => { active = false }
-  }, [mica, mode])
+  }, [mica, mode, dark])
 
-  return <FluentProvider theme={theme} style={style} className={`preview-provider ${dark ? 'dark' : ''}`}
-    data-color-scheme={scheme} data-native-mica={nativeMica ? 'windows' : undefined}>
+  return <FluentProvider theme={theme} style={{ ...style, backgroundColor: nativeMica ? 'transparent' : theme.colorNeutralBackground3 }}
+    className={dark ? 'app-provider dark' : 'app-provider'}
+    data-color-scheme={scheme} data-theme={dark ? 'dark' : 'light'} data-native-mica={nativeMica ? 'windows' : undefined}>
     {children}
   </FluentProvider>
 }

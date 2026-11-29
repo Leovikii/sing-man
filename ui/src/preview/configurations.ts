@@ -1,4 +1,5 @@
-import type { ConfigurationPreview, Host } from '../ui/types'
+import type { ConfigurationPreview } from '../ui/types'
+import type { ConfigurationFixture } from './model'
 
 function sample(filename: string, inbound: object): ConfigurationPreview {
   const config = {
@@ -13,14 +14,14 @@ function sample(filename: string, inbound: object): ConfigurationPreview {
 const router = sample('router.json', {
   type: 'tun', tag: 'tun-in', address: ['172.19.0.1/30'], auto_route: true,
 })
-const desktop = {
+const samples = {
   Home: sample('home.json', { type: 'mixed', tag: 'mixed-in', listen: '127.0.0.1', listen_port: 2080 }),
   Travel: sample('travel.json', { type: 'mixed', tag: 'travel-in', listen: '127.0.0.1', listen_port: 2081 }),
 }
 
-export const profiles = Object.keys(desktop)
+export const profiles = Object.keys(samples)
 
-export function previewConfiguration(host: Host, profile: string): ConfigurationPreview {
-  if (host === 'web') return router
-  return profile === 'Travel' ? desktop.Travel : desktop.Home
+export function previewConfiguration(configuration: ConfigurationFixture, profile: string): ConfigurationPreview {
+  if (configuration === 'source') return router
+  return profile === 'Travel' ? samples.Travel : samples.Home
 }

@@ -1,20 +1,48 @@
-import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type CSSProperties, type ReactNode } from 'react'
 import {
   Button, Dialog, DialogBody, DialogContent, DialogSurface, DialogTitle, DialogTrigger,
-  Dropdown, MessageBar, MessageBarBody, Option, Popover, PopoverSurface, PopoverTrigger,
+  MessageBar, MessageBarBody, Popover, PopoverSurface, PopoverTrigger,
   Radio, RadioGroup, Spinner, Switch, Tab, TabList, Tooltip, useEventCallback,
 } from '@fluentui/react-components'
-import { ArrowClockwise16Regular, ArrowLeft16Regular, Code16Regular, Dismiss16Regular, DocumentSettings16Regular, Edit16Regular, Settings16Regular } from '@fluentui/react-icons'
+import { Add16Regular, ArrowClockwise16Regular, ArrowLeft16Regular, Delete16Regular, Dismiss16Regular, DocumentSettings16Regular, Edit16Regular, Settings16Regular } from '@fluentui/react-icons'
 import './service-shell.css'
-import { SettingsRow } from './SettingsLayout'
+import { SettingsSwitch } from './SettingsLayout'
 import { useLanguage } from './LanguageProvider'
 import { BottomSheetMotion } from './motion'
+import { ProfilePicker, type QuickConfigurationAction } from './ProfileConfiguration'
+import { WindowTitleBar } from './WindowTitleBar'
+import { useVisualViewport } from './useVisualViewport'
 
 export { ConfigurationContent } from './ConfigurationContent'
-export { textFor } from './text'
+export { serviceStatusContent, serviceStatusLabel } from './serviceStatus'
+export type { ServiceIssue, ServiceOperation, ServiceStatus } from './serviceStatus'
 
 export type SettingsTab = 'profiles' | 'logs' | 'app'
-export type SettingsView = SettingsTab | 'preview' | 'edit'
+
+export function ServiceWindow({ controls, chrome, caption, dashboard, tab, onTab, settingsNotice, settingsContent, panelOverlay, children }: {
+  controls: Omit<ServiceControlsProps, 'onSettings'>
+  chrome?: Omit<ComponentProps<typeof WindowTitleBar>, 'children'>
+  caption?: ReactNode
+  dashboard: ReactNode
+  tab: SettingsTab | null
+  onTab(tab: SettingsTab | null): void
+  settingsNotice?: ReactNode
+  settingsContent(tab: SettingsTab): ReactNode
+  panelOverlay?: ReactNode
+  children?: ReactNode
+}) {
+  return <div className="app-shell">
+    <WindowTitleBar {...chrome}><ServiceControls {...controls} onSettings={onTab} />{caption}</WindowTitleBar>
+    <main className="app-content" aria-label="Sing Man">
+      {dashboard}
+      {tab && <SettingsWorkspace view={tab} onTab={onTab} onBack={() => onTab(null)} notice={settingsNotice}>
+        {settingsContent(tab)}
+      </SettingsWorkspace>}
+      {panelOverlay}
+    </main>
+    {children}
+  </div>
+}
 
 export interface ConfigPortOverrideProps {
   enabled: boolean | null | undefined
@@ -28,11 +56,9 @@ export const ConfigPortOverride = memo(function ConfigPortOverride({ enabled, bu
   const { t } = useLanguage()
   const label = t("Proxy all ports")
   return <>
-    {typeof enabled === 'boolean' && <SettingsRow label={label}>
-      <Switch className="port-override-switch" aria-label={label} aria-description={t('When off, use the profile’s port rules.')}
+    {typeof enabled === 'boolean' && <SettingsSwitch label={label} aria-description={t('When off, use the profile’s port rules.')}
         checked={enabled} disabled={disabled} aria-disabled={busy || undefined} aria-busy={busy}
-        onChange={(_, data) => { if (!busy) onChange(data.checked) }} />
-    </SettingsRow>}
+        onChange={(_, data) => { if (!busy) onChange(data.checked) }} />}
     {error && <MessageBar intent="error"><MessageBarBody>{t(error)}</MessageBarBody></MessageBar>}
   </>
 })
@@ -40,10 +66,12 @@ export const ConfigPortOverride = memo(function ConfigPortOverride({ enabled, bu
 export interface ServiceControlsProps {
   running: boolean
   busy: boolean
-  modePending?: boolean
+  powerBusy?: boolean
+  pendingMode?: string
   status: string
   profiles: readonly { id: string; name: string }[]
   profileId: string
+  canManageProfiles?: boolean
   source?: string
   profileLabel?: string
   updated: string
@@ -56,45 +84,47 @@ export interface ServiceControlsProps {
   onProfile(id: string): void
   onUpdate(): void
   onMode(mode: string): void
-  onSettings(view: SettingsView): void
+  onSettings(view: SettingsTab): void
+  onConfiguration(action: QuickConfigurationAction, trigger: HTMLElement | null): void
   onVisibilityChange?(open: boolean): void
   updateAvailable?: boolean
   error?: string
   permissionPending?: boolean
 }
 
-const QuickProfileCard = memo(function QuickProfileCard({ id, busy, profiles, profileId, source, profileLabel, updated, onProfile, onUpdate, goTo }: Pick<ServiceControlsProps, 'busy' | 'profiles' | 'profileId' | 'source' | 'profileLabel' | 'updated' | 'onProfile' | 'onUpdate'> & {
+const QuickProfileCard = memo(function QuickProfileCard({ id, running, busy, profiles, profileId, canManageProfiles, source, profileLabel, updated, onProfile, onUpdate, openConfiguration }: Pick<ServiceControlsProps, 'running' | 'busy' | 'profiles' | 'profileId' | 'canManageProfiles' | 'source' | 'profileLabel' | 'updated' | 'onProfile' | 'onUpdate'> & {
   id: string
-  goTo(view: SettingsView): void
+  openConfiguration(action: QuickConfigurationAction): void
 }) {
   const { t } = useLanguage()
   const selected = profiles.find(profile => profile.id === profileId)
   const hasSource = source === undefined ? Boolean(selected) : Boolean(source)
+  const canManage = source === undefined && canManageProfiles
+  const canDelete = Boolean(selected) && !running
   return <section className="service-card" aria-labelledby={id}>
     <div className="service-card-heading">
       <h3 id={id}><DocumentSettings16Regular aria-hidden="true" />{profileLabel ?? t("Profile")}</h3>
-      <div className="service-card-actions">
-        <Tooltip content={t("Preview profile")} relationship="label"><Button appearance="subtle" icon={<Code16Regular />} aria-label={t("Preview profile")} disabled={!hasSource} onClick={() => goTo('preview')} /></Tooltip>
-        <Tooltip content={t("Edit profiles")} relationship="label"><Button appearance="subtle" icon={<Edit16Regular />} aria-label={t("Edit profiles")} disabled={busy} onClick={() => goTo('edit')} /></Tooltip>
-      </div>
+      {canManage && <Button appearance="secondary" icon={<Add16Regular />} disabled={busy} data-add-profile onClick={() => openConfiguration('add')}>{t('Add profile')}</Button>}
     </div>
     <div className="service-profile-row">
-      {source === undefined ? <Dropdown className="service-profile-select" aria-label={t("Profile")} aria-describedby={id + '-selection'}
-        button={{ className: 'service-profile-select-button', children: (
-          <span id={id + '-selection'} className="service-profile-value" title={selected?.name}>{selected?.name ?? t("Choose a profile")}</span>
-        ) }} expandIcon={{ className: 'service-profile-chevron' }}
-        value={selected?.name ?? ''} selectedOptions={selected ? [profileId] : []} disabled={busy || !profiles.length}
-        onOptionSelect={(_, data) => { if (data.optionValue) onProfile(data.optionValue) }}>
-        {profiles.map(profile => <Option key={profile.id} value={profile.id} text={profile.name}>{profile.name}</Option>)}
-      </Dropdown> : <bdi className="service-profile-value" title={source}>{source || t('No address saved')}</bdi>}
-      <Button appearance="secondary" icon={<ArrowClockwise16Regular />} aria-label={t("Update profile")}
-        disabled={busy || !hasSource} onClick={onUpdate}>{t('Update')}</Button>
+      {source === undefined ? <ProfilePicker profiles={profiles} profileId={profileId} disabled={busy} onProfile={onProfile} />
+        : <bdi className="service-profile-value" title={source}>{source || t('No address saved')}</bdi>}
+      <div className="service-profile-actions">
+        <Tooltip content={t('Update profile')} relationship="label"><Button className="ui-icon-button" appearance="secondary" icon={<ArrowClockwise16Regular />}
+          aria-label={t('Update profile')} disabled={busy || !hasSource} onClick={onUpdate} /></Tooltip>
+        {(canManage || source !== undefined) && <Tooltip content={t('Edit profile')} relationship="label"><Button className="ui-icon-button" appearance="secondary" icon={<Edit16Regular />}
+          aria-label={t('Edit profile')} disabled={busy || (source === undefined && !selected)} onClick={() => openConfiguration('edit')} /></Tooltip>}
+        {canManage && <Tooltip content={t(running && selected ? 'Stop sing-box to delete the selected profile' : 'Delete profile')} relationship="description">
+          <Button className="ui-icon-button" appearance="secondary" icon={<Delete16Regular />} aria-label={t('Delete profile')}
+            disabledFocusable={busy || !canDelete} onClick={() => { if (!busy && canDelete) openConfiguration('delete') }} />
+        </Tooltip>}
+      </div>
     </div>
     {updated && <p className="service-profile-updated">{t('Last updated')}{' '}{updated}</p>}
   </section>
 })
 
-export function ServiceControls({ running, busy, modePending = false, status, profiles, profileId, source, profileLabel, updated, modes, mode, modeLabel, portOverride, onToggle, onRestart, onProfile, onUpdate, onMode, onSettings, onVisibilityChange, updateAvailable, error, permissionPending }: ServiceControlsProps) {
+export function ServiceControls({ running, busy, powerBusy = busy, pendingMode, status, profiles, profileId, canManageProfiles = true, source, profileLabel, updated, modes, mode, modeLabel, portOverride, onToggle, onRestart, onProfile, onUpdate, onMode, onSettings, onConfiguration, onVisibilityChange, updateAvailable, error, permissionPending }: ServiceControlsProps) {
   const { t } = useLanguage()
   const titleId = useId()
   const statusId = useId()
@@ -106,8 +136,11 @@ export function ServiceControls({ running, busy, modePending = false, status, pr
   const restoreModeFocus = useRef(false)
   const restoreAfterDismiss = useRef(false)
   const restoreAfterPermission = useRef(false)
+  const pendingConfiguration = useRef<QuickConfigurationAction>(undefined)
+  const modePending = pendingMode !== undefined
   const visible = open && !permissionPending
-  useLayoutEffect(() => { onVisibilityChange?.(visible) }, [visible, onVisibilityChange])
+  const sheet = useVisualViewport(visible && narrow)
+  useLayoutEffect(() => { onVisibilityChange?.(visible || Boolean(pendingConfiguration.current)) }, [visible, onVisibilityChange])
   useEffect(() => {
     const media = window.matchMedia('(max-width: 640px)')
     const resize = () => {
@@ -127,9 +160,10 @@ export function ServiceControls({ running, busy, modePending = false, status, pr
       gear.current?.focus()
     }
   }, [permissionPending, open])
-  useLayoutEffect(() => {
+  useEffect(() => {
     if (visible && (narrow || focusContent.current)) {
-      const target = body.current?.querySelector<HTMLElement>('[role="combobox"]:not(:disabled), .service-profile-row button:enabled, .service-mode-input:checked:not(:disabled)') ?? body.current
+      const target = body.current?.querySelector<HTMLElement>('.service-profile-row button:enabled:not([aria-disabled="true"])')
+        ?? body.current?.querySelector<HTMLElement>('[data-add-profile]:enabled, .service-mode-input:checked:not(:disabled)') ?? body.current
       target?.focus({ preventScroll: true })
     }
     if (!visible) restoreModeFocus.current = false
@@ -142,36 +176,60 @@ export function ServiceControls({ running, busy, modePending = false, status, pr
       body.current?.querySelector<HTMLElement>('.service-mode-input:checked')?.focus({ preventScroll: true })
     }
   }, [busy, modePending, visible])
-  const selectedMode = modes.findIndex(option => option.value === mode)
+  const shownMode = pendingMode ?? mode
+  const selectedMode = modes.findIndex(option => option.value === shownMode)
+  const hasModes = modes.length > 0
+  const portControl = portOverride && (typeof portOverride.enabled === 'boolean' || portOverride.error) ? portOverride : undefined
   const modeOptions = useMemo(() => modes.map(option => <Radio key={option.value} className="service-mode" value={option.value}
     input={{ className: 'service-mode-input' }} label={{ className: 'service-mode-label', children: t(option.label) }}
     indicator={{ className: 'service-mode-indicator' }} />), [modes, t])
-  const goTo = useEventCallback((view: SettingsView) => { setOpen(false); onSettings(view) })
+  const goTo = useEventCallback((view: SettingsTab) => { setOpen(false); onSettings(view) })
+  const openConfiguration = useEventCallback((action: QuickConfigurationAction) => {
+    pendingConfiguration.current = action
+    setOpen(false)
+  })
+  const finishConfiguration = useEventCallback(() => {
+    const action = pendingConfiguration.current
+    if (!action) return false
+    pendingConfiguration.current = undefined
+    onConfiguration(action, gear.current)
+    onVisibilityChange?.(false)
+    return true
+  })
   const selectProfile = useEventCallback(onProfile)
   const updateProfile = useEventCallback(onUpdate)
   const quickChangePending = modePending || Boolean(portOverride?.busy)
   const otherBusy = busy && !quickChangePending
+  const runningBeforeChange = useRef(running)
+  useLayoutEffect(() => {
+    // A mode or port change can briefly stop the core during its restart.
+    if (!quickChangePending) runningBeforeChange.current = running
+  }, [quickChangePending, running])
+  const shownRunning = quickChangePending ? runningBeforeChange.current : running
   const trigger = (
-    <Button ref={gear} appearance="subtle" className="service-tool" icon={<Settings16Regular />} aria-label={t("Service controls")}
+    <Button ref={gear} appearance="subtle" className="ui-icon-button service-tool" icon={<Settings16Regular />} aria-label={t("Service controls")}
       aria-expanded={visible} title={t("Service controls")} aria-describedby={updateAvailable ? titleId + '-update' : undefined}>
       {updateAvailable && <span className="service-update-dot" aria-hidden="true" />}
     </Button>
   )
-  const settings = <Button appearance="secondary" className="service-settings-link" onClick={() => goTo('profiles')}>{t("Settings")}</Button>
+  const settings = <Button appearance="secondary" className="service-settings-link" aria-description={updateAvailable ? t('Update available') : undefined}
+    onClick={() => goTo(updateAvailable ? 'app' : 'profiles')}>{t("Settings")}</Button>
   const cards = (
     <div ref={body} className="service-sheet-content" tabIndex={-1}>
       {error && <MessageBar intent="error"><MessageBarBody>{t(error)}</MessageBarBody></MessageBar>}
       <div inert={quickChangePending}>
-        <QuickProfileCard id={titleId + '-profile'} busy={otherBusy} profiles={profiles} profileId={profileId} source={source} profileLabel={profileLabel} updated={updated}
-          onProfile={selectProfile} onUpdate={updateProfile} goTo={goTo} />
+        <QuickProfileCard id={titleId + '-profile'} running={shownRunning}
+          busy={otherBusy} profiles={profiles} profileId={profileId} canManageProfiles={canManageProfiles} source={source} profileLabel={profileLabel} updated={updated}
+          onProfile={selectProfile} onUpdate={updateProfile} openConfiguration={openConfiguration} />
       </div>
-      {modes.length > 0 && <section className="service-card" aria-labelledby={titleId + '-mode'}>
-        {portOverride && (typeof portOverride.enabled === 'boolean' || portOverride.error) && <div className="service-port-row" inert={modePending}>
-          <ConfigPortOverride {...portOverride} disabled={portOverride.disabled || otherBusy} />
+      {(hasModes || portControl) && <section className="service-card" aria-labelledby={hasModes ? titleId + '-mode' : undefined}
+        aria-label={hasModes ? undefined : t('Ports')}>
+        {portControl && <div className="service-port-row" inert={modePending}>
+          <ConfigPortOverride {...portControl} disabled={portControl.disabled || otherBusy} />
         </div>}
-        <div className="service-card-heading service-mode-row">
+        {hasModes && <div className="service-card-heading service-mode-row">
           <h3 id={titleId + '-mode'}>{modeLabel ?? t("Mode")}</h3>
-          <RadioGroup layout="horizontal" className="service-modes" aria-labelledby={titleId + '-mode'} value={mode} disabled={otherBusy}
+          <RadioGroup layout="horizontal" className="service-modes" aria-labelledby={titleId + '-mode'} value={shownMode} disabled={otherBusy}
             aria-disabled={quickChangePending || undefined} aria-busy={modePending || undefined}
             data-selected={selectedMode >= 0 ? selectedMode : undefined}
             style={{ '--mode-count': modes.length, '--mode-index': selectedMode } as CSSProperties}
@@ -186,18 +244,19 @@ export function ServiceControls({ running, busy, modePending = false, status, pr
             }}>
             {modeOptions}
           </RadioGroup>
-        </div>
+        </div>}
       </section>}
     </div>
   )
 
   return <div className="service-tools" role="group" aria-label={t("Service controls")}>
     <div className="service-power">
-      <Switch aria-label={t("sing-box service")} aria-describedby={statusId} checked={running} disabled={busy} onChange={onToggle} />
-      <span id={statusId} role="status" className="service-power-status">{status}</span>
+      {/* Closing the flyout can reset the controlled input before its change event. */}
+      <Switch aria-label={t("sing-box service")} aria-describedby={statusId} checked={shownRunning} disabled={powerBusy} onClick={onToggle} />
+      <span id={statusId} title={status} className="service-power-status">{status}</span>
     </div>
     <Tooltip content={t("Restart")} relationship="label">
-      <Button appearance="subtle" className="service-tool" icon={<ArrowClockwise16Regular />} disabled={!running || busy} onClick={onRestart} aria-label={t("Restart")} />
+      <Button appearance="subtle" className="ui-icon-button" icon={<ArrowClockwise16Regular />} disabled={!shownRunning || busy} onClick={onRestart} aria-label={t("Restart")} />
     </Tooltip>
     {updateAvailable && <span hidden id={titleId + '-update'}>{t('Update available')}</span>}
     {narrow ? (
@@ -207,20 +266,20 @@ export function ServiceControls({ running, busy, modePending = false, status, pr
       }} surfaceMotion={{
         children: (_, { children, ...motion }) => <BottomSheetMotion {...motion}>{children}</BottomSheetMotion>,
         onMotionFinish: (_, data) => {
-          if (data.direction !== 'exit' || !restoreAfterDismiss.current) return
+          if (data.direction !== 'exit' || finishConfiguration() || !restoreAfterDismiss.current) return
           restoreAfterDismiss.current = false
           gear.current?.focus({ preventScroll: true })
         },
       }}>
         <DialogTrigger disableButtonEnhancement>{trigger}</DialogTrigger>
-        <DialogSurface className="service-sheet service-sheet-bottom" inert={!visible} backdropMotion={{ exitDuration: 167 }}>
+        <DialogSurface ref={sheet} className="service-sheet service-sheet-bottom" inert={!visible} backdropMotion={{ exitDuration: 167 }}>
           <DialogBody className="service-sheet-body">
             <div className="service-sheet-heading">
-              <DialogTitle>{t("Service controls")}</DialogTitle>
+              <DialogTitle className="service-sheet-title">{t("Service controls")}</DialogTitle>
               <div className="service-sheet-actions">
                 {settings}
                 <DialogTrigger action="close" disableButtonEnhancement>
-                  <Button appearance="subtle" icon={<Dismiss16Regular />} aria-label={t("Close service controls")} />
+                  <Button className="ui-icon-button" appearance="subtle" icon={<Dismiss16Regular />} aria-label={t("Close service controls")} />
                 </DialogTrigger>
               </div>
             </div>
@@ -229,7 +288,8 @@ export function ServiceControls({ running, busy, modePending = false, status, pr
         </DialogSurface>
       </Dialog>
     ) : (
-      <Popover open={visible} unstable_disableAutoFocus closeOnIframeFocus positioning={{ position: 'below', align: 'end', offset: 8 }}
+      <Popover open={visible} unstable_disableAutoFocus closeOnIframeFocus positioning={{ position: 'below', align: 'end', offset: 8, overflowBoundaryPadding: 12 }}
+        surfaceMotion={{ onMotionFinish: (_, data) => { if (data.direction === 'exit') finishConfiguration() } }}
         onOpenChange={(event, data) => {
           if (data.open) focusContent.current = event.type === 'keydown' || ('detail' in event && event.detail === 0)
           if (!data.open && event.type === 'keydown') gear.current?.focus()
@@ -245,44 +305,79 @@ export function ServiceControls({ running, busy, modePending = false, status, pr
   </div>
 }
 
-export function DashboardPanel({ url, active, loading, message, action }: {
+export function DashboardPanel({ url, active, loading, message, description, action, notice, tools }: {
   url: string | null
   active: boolean
   loading: boolean
   message: string
+  description?: string
   action?: ReactNode
+  notice?: ReactNode
+  tools?: ReactNode
 }) {
   const { t } = useLanguage()
   return <section className="service-dashboard" hidden={!active} aria-label={t("sing-box dashboard")}>
-    {url ? <iframe title={t("sing-box Dashboard")} src={url} sandbox="allow-scripts allow-same-origin allow-forms allow-downloads" referrerPolicy="no-referrer" />
-      : <div className="service-dashboard-state">
-        {loading && <Spinner size="small" />}
-        <h1>{message}</h1>
-        {action}
-      </div>}
+    {(notice || tools) && <div className="service-dashboard-chrome">
+      {notice && <div className="service-inline-status">{notice}</div>}
+      {tools && <div className="service-dashboard-tools">{tools}</div>}
+    </div>}
+    {url ? <DashboardFrame key={url} url={url} />
+      : <DashboardPlaceholder loading={loading} message={message} description={description} action={action} />}
   </section>
 }
 
-export function SettingsWorkspace({ view, onTab, onBack, children }: {
-  view: SettingsView
+function DashboardFrame({ url }: { url: string }) {
+  const { t } = useLanguage()
+  const [loaded, setLoaded] = useState(false)
+  return <div className="service-dashboard-frame">
+    <iframe title={t("sing-box Dashboard")} src={url} aria-hidden={loaded ? undefined : true} onLoad={() => setLoaded(true)}
+      sandbox="allow-scripts allow-same-origin allow-forms allow-downloads" referrerPolicy="no-referrer" />
+    {!loaded && <DashboardPlaceholder loading message={t("Loading dashboard…")} />}
+  </div>
+}
+
+function DashboardPlaceholder({ loading, message, description, action }: {
+  loading: boolean
+  message: string
+  description?: string
+  action?: ReactNode
+}) {
+  return <div className="service-dashboard-state">
+    <div className="service-dashboard-copy" role="status" aria-atomic="true">
+      {loading && <Spinner size="small" />}
+      <h1>{message}</h1>
+      {description && <p>{description}</p>}
+    </div>
+    {action}
+  </div>
+}
+
+export function ServiceStatusNotice({ title, description, intent = 'warning', action }: {
+  title: string
+  description?: string
+  intent?: 'info' | 'warning' | 'error'
+  action?: ReactNode
+}) {
+  const { t } = useLanguage()
+  return <MessageBar intent={intent} layout="multiline"><MessageBarBody>
+    <strong>{t(title)}</strong>{description && <div>{t(description)}</div>}
+    {action && <div className="service-settings-actions">{action}</div>}
+  </MessageBarBody></MessageBar>
+}
+
+export function SettingsWorkspace({ view: tab, onTab, onBack, notice, children }: {
+  view: SettingsTab
   onTab(tab: SettingsTab): void
   onBack(): void
+  notice?: ReactNode
   children: ReactNode
 }) {
   const { t } = useLanguage()
-  const tab = view === 'edit' || view === 'preview' ? 'profiles' : view
   const panelId = useId()
   const panel = useRef<HTMLDivElement>(null)
-  const previous = useRef<SettingsView | null>(null)
   useLayoutEffect(() => {
-    const from = previous.current
-    previous.current = view
-    if (from === null || from === 'preview' || from === 'edit' || view === 'preview' || view === 'edit') {
-      if (!(document.activeElement instanceof HTMLElement && document.activeElement.getAttribute('role') === 'tab')) {
-        panel.current?.focus({ preventScroll: true })
-      }
-    }
-  }, [view])
+    if (document.activeElement?.getAttribute('role') !== 'tab') panel.current?.focus({ preventScroll: true })
+  }, [])
   return <section aria-label={t("Sing Man settings")} className="service-settings">
     <div className="service-settings-header">
       <Button appearance="subtle" icon={<ArrowLeft16Regular />} onClick={onBack}>{t("Back to dashboard")}</Button>
@@ -294,8 +389,8 @@ export function SettingsWorkspace({ view, onTab, onBack, children }: {
         <Tab value="app" id={panelId + '-app'} aria-controls={panelId}>{t("Application")}</Tab>
       </TabList>
     </div>
+    {notice && <div className="service-inline-status">{notice}</div>}
     <div ref={panel} tabIndex={-1} id={panelId} className="service-settings-content" role="tabpanel"
-      aria-labelledby={view === 'edit' || view === 'preview' ? undefined : panelId + '-' + tab}
-      aria-label={view === 'edit' ? t('Manage profiles') : view === 'preview' ? t('Profile preview') : undefined}>{children}</div>
+      aria-labelledby={panelId + '-' + tab}>{children}</div>
   </section>
 }

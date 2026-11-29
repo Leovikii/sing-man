@@ -17,6 +17,7 @@ pub mod runtime;
 pub mod startup;
 pub mod storage;
 pub mod updates;
+mod window_placement;
 
 use paths::AppPaths;
 use runtime::RuntimeState;
@@ -77,7 +78,10 @@ pub fn run() {
             commands::get_start_on_boot,
             commands::set_start_on_boot,
             commands::set_auto_connect,
-            commands::save_theme,
+            commands::get_preferences,
+            commands::save_preferences,
+            commands::set_inbound_override,
+            commands::set_service_running,
             commands::save_mode,
             commands::toggle_ipv6,
             commands::set_pre_release,
@@ -97,6 +101,7 @@ pub fn run() {
             commands::set_uwp_loopback_exemptions,
             commands::open_dashboard,
             commands::get_dashboard_panel,
+            commands::get_managed_dashboard_secret,
             commands::open_url,
             commands::minimize,
             commands::minimize_to_tray,
@@ -117,12 +122,12 @@ pub fn run() {
             let runtime = RuntimeState::new(paths.clone());
             // Recover before exposing commands or starting any network/privilege flow.
             let proxy_recovery_failed =
-                tauri::async_runtime::block_on(runtime.restore_proxy_if_owned()).is_err();
+                tauri::async_runtime::block_on(runtime.restore_proxy_if_owned(app.handle())).is_err();
             if proxy_recovery_failed {
                 app.state::<std::sync::Mutex<startup::StartupWindow>>()
                     .lock().unwrap().request_show();
             }
-            tauri::async_runtime::block_on(runtime.clear_session_logs())?;
+            runtime.clear_kernel_log()?;
             let storage = Storage::new(paths);
             app.manage(runtime.clone());
             app.manage(storage.clone());
@@ -233,6 +238,9 @@ pub fn run() {
 
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.set_shadow(true);
+                let restore_maximized = window_placement::restore(&window, &storage.paths().window_placement_file());
+                app.state::<std::sync::Mutex<startup::StartupWindow>>()
+                    .lock().unwrap().restore_maximized = restore_maximized;
             }
 
             if let Some(window) = app.get_webview_window("main") {
@@ -302,6 +310,7 @@ pub fn run() {
             if !runtime.exit_complete() {
                 api.prevent_exit();
                 if runtime.request_exit() {
+                    window_placement::save(app);
                     let app_handle = (*app).clone();
                     tauri::async_runtime::spawn(async move {
                         commands::shutdown_runtime(&app_handle, &runtime).await;

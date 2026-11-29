@@ -43,36 +43,21 @@
 | `desktop/` | `frontend/` 保存桌面入口和 Tauri 适配器。`src-tauri/` 保存 WinBox Rust 后端、托盘资源及 NSIS 配置 |
 | `webui/` | `frontend/` 保存浏览器入口和同源 HTTP 适配器。Go 服务和 OpenWrt 打包配方同属 WebUI |
 
-根目录的 pnpm 工作区已包含 `ui/` 和 `desktop/frontend/`，接入 OpenWrt 时加入 `webui/frontend/`。图形宿主用 `workspace:*` 引用 `sing-ui` 私有工作区包，从统一入口使用组件、样式和宿主类型。根目录维护同一份锁文件，各宿主分别构建静态产物。以后有外部项目接入时，可从同一目录发布带版本、类型和样式入口的包。 [前端宿主接入](ui/FRONTEND_HOST.md)
+根目录的 pnpm 工作区已包含 `ui/` 和 `desktop/frontend/`，接入 OpenWrt 时加入 `webui/frontend/`。图形宿主用 `workspace:*` 引用 `sing-ui` 私有工作区包，从统一入口使用组件、样式和宿主类型。根目录维护同一份锁文件，各宿主分别构建静态产物。以后有外部项目接入时，可从同一目录发布带版本、类型和样式入口的包。 [前端宿主接入](docs/FRONTEND_HOST.md)
 
 ### 共享前端开发规范
 
-1. **通用界面只改 `ui/`。** 顶栏、服务浮层、设置分页、配置预览、通用控件、主题、资源与布局在共享包维护。宿主入口直接引用工作区包，重新构建时取得同一份通用实现。
-2. **布局随可用空间变化。** Windows 窗口和浏览器使用同一套响应式布局。平台能力通过类型化数据、操作或设置插槽接入。新增依赖后端的功能时，各宿主声明支持情况并实现对应操作。
-3. **平台专有逻辑留在宿主。** Windows 使用现有的权限交接、系统代理、托盘、UWP、更新和档案操作。OpenWrt 宿主接入原生服务管理、端口范围和自启。
-4. **公共改动在各入口验收。** 同一个 PR 更新公共功能、宿主接口和对应测试。公共 UI 或根锁文件变更时构建 Windows 正式前端及 WebUI 入口，覆盖宽窗、窄屏、短窗、缩放和错误状态。OpenWrt 宿主接入前用 WebUI 预览验证浏览器交互，接入后补路由器实测。 [前端接入说明](ui/FRONTEND_HOST.md)
-5. **Windows 遵循 WinUI 3。** 使用 Fluent UI React v9 公开组件、主题令牌和 slot，延续 WinBox 的已验证交互及原生 DWM Mica。Windows 界面按项目规范实现，并使用生产构建执行合并验收。 [设计规范](ui/WINDOWS_DESIGN.md#实现规范) · [合并验收](ui/WINDOWS_DESIGN.md#实施与合并验收)
-
-共享组件通过 `FrontendHost` 读取快照、执行命令、读取配置原文，并以宿主能力控制设置和操作入口。桌面用 Tauri IPC 与事件，Mica、注册表、UAC、系统代理和通知留在 Windows 侧。未来 Linux 桌面复用桌面入口，按目标发行版实现进程、权限和网络适配。WebUI 的 HTTP 层按服务状态、配置、日志和自启定义接口，OpenWrt 实现使用 `procd/ubus` 和 UCI，未来 Debian 可替换为 `systemd` 和 `journalctl`。首发只实现 Windows 和 OpenWrt 适配器。
-
-宿主契约优先复用现有 `read`、`execute`、`readConfiguration` 和 `subscribe`。Windows 把原生事件汇入状态，WebUI 初版复用页面可见时的低频刷新和操作完成后的状态查询。已确认停止、后端失联、等待权限和任务进行中分别显示。读取取消或客户端超时后，宿主仍负责收尾，界面重新读取实际结果。接口调整与实现端、调用方和回归用例放在同一个 PR。
+设计、尺寸、文案和验收统一遵守前端设计规范。Tauri IPC 与 HTTP 承接同一宿主契约并复用可跨平台的后端逻辑。首发接入 Windows 与 OpenWrt，分别对接 Windows 原生能力与 `procd/ubus`、UCI。后续 Debian 可对接 `systemd` 和 `journalctl`。 [前端设计规范](docs/UI_DESIGN.md) · [前端宿主接入](docs/FRONTEND_HOST.md)
 
 ### 统一界面与官方面板
 
 主内容区在运行时嵌入完整的官方 sing-box Dashboard，保留官方面板的导航、主题及流量、组、连接和日志功能。Sing Man 外壳负责核心生命周期、配置和宿主设置。设置页占用同一主内容区，返回时恢复官方面板在本次运行中的页面位置。核心停机时保留顶栏和设置入口。核心运行但面板失联时，在内容区显示连接错误及重试入口。 [官方面板源码](https://github.com/SagerNet/sing-box-dashboard) · [面板托管配置](https://sing-box.sagernet.org/configuration/service/api/#dashboard)
 
-| 区域 | 确认的交互 |
-| --- | --- |
-| 顶栏 | 右上角依次放启停开关、重启按钮和齿轮。Windows 将最小化、最大化或还原、关闭放在独立窗口操作组。启停开关附运行状态，点击后显示操作进度，由宿主确认实际状态后更新。运行时可重启，操作进行中防止重复提交。Windows 默认 1040×720 CSS px 宽窗 |
-| 服务浮层 | 齿轮打开浮层，内容为配置和模式两张卡片。标题行右侧放「设置」。宽窗从齿轮展开非模态浮层，点外部、再点齿轮或按 Esc 收起。窄屏从底部上滑，关闭时向下退场，右侧增加关闭按钮。短窗滚动卡片区，触屏避开系统安全区域，遵循减少动态效果偏好 |
-| 配置卡片 | 上行左侧为标题，右侧为预览与编辑快捷按钮。下行为配置选择和更新，更新按钮显示最近一次成功更新时间。快捷按钮收起浮层，直达统一设置页的配置预览或编辑 |
-| 模式卡片 | 上行左侧为「代理所有端口」，右侧为开关。下行左侧为「模式」，右侧为旧版分段滑块，Windows 显示 `Proxy / TUN / Mixed`。宿主确认支持端口覆盖时显示上行。官方面板内的路由模式沿用其原有交互。 [模式切换滑块](ui/WINDOWS_DESIGN.md#模式切换滑块) |
-| 统一设置页 | 浮层的「设置」进入同一个分页设置页，默认显示「配置」。分页为「配置」「日志」「应用设置」。预览与编辑使用「配置」的内容区，保存后回到配置列表。未保存修改的处理在编辑页内提示。日志页提供 Sing Man 应用和启动诊断，停机时仍可访问 |
-| 界面语言 | 在「应用设置 → 外观」选择跟随系统、简体中文或 English。Windows 默认使用系统显示语言，浏览器使用首选的受支持语言，无法匹配时使用英文。手动选择即时生效并在本地保存。嵌入的官方面板采用自身语言偏好 |
+Windows 按配置选择面板。先用已启用的官方 Dashboard，再用已配置的 Clash 面板。两者都缺少时，在生成的运行配置中补本机官方 Dashboard。在 `services` 的 `type: api` 服务中设 `dashboard: false` 或 `dashboard.enabled: false` 可关闭自动补齐，已有 Clash 面板仍可使用。保留订阅原文及用户配置的监听、认证和面板设置。 [宿主契约](docs/FRONTEND_HOST.md#dashboard-接入)
 
-先在 Windows WebView2 验证核心托管的官方面板，通过 `iframe` 接入共享外壳。覆盖面板鉴权、实时数据、Tauri 权限隔离、实际启停和重启恢复。OpenWrt 的管理服务独立于核心进程，验证 HTTPS 同源加载、管理端鉴权和核心重启后的面板恢复。两端均检查 320 CSS px 窄屏、400×720 和短窗、宽屏、键盘焦点、减少动态效果、预览及编辑跳转。原型结果用于交互设计评审，实际宿主结果在实施阶段记录。 [宿主对接与验证](ui/FRONTEND_HOST.md#统一界面的宿主接入)
+Windows 可编辑时默认启用入站覆盖。OpenWrt 和按配置运行的 Debian 由宿主固定关闭并隐藏其设置。端口覆盖能力独立声明。 [宿主契约](docs/FRONTEND_HOST.md#当前共享契约)
 
-基于 `3.0.1-test.3` 截图确认的 Windows 界面方案在 `3.0.1-test.4` 交付评审，包含旧版模式滑块、统一顶栏和宽窄浮层，并覆盖设置、日志和确认流程。 [Windows 界面设计规范](ui/WINDOWS_DESIGN.md) · [评审版验证记录](desktop/README.md#评审版验证记录)
+先在 Windows WebView2 验证面板鉴权、实时数据、权限隔离、启停和重启恢复。OpenWrt 使用独立于核心的管理服务，验证 HTTPS 同源加载、管理端鉴权和面板恢复。 [宿主对接](docs/FRONTEND_HOST.md#统一界面的宿主接入) · [评审记录](desktop/README.md#评审版验证记录)
 
 ### 不限端口覆盖
 

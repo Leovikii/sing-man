@@ -1,11 +1,15 @@
 use std::ffi::OsStr;
 use std::time::Duration;
 
+pub(crate) mod network;
+
 pub const DELAY_START: Duration = Duration::from_millis(1_500);
 
 /// One-shot gate shared by startup, explicit Show requests and the failure watchdog.
 pub struct StartupWindow {
     pub frontend_ready: bool,
+    pub has_shown: bool,
+    pub restore_maximized: bool,
     configured: bool,
     released: bool,
     requested: bool,
@@ -15,6 +19,8 @@ impl StartupWindow {
     pub fn new(visible: bool) -> Self {
         Self {
             frontend_ready: false,
+            has_shown: false,
+            restore_maximized: false,
             configured: false,
             released: false,
             requested: visible,

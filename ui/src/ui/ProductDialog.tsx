@@ -1,6 +1,7 @@
 import { Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, DialogTrigger, Button } from '@fluentui/react-components'
 import { Dismiss16Regular } from '@fluentui/react-icons'
 import { useLayoutEffect, useRef, type ReactNode } from 'react'
+import { useVisualViewport } from './useVisualViewport'
 
 interface ProductDialogProps {
   open: boolean
@@ -8,30 +9,31 @@ interface ProductDialogProps {
   onOpenChange: (open: boolean) => void
   children: ReactNode
   footer?: ReactNode
-  width?: 'sm' | 'md' | 'lg' | 'xl'
+  width?: 'md' | 'lg'
   className?: string
   busy?: boolean
   closeLabel?: string
   lang?: string
+  returnFocusTo?: HTMLElement | null
 }
 
-export function ProductDialog({ open, title, onOpenChange, children, footer, width = 'md', className = '', busy = false, closeLabel = 'Close', lang }: ProductDialogProps) {
+export function ProductDialog({ open, title, onOpenChange, children, footer, width = 'md', className = '', busy = false, closeLabel = 'Close', lang, returnFocusTo }: ProductDialogProps) {
   const restoreFocusRef = useRef<HTMLElement | null>(null)
   const wasOpenRef = useRef(false)
-  const surfaceRef = useRef<HTMLDivElement>(null)
+  const surfaceRef = useVisualViewport(open)
 
   useLayoutEffect(() => {
     if (open) {
       if (!wasOpenRef.current) {
         const activeElement = document.activeElement
-        restoreFocusRef.current = activeElement instanceof HTMLElement && activeElement !== document.body ? activeElement : null
+        restoreFocusRef.current = returnFocusTo ?? (activeElement instanceof HTMLElement && activeElement !== document.body ? activeElement : null)
       }
       wasOpenRef.current = true
       return
     }
 
     wasOpenRef.current = false
-  }, [open])
+  }, [open, returnFocusTo])
 
   return (
     <Dialog surfaceMotion={{
@@ -51,16 +53,18 @@ export function ProductDialog({ open, title, onOpenChange, children, footer, wid
     }} open={open} onOpenChange={(_, data) => { if (!busy) onOpenChange(data.open) }} modalType="modal">
       <DialogSurface ref={surfaceRef} lang={lang} backdropMotion={{ duration: 83, exitDuration: 83 }} className={`product-dialog product-dialog-${width} ${className}`}>
         <DialogBody className="product-dialog-body">
-          <DialogTitle
-            className="product-dialog-title"
-            action={{ className: 'product-dialog-title-action', children: (
-              <DialogTrigger action="close">
-                <Button disabled={busy} appearance="subtle" className="winbox-subtle-button winbox-dialog-close" icon={<Dismiss16Regular />} aria-label={closeLabel} />
-              </DialogTrigger>
-            ) }}
-          >
-            {title || ''}
-          </DialogTitle>
+          <div className="product-dialog-header">
+            <DialogTitle
+              className="product-dialog-title"
+              action={{ className: 'product-dialog-title-action', children: (
+                <DialogTrigger action="close">
+                  <Button disabled={busy} appearance="subtle" className="ui-icon-button" icon={<Dismiss16Regular />} aria-label={closeLabel} />
+                </DialogTrigger>
+              ) }}
+            >
+              <span className="product-dialog-title-text" title={title}>{title}</span>
+            </DialogTitle>
+          </div>
           <DialogContent className="product-dialog-content">{children}</DialogContent>
           {footer ? <DialogActions className="product-dialog-footer">{footer}</DialogActions> : null}
         </DialogBody>

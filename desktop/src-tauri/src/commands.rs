@@ -1,12 +1,14 @@
 use crate::core::CoreProcess;
-use crate::models::{DataSnapshot, Profile, DEFAULT_MIXED_CONFIG, DEFAULT_TUN_CONFIG};
+use crate::models::{AppearancePreferences, DataSnapshot, Profile, DEFAULT_MIXED_CONFIG, DEFAULT_TUN_CONFIG};
+use crate::native_api::{Dashboard, PreparedApi, MANAGED_DASHBOARD_PATH};
 use crate::paths::AppPaths;
 use crate::platform::windows::{
-    configure_hidden_command, get_uwp_apps as platform_get_uwp_apps, query_autostart,
+    configure_hidden_command, get_uwp_apps as platform_get_uwp_apps, owns_tcp_listener, query_autostart,
     read_system_proxy, replace_file_with_backup, restore_system_proxy, set_autostart,
     set_loopback_exemptions,
 };
-use crate::runtime::RuntimeState;
+use crate::runtime::{RuntimeState, StartupStatus};
+use crate::startup::network::{smart_connect, Decision};
 use crate::storage::{Storage, StorageError};
 use crate::updates::{expected_sing_box_asset_name, stage_sing_box_archive, TargetArchitecture};
 use reqwest::{Client, Url};
@@ -26,7 +28,6 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_updater::{Updater, UpdaterExt};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::Mutex;
-use tokio::time::sleep;
 use uuid::Uuid;
 
 const MAX_PROFILE_BYTES: usize = 32 * 1024 * 1024;
@@ -160,6 +161,7 @@ pub struct InitDataDto {
     pub running: bool,
     pub core_busy: bool,
     pub startup_status: Option<crate::runtime::StartupStatus>,
+    pub service_failure: Option<crate::runtime::ServiceFailure>,
     pub elevated: bool,
     pub permission_pending: bool,
     pub proxy_error: Option<String>,
@@ -170,19 +172,61 @@ pub struct InitDataDto {
     pub local_version: String,
     pub tun_mode: bool,
     pub sys_proxy: bool,
+    pub inbound_override: InboundOverrideState,
     pub profiles: Vec<Profile>,
     pub active_profile: Option<Profile>,
     pub profile_ready: bool,
     pub mirror: String,
     pub mirror_enabled: bool,
     pub auto_connect_state: String,
-    pub theme_mode: String,
-    pub accent_color: String,
     pub ipv6_enabled: bool,
     pub pre_release: bool,
     pub log_level: String,
     pub log_to_file: bool,
     pub close_behavior: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InboundOverrideState {
+    enabled: bool,
+    editable: bool,
+    restart_required: bool,
+}
+
+async fn inbound_override_state(runtime: &RuntimeState, enabled: bool) -> InboundOverrideState {
+    let restart_required = match runtime.core().await {
+        Some(core) => core.lock().await.inbound_override != enabled,
+        None => false,
+    };
+    InboundOverrideState { enabled, editable: true, restart_required }
+}
+
+#[tauri::command]
+pub async fn set_inbound_override(
+    app: AppHandle,
+    enabled: bool,
+    storage: State<'_, Storage>,
+    runtime: State<'_, RuntimeState>,
+) -> Result<InboundOverrideState, AppError> {
+    let _operation = runtime.operation().await;
+    let handoff = app.state::<crate::handoff::HandoffState>();
+    if handoff.busy.load(std::sync::atomic::Ordering::Acquire) {
+        return Err(AppError::new("handoff_in_progress", "Privilege change is in progress"));
+    }
+    let (tun_mode, sys_proxy) = {
+        let mut pending = handoff.pending_mode.lock().map_err(|_| AppError::operation_failed())?;
+        let modes = storage.update(|snapshot| {
+            snapshot.settings.inbound_override = enabled;
+            Ok::<_, AppError>((snapshot.state.tun_mode, snapshot.state.sys_proxy))
+        })?;
+        *pending = None;
+        modes
+    };
+    runtime.set_permission_pending(&app, false);
+    let state = inbound_override_state(&runtime, enabled).await;
+    refresh_tray(&app, runtime.core().await.is_some(), tun_mode, sys_proxy);
+    Ok(state)
 }
 
 #[derive(Debug, Deserialize)]
@@ -247,6 +291,7 @@ async fn init_data_from_snapshot(
         running: runtime.core().await.is_some(),
         core_busy: runtime.core_busy(),
         startup_status: runtime.startup_status().await,
+        service_failure: runtime.service_failure().await,
         elevated: crate::platform::privileges::is_elevated().unwrap_or(false),
         permission_pending: runtime.permission_pending(),
         proxy_error: runtime.proxy_error().await,
@@ -257,14 +302,13 @@ async fn init_data_from_snapshot(
         local_version: local_version(&storage.paths().core_dir),
         tun_mode: snapshot.state.tun_mode,
         sys_proxy: snapshot.state.sys_proxy,
+        inbound_override: inbound_override_state(runtime, snapshot.settings.inbound_override).await,
         profiles: snapshot.profiles,
         active_profile,
         profile_ready,
         mirror: snapshot.settings.mirror,
         mirror_enabled: snapshot.settings.mirror_enabled,
         auto_connect_state: snapshot.settings.auto_connect_state,
-        theme_mode: snapshot.settings.theme_mode,
-        accent_color: snapshot.settings.accent_color,
         ipv6_enabled: snapshot.settings.ipv6_enabled,
         pre_release: snapshot.settings.pre_release,
         log_level: snapshot.settings.log_level,
@@ -279,7 +323,12 @@ pub async fn get_init_data(
     storage: State<'_, Storage>,
     runtime: State<'_, RuntimeState>,
 ) -> Result<InitDataDto, AppError> {
-    let snapshot = storage.load().map_err(|_| AppError::storage_load())?;
+    let snapshot = log_failed_result(
+        &runtime,
+        &app,
+        "Load application state",
+        storage.load().map_err(|_| AppError::storage_load()),
+    ).await?;
     let mut data =
         init_data_from_snapshot(&storage, &runtime, snapshot, program_updates_enabled(&app)).await;
     data.handoff_action = app
@@ -322,17 +371,21 @@ fn ensure_program_updates_enabled(app: &AppHandle) -> Result<(), AppError> {
 }
 
 #[tauri::command]
-pub async fn recover_system_proxy(runtime: State<'_, RuntimeState>) -> Result<(), AppError> {
+pub async fn recover_system_proxy(
+    app: AppHandle,
+    runtime: State<'_, RuntimeState>,
+) -> Result<(), AppError> {
     let _operation = runtime.operation().await;
     if runtime.core().await.is_some() {
         return Err(AppError::invalid_input(
             "Stop sing-box before recovering the system proxy",
         ));
     }
-    runtime
-        .restore_proxy_if_owned()
+    let result = runtime
+        .restore_proxy_if_owned(&app)
         .await
-        .map_err(|error| AppError::detailed("proxy_recovery_failed", error.to_string()))
+        .map_err(|error| AppError::detailed("proxy_recovery_failed", error.to_string()));
+    log_failed_result(&runtime, &app, "System proxy recovery", result).await
 }
 
 #[derive(Serialize)]
@@ -677,24 +730,28 @@ pub fn set_auto_connect(state: String, storage: State<'_, Storage>) -> Result<St
     Ok("Success".to_owned())
 }
 
-#[tauri::command(rename_all = "camelCase")]
-pub fn save_theme(
-    mode: String,
-    accent_color: String,
-    storage: State<'_, Storage>,
-) -> Result<String, AppError> {
-    if !matches!(mode.as_str(), "light" | "dark" | "system") {
+#[tauri::command]
+pub fn get_preferences(storage: State<'_, Storage>) -> Result<AppearancePreferences, AppError> {
+    let settings = storage.load().map_err(|_| AppError::storage_load())?.settings;
+    Ok(AppearancePreferences {
+        theme_mode: settings.theme_mode,
+        color_scheme: settings.color_scheme,
+        language: settings.language,
+    })
+}
+
+#[tauri::command]
+pub fn save_preferences(preferences: AppearancePreferences, storage: State<'_, Storage>) -> Result<(), AppError> {
+    if !matches!(preferences.theme_mode.as_str(), "light" | "dark" | "system") {
         return Err(AppError::invalid_input("Theme mode is invalid"));
     }
-    if !is_hex_color(&accent_color) {
-        return Err(AppError::invalid_input("Accent color is invalid"));
-    }
     storage.update(|snapshot| {
-        snapshot.settings.theme_mode = mode;
-        snapshot.settings.accent_color = accent_color;
+        snapshot.settings.theme_mode = preferences.theme_mode;
+        snapshot.settings.color_scheme = preferences.color_scheme;
+        snapshot.settings.language = preferences.language;
         Ok::<_, AppError>(())
     })?;
-    Ok("Success".to_owned())
+    Ok(())
 }
 
 fn window_theme(mode: &str) -> Result<Option<Theme>, AppError> {
@@ -750,6 +807,9 @@ pub async fn save_mode(
         return Err(AppError::invalid_input(
             "The kernel started while saving mode; retry the mode change",
         ));
+    }
+    if !storage.load().map_err(|_| AppError::storage_load())?.settings.inbound_override {
+        return Err(AppError::invalid_input("Inbound override is off"));
     }
     runtime.set_permission_pending(&app, false);
     *app.state::<crate::handoff::HandoffState>()
@@ -830,17 +890,28 @@ pub async fn apply_state(
     storage: State<'_, Storage>,
     runtime: State<'_, RuntimeState>,
 ) -> Result<String, AppError> {
-    apply_state_impl(&app, target_tun, target_proxy, &storage, &runtime).await
+    let target = requested_mode(target_tun, target_proxy)
+        .map_or(ServiceTarget::Running(false), |(tun, proxy)| ServiceTarget::Mode(tun, proxy));
+    let result = apply_state_impl(&app, target, &storage, &runtime).await;
+    log_failed_result(&runtime, &app, "Change service state", result).await
+}
+
+#[tauri::command]
+pub async fn set_service_running(app: AppHandle, running: bool, storage: State<'_, Storage>, runtime: State<'_, RuntimeState>) -> Result<String, AppError> {
+    let result = apply_state_impl(&app, ServiceTarget::Running(running), &storage, &runtime).await;
+    log_failed_result(&runtime, &app, "Change service state", result).await
 }
 
 fn requested_mode(target_tun: bool, target_proxy: bool) -> Option<(bool, bool)> {
     (target_tun || target_proxy).then_some((target_tun, target_proxy))
 }
 
+#[derive(Clone, Copy)]
+enum ServiceTarget { Running(bool), Mode(bool, bool), Resume(bool, bool) }
+
 async fn apply_state_impl(
     app: &AppHandle,
-    target_tun: bool,
-    target_proxy: bool,
+    target: ServiceTarget,
     storage: &Storage,
     runtime: &RuntimeState,
 ) -> Result<String, AppError> {
@@ -857,9 +928,13 @@ async fn apply_state_impl(
     let _operation = runtime.core_operation(app).await;
     let mut snapshot = storage.load().map_err(|_| AppError::storage_load())?;
 
-    let Some((target_tun, target_proxy)) = requested_mode(target_tun, target_proxy) else {
+    if matches!(target, ServiceTarget::Running(false)) {
         let _ = app.emit("core-stopping", ());
         let result = stop_core_impl(app, runtime).await;
+        if result == "Stopped" || result.starts_with("Error:") {
+            let level = if result == "Stopped" { "INFO" } else { "ERROR" };
+            let _ = runtime.append_app_log(app, level, &format!("Stop sing-box: {result}")).await;
+        }
         if result == "Stopped" || result == "Already stopped" {
             let _ = app.emit("status", false);
             let _ = app.emit(
@@ -877,15 +952,32 @@ async fn apply_state_impl(
             );
         }
         return Ok(result);
+    }
+
+    let inbound_override = snapshot.settings.inbound_override;
+    let (target_tun, target_proxy) = match target {
+        ServiceTarget::Mode(..) if !inbound_override => return Err(AppError::invalid_input("Inbound override is off")),
+        ServiceTarget::Mode(false, false) => return Err(AppError::invalid_input("Select a connection mode")),
+        ServiceTarget::Mode(tun, proxy) | ServiceTarget::Resume(tun, proxy) if inbound_override => (tun, proxy || !tun),
+        _ => {
+            let tun = snapshot.state.tun_mode;
+            (tun, snapshot.state.sys_proxy || (inbound_override && !tun))
+        }
     };
 
     if active_profile_path(&snapshot, storage.paths()).is_err() {
         return Ok("config-missing".to_owned());
     }
-    let was_running = runtime.core().await.is_some();
+    let core = runtime.core().await;
+    let was_running = core.is_some();
+    if was_running && matches!(target, ServiceTarget::Running(true)) { return Ok("Success".to_owned()); }
+    let applied_override = match core {
+        Some(core) => core.lock().await.inbound_override,
+        None => inbound_override,
+    };
+    let mode_changed = inbound_override && (snapshot.state.tun_mode != target_tun || snapshot.state.sys_proxy != target_proxy);
     let needs_restart = !was_running
-        || snapshot.state.tun_mode != target_tun
-        || snapshot.state.sys_proxy != target_proxy;
+        || mode_changed || applied_override != inbound_override;
 
     let previous = snapshot.clone();
     snapshot.state.tun_mode = target_tun;
@@ -900,7 +992,7 @@ async fn apply_state_impl(
             .pending_mode
             .lock()
             .map_err(|_| AppError::operation_failed())? = Some((target_tun, target_proxy));
-        if !was_running {
+        if !was_running && mode_changed {
             storage
                 .save_mode(target_tun, target_proxy)
                 .map_err(map_storage_write_error)?;
@@ -915,9 +1007,9 @@ async fn apply_state_impl(
             "Administrator authorization is required",
         ));
     }
-    storage
-        .save_mode(target_tun, target_proxy)
-        .map_err(map_storage_write_error)?;
+    if mode_changed {
+        storage.save_mode(target_tun, target_proxy).map_err(map_storage_write_error)?;
+    }
     if !needs_restart {
         let _ = app.emit(
             "state-sync",
@@ -937,7 +1029,7 @@ async fn apply_state_impl(
     if was_running {
         let stop_result = stop_core_impl(app, runtime).await;
         if stop_result.starts_with("Error") {
-            let _ = storage.save_mode(previous.state.tun_mode, previous.state.sys_proxy);
+            if mode_changed { let _ = storage.save_mode(previous.state.tun_mode, previous.state.sys_proxy); }
             let _ = app.emit("status", runtime.core().await.is_some());
             let _ = app.emit(
                 "state-sync",
@@ -960,7 +1052,11 @@ async fn apply_state_impl(
             Ok("Success".to_owned())
         }
         Err(error) => {
-            let _ = storage.save_mode(previous.state.tun_mode, previous.state.sys_proxy);
+            if mode_changed { let _ = storage.save_mode(previous.state.tun_mode, previous.state.sys_proxy); }
+            log_command_failure(runtime, app, "Start sing-box", &error).await;
+            if !runtime.permission_pending() {
+                runtime.set_service_failure(app, Some(crate::runtime::ServiceFailure::StartFailed)).await;
+            }
             let _ = app.emit("status", false);
             Ok(format!("Error: {}", error.message))
         }
@@ -973,7 +1069,8 @@ pub async fn restart_core(
     storage: State<'_, Storage>,
     runtime: State<'_, RuntimeState>,
 ) -> Result<String, AppError> {
-    restart_core_impl(&app, &storage, &runtime).await
+    let result = restart_core_impl(&app, &storage, &runtime).await;
+    log_failed_result(&runtime, &app, "Restart sing-box", result).await
 }
 
 async fn restart_core_impl(
@@ -996,10 +1093,11 @@ async fn restart_core_impl(
         return Ok("Error: Core is not running".to_owned());
     }
     let snapshot = storage.load().map_err(|_| AppError::storage_load())?;
-    if config_needs_admin(&build_runtime_config(
-        &active_profile_path(&snapshot, storage.paths())?,
-        &snapshot,
-    )?) && !crate::platform::privileges::is_elevated()
+    let candidate = build_runtime_config(&active_profile_path(&snapshot, storage.paths())?, &snapshot)?;
+    if inbound_override_state(runtime, snapshot.settings.inbound_override).await.restart_required {
+        check_runtime_candidate(&storage.paths().core_dir, &candidate)?;
+    }
+    if config_needs_admin(&candidate) && !crate::platform::privileges::is_elevated()
         .map_err(|e| AppError::detailed("permission_check_failed", e.to_string()))?
     {
         *app.state::<crate::handoff::HandoffState>()
@@ -1019,7 +1117,7 @@ async fn restart_core_impl(
         let _ = app.emit("status", runtime.core().await.is_some());
         return Ok(stop_result);
     }
-    match start_core_impl(app, storage, runtime, &snapshot).await {
+    match start_core_with_config(app, storage, runtime, &snapshot, candidate).await {
         Ok(()) => {
             let _ = app.emit("status", true);
             let _ = app.emit(
@@ -1033,6 +1131,10 @@ async fn restart_core_impl(
             Ok("Success".to_owned())
         }
         Err(error) => {
+            log_command_failure(runtime, app, "Restart sing-box", &error).await;
+            if !runtime.permission_pending() {
+                runtime.set_service_failure(app, Some(crate::runtime::ServiceFailure::StartFailed)).await;
+            }
             let _ = app.emit("status", false);
             refresh_tray(
                 app,
@@ -1045,7 +1147,7 @@ async fn restart_core_impl(
     }
 }
 
-fn report_tray_result(app: &AppHandle, result: Result<String, AppError>) {
+async fn report_tray_result(app: &AppHandle, runtime: &RuntimeState, result: Result<String, AppError>) {
     let message = match result {
         Ok(message) if matches!(message.as_str(), "Success" | "Stopped" | "Already stopped") => {
             return
@@ -1058,24 +1160,27 @@ fn report_tray_result(app: &AppHandle, result: Result<String, AppError>) {
         }
         Err(error) => error.message,
     };
-    let _ = app.emit(
-        "log",
-        format!("Error: {}", message.trim_start_matches("Error: ")),
-    );
+    let _ = runtime.append_app_log(app, "ERROR", &message).await;
 }
 
 pub async fn apply_state_from_tray(app: AppHandle, target_tun: bool, target_proxy: bool) {
     let storage = app.state::<Storage>().inner().clone();
     let runtime = app.state::<RuntimeState>().inner().clone();
-    let result = apply_state_impl(&app, target_tun, target_proxy, &storage, &runtime).await;
-    report_tray_result(&app, result);
+    let target = if target_tun || target_proxy {
+        ServiceTarget::Mode(target_tun, target_proxy)
+    } else {
+        let raw_config = storage.load().is_ok_and(|snapshot| !snapshot.settings.inbound_override);
+        ServiceTarget::Running(raw_config && runtime.core().await.is_none())
+    };
+    let result = apply_state_impl(&app, target, &storage, &runtime).await;
+    report_tray_result(&app, &runtime, result).await;
 }
 
 pub async fn restart_core_from_tray(app: AppHandle) {
     let storage = app.state::<Storage>().inner().clone();
     let runtime = app.state::<RuntimeState>().inner().clone();
     let result = restart_core_impl(&app, &storage, &runtime).await;
-    report_tray_result(&app, result);
+    report_tray_result(&app, &runtime, result).await;
 }
 
 #[tauri::command]
@@ -1156,6 +1261,14 @@ pub async fn delete_profile(
     storage: State<'_, Storage>,
     runtime: State<'_, RuntimeState>,
 ) -> Result<(), AppError> {
+    delete_stored_profile(&id, &storage, &runtime).await
+}
+
+async fn delete_stored_profile(
+    id: &str,
+    storage: &Storage,
+    runtime: &RuntimeState,
+) -> Result<(), AppError> {
     let _operation = runtime.operation().await;
     let running = runtime.core().await.is_some();
     storage.update(|snapshot| {
@@ -1164,16 +1277,14 @@ pub async fn delete_profile(
         }
         if snapshot.state.active_id == id {
             if running {
-                return Err(AppError::invalid_input(
-                    "Stop sing-box before deleting the active profile",
-                ));
+                return Err(AppError::invalid_input("Stop sing-box to delete the selected profile"));
             }
             snapshot.state.active_id.clear();
         }
         snapshot.profiles.retain(|profile| profile.id != id);
         Ok::<_, AppError>(())
     })?;
-    if let Ok(path) = storage.paths().profile_file(&id) {
+    if let Ok(path) = storage.paths().profile_file(id) {
         let _ = fs::remove_file(path);
     }
     Ok(())
@@ -1434,74 +1545,91 @@ pub async fn open_dashboard(
             "Start the core before opening Web UI",
         ));
     }
-    let url = process
-        .dashboard_url
-        .clone()
-        .map_err(|detail| AppError::detailed("dashboard_unavailable", detail))?
-        .ok_or_else(|| {
-            AppError::new(
-                "dashboard_unavailable",
-                "No Web UI is enabled in the running configuration",
-            )
-        })?;
+    let Dashboard::Configured { url, .. } = &process.dashboard else {
+        return Err(AppError::new("dashboard_unavailable", "No dashboard is available"));
+    };
     tauri_plugin_opener::OpenerExt::opener(&app)
-        .open_url(url, None::<String>)
+        .open_url(url.clone(), None::<String>)
         .map_err(|_| AppError::operation_failed())
 }
 
-fn local_dashboard_url(url: &str) -> Option<Url> {
-    let mut url = Url::parse(url).ok()?;
-    let host = url
-        .host_str()?
-        .trim_matches(['[', ']'])
-        .parse::<std::net::IpAddr>()
-        .ok()?;
-    if !host.is_loopback()
-        || !matches!(url.scheme(), "http" | "https")
-        || url.path() != "/"
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
-        return None;
-    }
-    url.set_path("/dashboard/");
-    Some(url)
+#[derive(Serialize)]
+#[serde(tag = "state", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum DashboardPanelDto {
+    Loading,
+    Disabled,
+    BrowserOnly,
+    Unavailable { can_open_in_browser: bool },
+    Ready { url: String, managed: bool },
 }
 
 #[tauri::command]
 pub async fn get_dashboard_panel(
     runtime: State<'_, RuntimeState>,
-) -> Result<Option<String>, AppError> {
+) -> Result<DashboardPanelDto, AppError> {
     let Some(core) = runtime.core().await else {
-        return Ok(None);
+        return Ok(DashboardPanelDto::Unavailable { can_open_in_browser: false });
     };
-    let root = core
-        .lock()
-        .await
-        .dashboard_url
-        .clone()
-        .map_err(|error| AppError::detailed("dashboard_unavailable", error))?;
-    let Some(url) = root.as_deref().and_then(local_dashboard_url) else {
-        return Ok(None);
+    let (dashboard, pid) = {
+        let process = core.lock().await;
+        (process.dashboard.clone(), process.id())
     };
-    let response = Client::builder()
+    let (address, url, managed) = match dashboard {
+        Dashboard::Disabled => return Ok(DashboardPanelDto::Disabled),
+        Dashboard::Invalid(_) => return Ok(DashboardPanelDto::Unavailable { can_open_in_browser: false }),
+        Dashboard::Configured { address, url, managed_secret } => (address, url, managed_secret.is_some()),
+    };
+    if !address.ip().is_loopback() {
+        return Ok(DashboardPanelDto::BrowserOnly);
+    }
+    let unavailable = DashboardPanelDto::Unavailable { can_open_in_browser: true };
+    if managed && !runtime.paths().core_dir.join(MANAGED_DASHBOARD_PATH).join("index.html").is_file() {
+        return Ok(DashboardPanelDto::Loading);
+    }
+    if !pid.is_some_and(|pid| owns_tcp_listener(pid, address).unwrap_or_default()) {
+        return Ok(unavailable);
+    }
+    let Ok(client) = Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(3))
-        .build()
-        .map_err(|_| AppError::operation_failed())?
-        .get(url.clone())
-        .send()
-        .await;
-    if !response.is_ok_and(|response| response.status().is_success()) {
-        return Err(AppError::new(
-            "dashboard_unavailable",
-            "The sing-box dashboard is not ready. Retry after its initial download completes.",
-        ));
+        .build() else { return Ok(unavailable); };
+    Ok(match client.get(&url).send().await {
+        Ok(response) if response.status().is_success() => {
+            let headers = response.headers();
+            if !headers.get(reqwest::header::CONTENT_TYPE).and_then(|value| value.to_str().ok())
+                .is_some_and(|value| value.split(';').next().is_some_and(|kind| kind.trim().eq_ignore_ascii_case("text/html")))
+            {
+                return Ok(unavailable);
+            }
+            if headers.contains_key("x-frame-options") || headers.get_all("content-security-policy").iter()
+                .filter_map(|value| value.to_str().ok())
+                .flat_map(|value| value.split(';'))
+                .any(|directive| directive.split_whitespace().next().is_some_and(|name| name.eq_ignore_ascii_case("frame-ancestors")))
+            {
+                return Ok(DashboardPanelDto::BrowserOnly);
+            }
+            if runtime.core().await.is_some_and(|current| Arc::ptr_eq(&current, &core)) {
+                DashboardPanelDto::Ready { url, managed }
+            } else {
+                unavailable
+            }
+        }
+        _ => unavailable,
+    })
+}
+
+#[tauri::command]
+pub async fn get_managed_dashboard_secret(url: String, runtime: State<'_, RuntimeState>) -> Result<String, AppError> {
+    if let Some(core) = runtime.core().await {
+        let process = core.lock().await;
+        if let Dashboard::Configured { url: current, managed_secret: Some(secret), .. } = &process.dashboard {
+            if *current == url {
+                return Ok(secret.clone());
+            }
+        }
     }
-    Ok(Some(url.into()))
+    Err(AppError::new("dashboard_unavailable", "The dashboard has changed"))
 }
 #[tauri::command]
 pub fn open_url(app: AppHandle, url: String) -> Result<(), AppError> {
@@ -1541,17 +1669,21 @@ pub fn frontend_ready(app: AppHandle) -> Result<(), AppError> {
 }
 
 pub fn show(app: AppHandle) -> Result<(), AppError> {
-    if !app
-        .state::<std::sync::Mutex<crate::startup::StartupWindow>>()
-        .lock()
-        .unwrap()
-        .request_show()
-    {
-        return Ok(());
-    }
+    let restore_maximized = {
+        let state = app.state::<std::sync::Mutex<crate::startup::StartupWindow>>();
+        let mut startup = state.lock().unwrap();
+        if !startup.request_show() {
+            return Ok(());
+        }
+        startup.has_shown = true;
+        std::mem::take(&mut startup.restore_maximized)
+    };
     let window = app
         .get_webview_window("main")
         .ok_or_else(AppError::operation_failed)?;
+    if restore_maximized {
+        let _ = window.maximize();
+    }
     window.show().map_err(|_| AppError::operation_failed())?;
     window
         .unminimize()
@@ -1565,6 +1697,11 @@ pub fn quit(app: AppHandle) {
 }
 
 pub(crate) fn refresh_tray(app: &AppHandle, running: bool, tun_mode: bool, sys_proxy: bool) {
+    let override_inbounds = app.try_state::<Storage>()
+        .and_then(|storage| storage.load().ok())
+        .is_none_or(|snapshot| snapshot.settings.inbound_override);
+    let tun_mode = tun_mode && override_inbounds;
+    let sys_proxy = sys_proxy && override_inbounds;
     let (icon_bytes, tooltip) = match (running, tun_mode, sys_proxy) {
         (true, true, true) => (
             include_bytes!("../../frontend/icon/tray_mixed.ico"),
@@ -1577,6 +1714,10 @@ pub(crate) fn refresh_tray(app: &AppHandle, running: bool, tun_mode: bool, sys_p
         (true, false, true) => (
             include_bytes!("../../frontend/icon/tray_proxy.ico"),
             "Sing Man - Proxy",
+        ),
+        (true, false, false) => (
+            include_bytes!("../../frontend/icon/tray.ico"),
+            "Sing Man - Running",
         ),
         _ => (
             include_bytes!("../../frontend/icon/tray.ico"),
@@ -1595,6 +1736,9 @@ pub(crate) fn refresh_tray(app: &AppHandle, running: bool, tun_mode: bool, sys_p
         let _ = tray.set_tooltip(Some(tooltip));
     }
     if let Some(menu) = app.try_state::<TrayMenuState>() {
+        let _ = menu.mode_mixed.set_enabled(override_inbounds);
+        let _ = menu.mode_tun.set_enabled(override_inbounds);
+        let _ = menu.mode_proxy.set_enabled(override_inbounds);
         let _ = menu
             .mode_mixed
             .set_checked(running && tun_mode && sys_proxy);
@@ -1602,7 +1746,8 @@ pub(crate) fn refresh_tray(app: &AppHandle, running: bool, tun_mode: bool, sys_p
         let _ = menu
             .mode_proxy
             .set_checked(running && !tun_mode && sys_proxy);
-        let _ = menu.stop.set_checked(!running || (!tun_mode && !sys_proxy));
+        let _ = menu.stop.set_text(if !override_inbounds && !running { "Start Service" } else { "Stop Service" });
+        let _ = menu.stop.set_checked(!running && override_inbounds);
     }
 }
 
@@ -2015,7 +2160,7 @@ async fn download_program(
         update.download_url = Url::parse(&download_url)
             .map_err(|error| AppError::detailed("update_download_failed", error.to_string()))?;
     }
-    let _ = app.emit("log", "Downloading program update...");
+    log_update_phase(runtime, app, "INFO", "Downloading Sing Man update").await;
     let mut downloaded = 0_u64;
     let mut last_progress = None;
     let (size_tx, mut size_rx) = tokio::sync::mpsc::channel(1);
@@ -2068,7 +2213,8 @@ async fn install_program(
     if runtime.is_exiting() {
         return Err(update_cancelled());
     }
-    let _ = app.emit("log", "Update ready. Installing...");
+    log_update_phase(runtime, app, "INFO", "Installing Sing Man update").await;
+    crate::window_placement::save(app);
     tauri::async_runtime::spawn_blocking(move || update.install(bytes))
         .await
         .map_err(|e| AppError::detailed("update_install_failed", e.to_string()))?
@@ -2113,7 +2259,7 @@ async fn start_core_with_config(
         return Err(AppError::new("app_exiting", "Sing Man is exiting"));
     }
     if runtime.core().await.is_none() {
-        runtime.restore_proxy_if_owned().await.map_err(|error| {
+        runtime.restore_proxy_if_owned(app).await.map_err(|error| {
             AppError::detailed(
                 "proxy_recovery_failed",
                 format!("System proxy recovery failed: {error}"),
@@ -2148,13 +2294,13 @@ async fn start_core_with_config(
         ));
     }
     runtime.set_permission_pending(app, false);
-    let (api_address, secret) = crate::native_api::prepare(&mut config)
+    let PreparedApi { address: api_address, secret, dashboard } = crate::native_api::prepare(&mut config)
         .map_err(|detail| AppError::detailed("native_api_invalid", detail))?;
     let bytes = serde_json::to_vec_pretty(&config).map_err(|_| AppError::operation_failed())?;
     write_atomic(&config_path, &bytes).map_err(|_| AppError::operation_failed())?;
     run_core_check(&storage.paths().core_dir, &config_path)?;
 
-    let proxy_restore = if snapshot.state.sys_proxy {
+    let proxy_restore = if config_enables_system_proxy(&config) {
         Some(read_system_proxy().map_err(|_| {
             AppError::new("proxy_state_failed", "System proxy state could not be read")
         })?)
@@ -2172,7 +2318,11 @@ async fn start_core_with_config(
     let mut output = process
         .take_output()
         .ok_or_else(|| AppError::new("core_start_failed", "Failed to capture sing-box output"))?;
-    process.dashboard_url = crate::native_api::dashboard_url(&config);
+    if let Dashboard::Invalid(reason) = &dashboard {
+        let _ = runtime.append_app_log(app, "WARN", &format!("Dashboard unavailable: {reason}")).await;
+    }
+    process.dashboard = dashboard;
+    process.inbound_override = snapshot.settings.inbound_override;
     let mut last_output = None;
     let readiness = {
         let ready = process.wait_ready(api_address, secret.as_deref(), Duration::from_secs(30));
@@ -2232,6 +2382,7 @@ async fn start_core_with_config(
     }
     let process = Arc::new(Mutex::new(process));
     runtime.set_core(process.clone()).await;
+    runtime.set_service_failure(app, None).await;
     runtime.spawn_core_monitor(app, process);
     let _ = runtime
         .append_app_log(app, "INFO", "Core started successfully")
@@ -2257,7 +2408,7 @@ async fn stop_core_impl(app: &AppHandle, runtime: &RuntimeState) -> String {
         "Already stopped".to_owned()
     };
     let result = if matches!(result.as_str(), "Stopped" | "Already stopped")
-        && runtime.restore_proxy_if_owned().await.is_err()
+        && runtime.restore_proxy_if_owned(app).await.is_err()
     {
         "Error: Failed to restore system proxy".to_owned()
     } else {
@@ -2287,7 +2438,7 @@ pub async fn shutdown_runtime(app: &AppHandle, runtime: &RuntimeState) {
 
 pub async fn startup_runtime(app: AppHandle, runtime: RuntimeState) {
     let storage = app.state::<Storage>();
-    let Ok(snapshot) = storage.load() else {
+    let Ok(snapshot) = startup_snapshot(&app, &runtime, &storage).await else {
         let _ = app.emit("status", false);
         refresh_tray(&app, false, false, false);
         return;
@@ -2306,80 +2457,37 @@ pub async fn startup_runtime(app: AppHandle, runtime: RuntimeState) {
         return;
     }
 
-    if snapshot.settings.auto_connect_state == "smart" {
-        runtime
-            .set_startup_status(&app, Some(crate::runtime::StartupStatus::Detecting))
-            .await;
-        let client = match Client::builder().timeout(Duration::from_secs(2)).build() {
-            Ok(client) => client,
-            Err(_) => {
-                runtime
-                    .set_startup_status(&app, Some(crate::runtime::StartupStatus::NetTimeout))
-                    .await;
-                let _ = app.emit("status", false);
-                refresh_tray(
-                    &app,
-                    false,
-                    snapshot.state.tun_mode,
-                    snapshot.state.sys_proxy,
-                );
-                return;
-            }
-        };
-        let mut network_ready = false;
-        for _ in 0..15 {
-            if let Ok(response) = client
-                .get("http://edge.microsoft.com/captiveportal/generate_204")
-                .send()
-                .await
-            {
-                if response.status().is_success() {
-                    network_ready = true;
-                    break;
-                }
-            }
-            sleep(Duration::from_secs(2)).await;
-        }
-        if !network_ready {
-            runtime
-                .set_startup_status(&app, Some(crate::runtime::StartupStatus::NetTimeout))
-                .await;
-            let _ = app.emit("status", false);
-            refresh_tray(
-                &app,
-                false,
-                snapshot.state.tun_mode,
-                snapshot.state.sys_proxy,
-            );
-            return;
-        }
-        if let Ok(response) = client
-            .get("http://clients3.google.com/generate_204")
-            .send()
-            .await
+    let report = if snapshot.settings.auto_connect_state == "smart" {
         {
-            if response.status().as_u16() == 204 {
-                runtime
-                    .set_startup_status(&app, Some(crate::runtime::StartupStatus::Standby))
-                    .await;
-                let _ = app.emit("status", false);
-                refresh_tray(
-                    &app,
-                    false,
-                    snapshot.state.tun_mode,
-                    snapshot.state.sys_proxy,
-                );
+            let _operation = runtime.operation().await;
+            if runtime.is_exiting() || runtime.core().await.is_some() {
                 return;
             }
+            runtime.set_startup_status(&app, Some(StartupStatus::Detecting)).await;
         }
-    }
+        let _ = runtime.append_app_log(&app, "INFO", "Smart connect: checking direct network access").await;
+        Some(tokio::select! {
+            biased;
+            _ = runtime.cancelled() => return,
+            report = smart_connect() => report,
+        })
+    } else {
+        None
+    };
 
-    let _operation = runtime.core_operation(&app).await;
+    let operation = runtime.operation().await;
+    if runtime.is_exiting() {
+        return;
+    }
+    if report.is_some() && runtime.startup_status().await != Some(StartupStatus::Detecting) {
+        let _ = runtime.append_app_log(&app, "INFO", "Smart connect: superseded by a service operation").await;
+        return;
+    }
     if runtime.core().await.is_some() {
         runtime.set_startup_status(&app, None).await;
         return;
     }
-    let snapshot = match storage.load() {
+    let snapshot = match startup_snapshot(&app, &runtime, &storage).await {
         Ok(snapshot) => snapshot,
         Err(_) => {
             runtime.set_startup_status(&app, None).await;
@@ -2402,12 +2510,37 @@ pub async fn startup_runtime(app: AppHandle, runtime: RuntimeState) {
         );
         return;
     }
-    runtime.set_startup_status(&app, None).await;
+
+    if let Some(report) = report {
+        let (level, decision, status) = match report.decision {
+            Decision::Standby => ("INFO", "standby", Some(StartupStatus::Standby)),
+            Decision::Start => ("INFO", "starting sing-box", None),
+            Decision::TimedOut => ("WARN", "network check timed out", Some(StartupStatus::NetTimeout)),
+            Decision::Unverified => ("WARN", "could not verify the network", Some(StartupStatus::NetworkUnverified)),
+        };
+        if snapshot.settings.auto_connect_state == "smart" {
+            let _ = runtime.append_app_log(&app, level, &format!("Smart connect: {decision}. {}", report.detail)).await;
+            if status.is_some() {
+                runtime.set_startup_status(&app, status).await;
+                let _ = app.emit("status", false);
+                refresh_tray(&app, false, snapshot.state.tun_mode, snapshot.state.sys_proxy);
+                return;
+            }
+        } else {
+            let _ = runtime.append_app_log(&app, "INFO", "Smart connect: superseded by the Always setting").await;
+        }
+    }
+
+    let _operation = runtime.begin_core_operation(&app, operation).await;
     let _ = app.emit("core-starting", ());
-    if start_core_impl(&app, &storage, &runtime, &snapshot)
-        .await
-        .is_ok()
-    {
+    if let Err(error) = start_core_impl(&app, &storage, &runtime, &snapshot).await {
+        if !runtime.permission_pending() {
+            log_command_failure(&runtime, &app, "Auto-start", &error).await;
+            runtime.set_service_failure(&app, Some(crate::runtime::ServiceFailure::StartupFailed)).await;
+        }
+        let _ = app.emit("status", false);
+        refresh_tray(&app, false, snapshot.state.tun_mode, snapshot.state.sys_proxy);
+    } else {
         let _ = app.emit("status", true);
         let _ = app.emit(
             "state-sync",
@@ -2419,18 +2552,11 @@ pub async fn startup_runtime(app: AppHandle, runtime: RuntimeState) {
             snapshot.state.tun_mode,
             snapshot.state.sys_proxy,
         );
-    } else {
-        let _ = app.emit("status", false);
-        if !runtime.permission_pending() {
-            let _ = app.emit("log", "AutoStart Failed");
-        }
-        refresh_tray(
-            &app,
-            false,
-            snapshot.state.tun_mode,
-            snapshot.state.sys_proxy,
-        );
     }
+}
+
+async fn startup_snapshot(app: &AppHandle, runtime: &RuntimeState, storage: &Storage) -> Result<DataSnapshot, AppError> {
+    log_failed_result(runtime, app, "Read auto-connect settings", storage.load().map_err(|_| AppError::storage_load())).await
 }
 
 fn active_profile_path(snapshot: &DataSnapshot, paths: &AppPaths) -> Result<PathBuf, AppError> {
@@ -2481,31 +2607,33 @@ fn build_runtime_config(profile_path: &Path, snapshot: &DataSnapshot) -> Result<
     let object = config
         .as_object_mut()
         .ok_or_else(|| AppError::invalid_input("Profile JSON must be an object"))?;
-    let mut inbounds = Vec::new();
-    if snapshot.state.tun_mode {
-        let mut tun: Value = serde_json::from_str(&snapshot.tun_config)
-            .map_err(|_| AppError::invalid_override_json())?;
-        if let Some(addresses) = tun.get_mut("address").and_then(Value::as_array_mut) {
-            addresses.retain(|address| {
-                address.as_str() != Some("fdfe:dcba:9876::1/126") || snapshot.settings.ipv6_enabled
-            });
-            if snapshot.settings.ipv6_enabled
-                && !addresses
-                    .iter()
-                    .any(|address| address.as_str() == Some("fdfe:dcba:9876::1/126"))
-            {
-                addresses.push(Value::String("fdfe:dcba:9876::1/126".to_owned()));
+    if snapshot.settings.inbound_override {
+        let mut inbounds = Vec::new();
+        if snapshot.state.tun_mode {
+            let mut tun: Value = serde_json::from_str(&snapshot.tun_config)
+                .map_err(|_| AppError::invalid_override_json())?;
+            if let Some(addresses) = tun.get_mut("address").and_then(Value::as_array_mut) {
+                addresses.retain(|address| {
+                    address.as_str() != Some("fdfe:dcba:9876::1/126") || snapshot.settings.ipv6_enabled
+                });
+                if snapshot.settings.ipv6_enabled
+                    && !addresses
+                        .iter()
+                        .any(|address| address.as_str() == Some("fdfe:dcba:9876::1/126"))
+                {
+                    addresses.push(Value::String("fdfe:dcba:9876::1/126".to_owned()));
+                }
             }
+            inbounds.push(tun);
         }
-        inbounds.push(tun);
+        if snapshot.state.sys_proxy || !snapshot.state.tun_mode {
+            inbounds.push(
+                serde_json::from_str(&snapshot.mixed_config)
+                    .map_err(|_| AppError::invalid_override_json())?,
+            );
+        }
+        object.insert("inbounds".to_owned(), Value::Array(inbounds));
     }
-    if snapshot.state.sys_proxy {
-        inbounds.push(
-            serde_json::from_str(&snapshot.mixed_config)
-                .map_err(|_| AppError::invalid_override_json())?,
-        );
-    }
-    object.insert("inbounds".to_owned(), Value::Array(inbounds));
     if snapshot.settings.log_level.is_empty() && !snapshot.settings.log_to_file {
         return Ok(config);
     }
@@ -3048,14 +3176,6 @@ fn remove_backup(backup: Option<PathBuf>) {
     }
 }
 
-fn is_hex_color(value: &str) -> bool {
-    value.len() == 7
-        && value.starts_with('#')
-        && value[1..]
-            .chars()
-            .all(|character| character.is_ascii_hexdigit())
-}
-
 fn current_time_string() -> String {
     crate::runtime::local_time_string(false)
 }
@@ -3076,6 +3196,73 @@ fn limit_log_lines(content: &str, max_lines: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    #[ignore = "requires WINBOX_TEST_CORE; the core listens on loopback without a system proxy"]
+    async fn real_core_profile_deletion_protects_only_the_live_selection() {
+        use super::*;
+
+        let root = temp_dir();
+        let paths = AppPaths::from_data_dir(&root);
+        let storage = Storage::new(paths.clone());
+        storage
+            .update(|snapshot| {
+                snapshot.state.active_id = "active".into();
+                snapshot.profiles = ["active", "backup", "spare"]
+                    .into_iter()
+                    .map(|id| Profile {
+                        id: id.into(),
+                        name: id.into(),
+                        ..Default::default()
+                    })
+                    .collect();
+                Ok::<_, AppError>(())
+            })
+            .unwrap();
+        fs::create_dir_all(&paths.profiles_dir).unwrap();
+        for id in ["active", "backup", "spare"] {
+            fs::write(paths.profile_file(id).unwrap(), b"{}").unwrap();
+        }
+        fs::create_dir_all(&paths.core_dir).unwrap();
+        fs::copy(
+            std::env::var_os("WINBOX_TEST_CORE").unwrap(),
+            paths.core_dir.join("sing-box.exe"),
+        )
+        .unwrap();
+        let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = socket.local_addr().unwrap();
+        let config = json!({"log":{"disabled":true},"services":[{"type":"api","listen":"127.0.0.1","listen_port":address.port(),"secret":"fixture-secret","dashboard":false}]});
+        fs::write(paths.core_dir.join("config.json"), config.to_string()).unwrap();
+        drop(socket);
+
+        let runtime = RuntimeState::new(paths.clone());
+        let mut core = CoreProcess::start(&paths.core_dir).await.unwrap();
+        core.wait_ready(address, Some("fixture-secret"), Duration::from_secs(10))
+            .await
+            .unwrap();
+        let core = Arc::new(Mutex::new(core));
+        runtime.set_core(core.clone()).await;
+
+        assert!(delete_stored_profile("active", &storage, &runtime)
+            .await
+            .is_err());
+        assert!(paths.profile_file("active").unwrap().is_file());
+        delete_stored_profile("backup", &storage, &runtime)
+            .await
+            .unwrap();
+        assert_eq!(storage.load().unwrap().state.active_id, "active");
+
+        core.lock().await.stop().await.unwrap();
+        runtime.clear_core_if(&core).await;
+        delete_stored_profile("active", &storage, &runtime)
+            .await
+            .unwrap();
+        let snapshot = storage.load().unwrap();
+        assert!(snapshot.state.active_id.is_empty());
+        assert_eq!(snapshot.profiles[0].id, "spare");
+        assert!(!paths.profile_file("active").unwrap().exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn downloaded_profile_commit_preserves_new_settings_and_rejects_changed_targets() {
         let root = temp_dir();
@@ -3129,7 +3316,7 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
     use super::{
-        current_time_string, highest_release, http_client, install_staged_file, is_hex_color,
+        current_time_string, highest_release, http_client, install_staged_file,
         limit_log_lines, mirrored_url, program_update_endpoint, release_has_updater_metadata,
         requested_mode, restore_installed_file, select_release, staged_profile_path, window_theme,
         AppPaths, DataSnapshot, Profile, ReleaseInfo, Theme, DESKTOP_RELEASE_PREFIX,
@@ -3213,9 +3400,27 @@ mod tests {
     }
 
     #[test]
+    fn disabled_inbound_override_preserves_profile_inbounds_and_proxy_intent() {
+        let directory = temp_dir();
+        let profile = directory.join("profile.json");
+        let inbounds = json!([{"type":"mixed","listen":"127.0.0.1","listen_port":18731,"set_system_proxy":false}]);
+        fs::write(&profile, json!({"inbounds":inbounds}).to_string()).unwrap();
+        let mut snapshot = DataSnapshot::default();
+        snapshot.settings.inbound_override = false;
+        snapshot.state.sys_proxy = true;
+        snapshot.state.tun_mode = true;
+        let config = super::build_runtime_config(&profile, &snapshot).unwrap();
+        assert_eq!(config["inbounds"], inbounds);
+        assert!(!super::config_needs_admin(&config));
+        assert!(!super::config_enables_system_proxy(&config));
+        let mut config = config;
+        config["inbounds"][0]["set_system_proxy"] = json!(true);
+        assert!(super::config_enables_system_proxy(&config));
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn small_helpers_keep_boundaries() {
-        assert!(is_hex_color("#0090FF"));
-        assert!(!is_hex_color("0090FF"));
         assert_eq!(limit_log_lines("a\nb\nc\n", 2), "b\nc\n");
         assert_eq!(
             mirrored_url("https://mirror.example/", "https://example.com/a").expect("mirror"),
@@ -3551,6 +3756,12 @@ fn config_needs_admin(config: &Value) -> bool {
         })
 }
 
+fn config_enables_system_proxy(config: &Value) -> bool {
+    config.get("inbounds").and_then(Value::as_array).is_some_and(|inbounds| {
+        inbounds.iter().any(|inbound| inbound.get("set_system_proxy").and_then(Value::as_bool) == Some(true))
+    })
+}
+
 #[tauri::command]
 pub async fn authorize(app: AppHandle, selected: Option<Vec<String>>) -> Result<(), AppError> {
     if crate::platform::privileges::is_elevated()
@@ -3630,8 +3841,7 @@ pub async fn continue_handoff(app: AppHandle) -> Result<(), AppError> {
         }) => {
             let result = apply_state_impl(
                 &app,
-                tun_mode,
-                sys_proxy,
+                ServiceTarget::Resume(tun_mode, sys_proxy),
                 &app.state::<Storage>(),
                 &app.state::<RuntimeState>(),
             )
@@ -3671,8 +3881,7 @@ pub async fn continue_handoff(app: AppHandle) -> Result<(), AppError> {
         }) => {
             let result = apply_state_impl(
                 &app,
-                tun_mode,
-                sys_proxy,
+                ServiceTarget::Resume(tun_mode, sys_proxy),
                 &app.state::<Storage>(),
                 &app.state::<RuntimeState>(),
             )

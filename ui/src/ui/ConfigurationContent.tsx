@@ -2,16 +2,20 @@ import { Button } from '@fluentui/react-components'
 import { FolderOpen16Regular } from '@fluentui/react-icons'
 import { useEffect, useRef, useState } from 'react'
 import { HostError, type FrontendHost } from './host'
+import { useLanguage } from './LanguageProvider'
 import type { UiMessage, UiText } from './text'
 import type { ConfigurationPreview } from './types'
 
 type RemoteConfiguration = { state: 'loading' } | { state: 'ready'; file: ConfigurationPreview | null } | { state: 'error'; key?: UiMessage }
 
-export function ConfigurationContent({ loadConfiguration, text, open }: {
+export function ConfigurationContent({ loadConfiguration, text, open, profileName, updated }: {
   loadConfiguration: (signal: AbortSignal) => ReturnType<FrontendHost['readConfiguration']>
   text: UiText
   open: boolean
+  profileName?: string
+  updated?: string
 }) {
+  const { t } = useLanguage()
   const input = useRef<HTMLInputElement>(null)
   const openFile = useRef<HTMLButtonElement>(null)
   const code = useRef<HTMLPreElement>(null)
@@ -50,9 +54,15 @@ export function ConfigurationContent({ loadConfiguration, text, open }: {
     }
   }
 
+  const visibleName = local?.filename ?? profileName ?? visible?.filename
   return <>
     <div className="config-caption">
-      {visible && <div className="config-file"><bdi>{visible.filename}</bdi>{visible.sample && <span className="secondary-text">{text.sampleConfig}</span>}</div>}
+      {visible && <div className="config-file">
+        {(!profileName || local) && <bdi>{visibleName}</bdi>}
+        {local && <span className="secondary-text">{t('Local file')}</span>}
+        {!local && visible.sample && <span className="secondary-text">{text.sampleConfig}</span>}
+        {!local && profileName && <span className="secondary-text">{updated ? `${t('Subscription file')} · ${updated}` : t('Subscription file')}</span>}
+      </div>}
       <Button ref={openFile} appearance="secondary" size="small" icon={<FolderOpen16Regular />} disabledFocusable={reading}
         onClick={() => { if (!reading) input.current?.click() }}>{text.openConfigFile}</Button>
     </div>
@@ -62,7 +72,7 @@ export function ConfigurationContent({ loadConfiguration, text, open }: {
       if (file) void readFile(file)
     }} />
     {readFailed && <p className="config-read-error" role="alert">{text.configReadError}</p>}
-    {visible ? <pre className="dialog-log config-code" ref={code} tabIndex={0} dir="ltr" aria-label={visible.filename}><code>{visible.content}</code></pre>
+    {visible ? <pre className="dialog-log config-code" ref={code} tabIndex={0} dir="ltr" aria-label={visibleName}><code>{visible.content}</code></pre>
       : remote.state === 'error' ? <div className="config-state">
         <p role="alert">{remote.key ? text.messages[remote.key] : text.configReadError}</p>
         <Button appearance="secondary" onClick={() => {

@@ -1,10 +1,4 @@
-import type { LanguagePreference, Locale } from './types'
-
-export const languagePreferenceKey = 'sing-ui.language'
-
-export function readLanguagePreference(value: string | null): LanguagePreference {
-  return value === 'zh-Hans' || value === 'en' ? value : 'system'
-}
+import type { Locale } from './types'
 
 export function browserLanguage(languages: readonly string[]): Locale {
   for (const language of languages) {

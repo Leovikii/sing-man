@@ -1,10 +1,21 @@
 import type { UiMessage, UiText } from './text'
-import type { ConfigurationPreview, Host, Mode, Operation, SettingsModel, Status } from './types'
+import type { ConfigurationPreview, Mode, Operation, PreferenceStore, SettingsModel, Status } from './types'
 
 export type HostMessage = { key: UiMessage } | { text: string }
 export interface HostProfile { id: string; name: string; address?: string }
 export interface HostLog { time: string; level: 'INFO' | 'WARN' | 'ERROR'; message: HostMessage }
 export interface HostNotice { message: HostMessage; intent: 'success' | 'error' }
+export interface InboundOverrideState {
+  enabled: boolean
+  editable: boolean
+  restartRequired?: boolean
+}
+
+export type DashboardStatus = { state: 'ready'; url: string; managed?: boolean }
+  | { state: 'loading' }
+  | { state: 'disabled' }
+  | { state: 'browserOnly' }
+  | { state: 'unavailable'; canOpenInBrowser: boolean }
 
 export function hostMessage(message: HostMessage, text: UiText) {
   return 'text' in message ? message.text : text.messages[message.key]
@@ -12,17 +23,17 @@ export function hostMessage(message: HostMessage, text: UiText) {
 
 export interface HostSnapshot {
   status: Status
-  mode: Mode
+  mode: Mode | null
   profiles: readonly HostProfile[]
   activeProfileId: string | null
-  source: string
+  source?: string
   updatedAt: string | null
   coreVersion: string | null
   logs: readonly HostLog[]
   settings: SettingsModel
+  inboundOverride?: InboundOverrideState
   canRestoreConfiguration: boolean
-  canOpenDashboard: boolean
-  dashboardUrl?: string | null
+  dashboard: DashboardStatus
   canManageProfiles: boolean
   notice?: HostNotice
 }
@@ -31,19 +42,22 @@ export type HostCommand = Operation
   | { kind: 'saveSource'; address: string }
   | { kind: 'selectProfile'; id: string }
   | { kind: 'saveSettings'; settings: SettingsModel }
+  | { kind: 'setInboundOverride'; enabled: boolean }
   | ProfileCommand
 
-export type ProfileCommand = { kind: 'saveProfile'; id: string | null; name: string; address: string }
+export type ProfileCommand = { kind: 'saveProfile'; id: string | null; name: string; address: string; requestId?: string }
   | { kind: 'removeProfile'; id: string }
 
 export interface FrontendHost {
-  kind: Host
+  preferences: PreferenceStore
+  modeControl?: { label: string; options: readonly Mode[]; requiresInboundOverride?: boolean }
   platform: string
   appVersion: string
   read(signal: AbortSignal): Promise<HostSnapshot>
   execute(command: HostCommand, signal: AbortSignal): Promise<HostSnapshot>
   readConfiguration(profileId: string | null, signal: AbortSignal): Promise<ConfigurationPreview | null>
   subscribe?(invalidate: () => void): () => void
+  openInboundEditor?(): Promise<void>
   windowControls?: { minimize(): Promise<void>; close(): Promise<void> }
 }
 
@@ -65,12 +79,10 @@ export function configAddress(value: string) {
   return null
 }
 
-export const initialSettings: SettingsModel = { autostart: true, startupDelay: true, autoConnect: 'smart', onClose: 'ask' }
-
-export function emptySnapshot(kind: Host): HostSnapshot {
+export function emptySnapshot(): HostSnapshot {
   return {
-    status: 'loading', mode: kind === 'desktop' ? 'tun' : 'config', profiles: [], activeProfileId: null,
-    source: '', updatedAt: null, coreVersion: null, logs: [], settings: initialSettings,
-    canRestoreConfiguration: false, canOpenDashboard: false, canManageProfiles: false,
+    status: 'loading', mode: null, profiles: [], activeProfileId: null,
+    updatedAt: null, coreVersion: null, logs: [], settings: {},
+    canRestoreConfiguration: false, dashboard: { state: 'unavailable', canOpenInBrowser: false }, canManageProfiles: false,
   }
 }

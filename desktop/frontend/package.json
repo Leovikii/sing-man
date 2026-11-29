@@ -1,7 +1,7 @@
 {
   "name": "sing-man-desktop",
   "private": true,
-  "version": "3.0.1-test.6",
+  "version": "3.0.1-test.18",
   "type": "module",
   "scripts": {
     "dev": "vite --strictPort",

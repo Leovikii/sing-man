@@ -1,8 +1,8 @@
 import manifest from '../../package.json' with { type: 'json' }
-import { configAddress, HostError, initialSettings, type FrontendHost, type HostProfile, type HostSnapshot } from '../ui/host.ts'
-import type { Host } from '../ui/types'
+import { configAddress, HostError, type FrontendHost, type HostProfile, type HostSnapshot } from '../ui/host.ts'
+import { defaultPreferences, type AppearancePreferences, type SettingsModel } from '../ui/types.ts'
 import { previewConfiguration, profiles } from './configurations.ts'
-import { createPreview, finishOperation, type Scenario } from './model.ts'
+import { createPreview, finishOperation, type ConfigurationFixture, type Scenario } from './model.ts'
 
 function wait(milliseconds: number, signal: AbortSignal) {
   if (signal.aborted) return Promise.reject(signal.reason)
@@ -16,11 +16,14 @@ function wait(milliseconds: number, signal: AbortSignal) {
   })
 }
 
-export function createMockHost(kind: Host, scenario: Scenario): FrontendHost {
-  const web = kind === 'web'
-  let availableProfiles: HostProfile[] = web ? [] : profiles.map(name => ({ id: name, name, address: `https://example.net/${name.toLowerCase()}.json` }))
-  let model = createPreview(kind, scenario)
-  let settings = { ...initialSettings }
+export function createMockHost(configuration: ConfigurationFixture, scenario: Scenario): FrontendHost {
+  const singleSource = configuration === 'source'
+  let availableProfiles: HostProfile[] = singleSource ? [] : profiles.map(name => ({ id: name, name, address: `https://example.net/${name.toLowerCase()}.json` }))
+  let model = createPreview(configuration, scenario)
+  let settings: SettingsModel = singleSource ? { autostart: true, startupDelay: true } : {}
+  let appearance = defaultPreferences
+  let overrideInbounds = !singleSource
+  let runningWithOverride = overrideInbounds
   let uploaded = scenario !== 'config-missing'
   let updatedAt = uploaded ? new Date(Date.now() - 120 * 60_000).toISOString() : null
   let backupAt: string | null = null
@@ -34,22 +37,38 @@ export function createMockHost(kind: Host, scenario: Scenario): FrontendHost {
   }
 
   const snapshot = (): HostSnapshot => ({
-    status: model.status, mode: model.mode, source: model.source, coreVersion: model.coreVersion,
-    activeProfileId: web || !model.profile ? null : model.profile, profiles: availableProfiles, settings,
-    updatedAt: web ? updatedAt : profileDownloaded.get(model.profile) ?? null,
-    canRestoreConfiguration: web && backupAt !== null, canOpenDashboard: true, canManageProfiles: !web,
+    status: model.status, mode: model.mode, source: singleSource ? model.source : undefined, coreVersion: model.coreVersion,
+    activeProfileId: singleSource || !model.profile ? null : model.profile, profiles: availableProfiles, settings,
+    inboundOverride: { editable: !singleSource, enabled: overrideInbounds, restartRequired: model.status === 'running' && runningWithOverride !== overrideInbounds },
+    updatedAt: singleSource ? updatedAt : profileDownloaded.get(model.profile) ?? null,
+    canRestoreConfiguration: singleSource && backupAt !== null, dashboard: { state: 'browserOnly' }, canManageProfiles: !singleSource,
     logs: model.logs.map(({ time, level, message }) => ({ time, level, message: { key: message } })),
     notice: model.notice ? { message: { key: model.notice.message }, intent: model.notice.intent } : undefined,
   })
 
   return {
-    kind, platform: web ? 'OpenWrt' : 'Windows', appVersion: manifest.version,
+    platform: singleSource ? 'OpenWrt' : 'Windows', appVersion: manifest.version,
+    preferences: {
+      async read() {
+        try {
+          const saved = localStorage.getItem('sing-man.preview.preferences')
+          if (saved) appearance = JSON.parse(saved) as AppearancePreferences
+        } catch { /* The simulator can also retain preferences in memory. */ }
+        return appearance
+      },
+      async save(preferences) {
+        appearance = preferences
+        try { localStorage.setItem('sing-man.preview.preferences', JSON.stringify(preferences)) } catch { /* Keep the simulated state. */ }
+      },
+    },
+    modeControl: singleSource ? { label: 'Ports', options: ['config', 'common', 'all'] }
+      : { label: 'Mode', options: ['proxy', 'tun', 'mixed'], requiresInboundOverride: true },
     async read(signal) {
       await wait(90, signal)
       return snapshot()
     },
     async execute(command, signal) {
-      await wait(command.kind === 'mode' && !web && model.status !== 'running' ? 250 : 650, signal)
+      await wait(command.kind === 'mode' && !singleSource && model.status !== 'running' ? 250 : 650, signal)
       model = { ...model, notice: null }
       if (command.kind === 'saveSource') {
         const address = configAddress(command.address)
@@ -61,9 +80,14 @@ export function createMockHost(kind: Host, scenario: Scenario): FrontendHost {
       } else if (command.kind === 'saveProfile') {
         const address = configAddress(command.address)
         const name = command.name.trim()
-        if (web || !address || !name) throw new HostError('configurationInvalid')
+        if (singleSource || !address || !name) throw new HostError('configurationInvalid')
         if (command.id === null) {
-          const id = crypto.randomUUID()
+          const id = command.requestId ?? crypto.randomUUID()
+          const existing = availableProfiles.find(profile => profile.id === id)
+          if (existing) {
+            if (existing.name === name && existing.address === address.href) return snapshot()
+            throw new HostError('configurationInvalid')
+          }
           availableProfiles = [...availableProfiles, { id, name, address: address.href }]
           profileDownloaded.set(id, null)
           if (!model.profile) activateProfile(id)
@@ -72,22 +96,27 @@ export function createMockHost(kind: Host, scenario: Scenario): FrontendHost {
           availableProfiles = availableProfiles.map(item => item.id === command.id ? { ...item, name, address: address.href } : item)
         }
       } else if (command.kind === 'removeProfile') {
-        if (web || !availableProfiles.some(item => item.id === command.id)) throw new HostError('configurationInvalid')
+        if (singleSource || !availableProfiles.some(item => item.id === command.id)) throw new HostError('configurationInvalid')
         if (command.id === model.profile && model.status === 'running') throw new HostError('operationFailed')
         availableProfiles = availableProfiles.filter(item => item.id !== command.id)
         profileDownloaded.delete(command.id)
-        if (command.id === model.profile) activateProfile(availableProfiles[0]?.id ?? '')
+        if (command.id === model.profile) activateProfile('')
       } else if (command.kind === 'saveSettings') {
         settings = { ...command.settings }
+      } else if (command.kind === 'setInboundOverride') {
+        if (singleSource) throw new HostError('operationFailed')
+        overrideInbounds = command.enabled
       } else {
+        if (command.kind === 'mode' && !singleSource && !overrideInbounds) throw new HostError('operationFailed')
         if (command.kind === 'restore' && backupAt === null) throw new HostError('configurationInvalid')
         const time = new Date().toLocaleTimeString('en-GB')
         model = finishOperation(model, command, time)
+        if (model.status === 'running' && (command.kind === 'start' || command.kind === 'restart')) runningWithOverride = overrideInbounds
         if (command.kind === 'update' && model.notice?.intent !== 'error') {
           backupAt = updatedAt
           updatedAt = new Date().toISOString()
           uploaded = true
-          if (!web && model.profile) profileDownloaded.set(model.profile, updatedAt)
+          if (!singleSource && model.profile) profileDownloaded.set(model.profile, updatedAt)
           if (model.status === 'configMissing') model = { ...model, status: 'stopped' }
         } else if (command.kind === 'restore') {
           updatedAt = backupAt
@@ -98,11 +127,11 @@ export function createMockHost(kind: Host, scenario: Scenario): FrontendHost {
     },
     async readConfiguration(profileId, signal) {
       await wait(130, signal)
-      if (web) return uploaded ? previewConfiguration(kind, '') : null
+      if (singleSource) return uploaded ? previewConfiguration(configuration, '') : null
       if (!profileId || !profileDownloaded.get(profileId)) return null
       const profile = availableProfiles.find(item => item.id === profileId)
       if (!profile) return null
-      return { ...previewConfiguration(kind, profileId), filename: `${profile.name.toLowerCase()}.json` }
+      return { ...previewConfiguration(configuration, profileId), filename: `${profile.name.toLowerCase()}.json` }
     },
   }
 }

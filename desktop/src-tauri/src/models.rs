@@ -40,11 +40,16 @@ fn default_close_behavior() -> String {
 }
 
 fn default_theme_mode() -> String {
-    "system".to_owned()
+    appearance_defaults().theme_mode.clone()
 }
 
-fn default_accent_color() -> String {
-    "#0090FF".to_owned()
+fn default_color_scheme() -> ColorScheme { appearance_defaults().color_scheme }
+fn default_language() -> LanguagePreference { appearance_defaults().language }
+
+fn appearance_defaults() -> &'static AppearancePreferences {
+    static DEFAULTS: std::sync::OnceLock<AppearancePreferences> = std::sync::OnceLock::new();
+    DEFAULTS.get_or_init(|| serde_json::from_str(include_str!("../../../ui/preferences.defaults.json"))
+        .expect("shared appearance defaults must match the host contract"))
 }
 
 fn default_ipv6_enabled() -> bool {
@@ -88,8 +93,12 @@ pub struct GlobalSettings {
     pub close_behavior: String,
     #[serde(default = "default_theme_mode")]
     pub theme_mode: String,
-    #[serde(default = "default_accent_color")]
-    pub accent_color: String,
+    #[serde(default = "default_color_scheme")]
+    pub color_scheme: ColorScheme,
+    #[serde(default = "default_language")]
+    pub language: LanguagePreference,
+    #[serde(default = "default_enabled")]
+    pub inbound_override: bool,
     #[serde(default = "default_ipv6_enabled")]
     pub ipv6_enabled: bool,
     #[serde(default)]
@@ -102,6 +111,36 @@ pub struct GlobalSettings {
     pub extra: BTreeMap<String, Value>,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ColorScheme {
+    Pink,
+    Mauve,
+    #[default]
+    Blue,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppearancePreferences {
+    pub theme_mode: String,
+    pub color_scheme: ColorScheme,
+    pub language: LanguagePreference,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub enum LanguagePreference {
+    #[default]
+    #[serde(rename = "system")]
+    System,
+    #[serde(rename = "en")]
+    English,
+    #[serde(rename = "zh-Hans")]
+    Chinese,
+}
+
+fn default_enabled() -> bool { true }
+
 impl Default for GlobalSettings {
     fn default() -> Self {
         Self {
@@ -112,7 +151,9 @@ impl Default for GlobalSettings {
             start_on_boot: false,
             close_behavior: default_close_behavior(),
             theme_mode: default_theme_mode(),
-            accent_color: default_accent_color(),
+            color_scheme: default_color_scheme(),
+            language: default_language(),
+            inbound_override: default_enabled(),
             ipv6_enabled: default_ipv6_enabled(),
             log_level: String::new(),
             log_to_file: default_log_to_file(),

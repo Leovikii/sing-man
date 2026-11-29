@@ -35,6 +35,10 @@ impl AppPaths {
         self.config_dir.join("state.json")
     }
 
+    pub fn window_placement_file(&self) -> PathBuf {
+        self.config_dir.join("window-placement.json")
+    }
+
     pub fn system_proxy_file(&self) -> PathBuf {
         self.data_dir.join("system-proxy.json")
     }

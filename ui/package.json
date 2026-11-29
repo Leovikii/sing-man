@@ -6,11 +6,18 @@
   "exports": {
     ".": "./src/frontend.tsx",
     "./theme": "./src/ui/theme.ts",
+    "./appearance": "./src/ui/AppearanceProvider.tsx",
+    "./preferences": "./src/ui/useAppearance.ts",
+    "./appearance-settings": "./src/ui/AppearanceSettings.tsx",
+    "./application-settings": "./src/ui/ApplicationSettings.tsx",
+    "./application-logs": "./src/ui/ApplicationLogs.tsx",
     "./styles.css": "./src/styles.css",
     "./motion": "./src/ui/motion.ts",
     "./dialog": "./src/ui/ProductDialog.tsx",
     "./chrome": "./src/ui/WindowTitleBar.tsx",
     "./service-shell": "./src/ui/ServiceShell.tsx",
+    "./profile-configuration": "./src/ui/ProfileConfiguration.tsx",
+    "./inbound-override": "./src/ui/InboundOverrideSettings.tsx",
     "./language": "./src/ui/LanguageProvider.tsx",
     "./settings": "./src/ui/SettingsLayout.tsx"
   },

@@ -21,6 +21,16 @@ pub enum StartupStatus {
     Standby,
     #[serde(rename = "Net Timeout")]
     NetTimeout,
+    #[serde(rename = "Network Unverified")]
+    NetworkUnverified,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ServiceFailure {
+    StartupFailed,
+    StartFailed,
+    CoreExited,
 }
 
 struct RuntimeInner {
@@ -36,6 +46,7 @@ struct RuntimeInner {
     app_log_lock: Mutex<()>,
     proxy_error: Mutex<Option<String>>,
     startup_status: Mutex<Option<StartupStatus>>,
+    service_failure: Mutex<Option<ServiceFailure>>,
 }
 
 #[derive(Clone)]
@@ -78,6 +89,7 @@ impl RuntimeState {
                 app_log_lock: Mutex::new(()),
                 proxy_error: Mutex::new(None),
                 startup_status: Mutex::new(None),
+                service_failure: Mutex::new(None),
             }),
         }
     }
@@ -117,12 +129,32 @@ impl RuntimeState {
         let _ = app.emit("startup-status", status);
     }
 
+    pub async fn service_failure(&self) -> Option<ServiceFailure> {
+        *self.inner.service_failure.lock().await
+    }
+
+    pub async fn set_service_failure(&self, app: &AppHandle, failure: Option<ServiceFailure>) {
+        let mut current = self.inner.service_failure.lock().await;
+        if *current != failure {
+            *current = failure;
+            let _ = app.emit("service-failure", failure);
+        }
+    }
+
     pub async fn operation(&self) -> tokio::sync::MutexGuard<'_, ()> {
         self.inner.operation.lock().await
     }
 
     pub async fn core_operation(&self, app: &AppHandle) -> CoreOperation<'_> {
-        let lock = self.inner.operation.lock().await;
+        let lock = self.operation().await;
+        self.begin_core_operation(app, lock).await
+    }
+
+    pub(crate) async fn begin_core_operation<'a>(
+        &'a self,
+        app: &AppHandle,
+        lock: tokio::sync::MutexGuard<'a, ()>,
+    ) -> CoreOperation<'a> {
         self.inner.busy.store(true, Ordering::Release);
         let _ = app.emit("core-busy", true);
         self.set_startup_status(app, None).await;
@@ -209,7 +241,7 @@ impl RuntimeState {
         self.inner.proxy_error.lock().await.clone()
     }
 
-    pub async fn restore_proxy_if_owned(&self) -> io::Result<()> {
+    pub async fn restore_proxy_if_owned(&self, app: &AppHandle) -> io::Result<()> {
         let paths = self.inner.paths.clone();
         let result = tokio::task::spawn_blocking(move || {
             recover_proxy(&paths, read_system_proxy, restore_system_proxy)
@@ -217,9 +249,14 @@ impl RuntimeState {
         .await
         .map_err(io::Error::other)
         .and_then(|result| result);
-        *self.inner.proxy_error.lock().await = result.as_ref().err().map(|error| {
+        let error = result.as_ref().err().map(|error| {
             format!("System proxy recovery failed. Auto-connect paused. Retry Start or check Windows proxy settings. {error}")
         });
+        let mut current = self.inner.proxy_error.lock().await;
+        if *current != error {
+            *current = error;
+            let _ = app.emit("proxy-recovery-error", current.as_deref());
+        }
         result
     }
 
@@ -261,40 +298,36 @@ impl RuntimeState {
         fs::write(&self.inner.paths.app_log, [])
     }
 
-    pub async fn clear_session_logs(&self) -> io::Result<()> {
-        let _guard = self.inner.app_log_lock.lock().await;
-        for path in [&self.inner.paths.app_log, &self.inner.paths.kernel_log] {
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            fs::write(path, [])?;
-        }
-        Ok(())
+    pub fn clear_kernel_log(&self) -> io::Result<()> {
+        fs::create_dir_all(&self.inner.paths.core_dir)?;
+        fs::write(&self.inner.paths.kernel_log, [])
     }
 
     pub fn spawn_core_monitor(&self, app: &AppHandle, core: Arc<Mutex<CoreProcess>>) {
         let state = self.clone();
         let app = app.clone();
         tokio::spawn(async move {
-            loop {
+            let exit_status = loop {
                 sleep(Duration::from_millis(200)).await;
                 let exited = {
                     let mut process = core.lock().await;
-                    process.try_wait().unwrap_or(None).is_some()
+                    process.try_wait().unwrap_or(None)
                 };
-                if exited {
-                    break;
+                if let Some(status) = exited {
+                    break status;
                 }
-            }
+            };
 
             let _operation = state.operation().await;
             if state.clear_core_if(&core).await {
-                let _ = state.restore_proxy_if_owned().await;
+                if let Err(error) = state.restore_proxy_if_owned(&app).await {
+                    let _ = state.append_app_log(&app, "ERROR", &format!("System proxy recovery failed: {error}")).await;
+                }
                 if !state.stop_requested() {
                     let _ = state
-                        .append_app_log(&app, "WARN", "Core process stopped unexpectedly")
+                        .append_app_log(&app, "WARN", &format!("Core process stopped unexpectedly: {exit_status}"))
                         .await;
-                    let _ = app.emit("log", "Error: Core crashed unexpectedly");
+                    state.set_service_failure(&app, Some(ServiceFailure::CoreExited)).await;
                 }
                 let _ = app.emit("status", false);
             }
@@ -491,8 +524,8 @@ mod tests {
         fs::remove_dir_all(root).expect("test cleanup");
     }
 
-    #[tokio::test]
-    async fn session_log_reset_clears_app_and_kernel_files() {
+    #[test]
+    fn session_log_reset_preserves_application_history() {
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("clock")
@@ -504,11 +537,10 @@ mod tests {
         fs::write(&paths.kernel_log, b"old kernel log").expect("kernel log");
 
         RuntimeState::new(paths.clone())
-            .clear_session_logs()
-            .await
-            .expect("clear session logs");
+            .clear_kernel_log()
+            .expect("clear kernel log");
 
-        assert_eq!(fs::read(&paths.app_log).expect("app log"), b"");
+        assert_eq!(fs::read(&paths.app_log).expect("app log"), b"old app log");
         assert_eq!(fs::read(&paths.kernel_log).expect("kernel log"), b"");
         fs::remove_dir_all(root).expect("test cleanup");
     }

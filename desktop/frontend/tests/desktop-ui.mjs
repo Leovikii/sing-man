@@ -8,6 +8,33 @@ import { preview } from 'vite'
 const { chromium } = createRequire(import.meta.url)(process.argv[2] || 'playwright-core')
 const scenarios = ['ready', 'empty', 'missing', 'recovery', 'replacement']
 
+async function expectServiceDimensions(sheet, controlHeight, width) {
+  const sizes = await sheet.evaluate(element => {
+    const measure = selector => [...element.querySelectorAll(selector)].map(control => {
+      const { width, height } = control.getBoundingClientRect()
+      return [Math.round(width), Math.round(height)]
+    })
+    return {
+      width: Math.round(element.getBoundingClientRect().width),
+      heading: measure('.service-sheet-heading')[0][1],
+      icons: measure('.ui-icon-button'),
+      selector: measure('.fui-Dropdown'),
+      dropdownHitArea: measure('[role="combobox"]'),
+      segments: measure('.service-mode-label'),
+      track: measure('.fui-Switch__indicator'),
+      switchHitArea: measure('input[role="switch"]'),
+    }
+  })
+  assert.equal(sizes.width, width)
+  assert.equal(sizes.heading, controlHeight + 16)
+  for (const size of sizes.icons) assert.deepEqual(size, [controlHeight, controlHeight])
+  for (const [w, h] of sizes.selector) assert(w >= 104 && h === controlHeight, `configuration selector measures ${w} × ${h}`)
+  for (const [, h] of sizes.dropdownHitArea) assert.equal(h, controlHeight)
+  for (const [w, h] of sizes.segments) assert(w >= 44 && h >= controlHeight, `mode segment measures ${w} × ${h}`)
+  for (const size of sizes.track) assert.deepEqual(size, [40, 20])
+  for (const [w, h] of sizes.switchHitArea) assert(w >= 44 && h === controlHeight, `switch hit area measures ${w} × ${h}`)
+}
+
 async function expectProfileLayout(card) {
   const overflow = await card.evaluate(card => {
     const area = card.getBoundingClientRect()
@@ -42,26 +69,87 @@ async function expectSettingsLayout(cards, count) {
   assert.deepEqual(badCards, [], 'Settings cards must contain their controls and never overlap')
 }
 
+async function expectDropdownSelection(listbox, name) {
+  const option = listbox.getByRole('option', { name, selected: true })
+  const marker = option.locator('.dropdown-selection-bar')
+  await marker.waitFor()
+  const { width, height } = await marker.boundingBox()
+  assert(Math.abs(width - 3) < 1 && Math.abs(height - 16) < 1)
+  assert.equal(await option.locator('.fui-Option__checkIcon svg').count(), 0)
+  assert.equal(await listbox.getByRole('option', { selected: false }).first().locator('.dropdown-selection-bar').isVisible(), false)
+}
+
+async function selectAppearance(page, provider) {
+  const colorPicker = page.getByRole('combobox', { name: 'Color scheme', exact: true })
+  const picker = await colorPicker.evaluate(element => {
+    const dropdown = element.closest('.fui-Dropdown')
+    const row = element.closest('.setting-row')
+    return { width: dropdown.offsetWidth, rowWidth: row.clientWidth, height: dropdown.offsetHeight, hitHeight: element.offsetHeight }
+  })
+  assert.equal(picker.width, picker.rowWidth < 332 ? picker.rowWidth : 160)
+  assert.equal(picker.height, 32)
+  assert.equal(picker.hitHeight, 32)
+  const choose = async (label, name) => {
+    await page.getByRole('combobox', { name: label, exact: true }).click()
+    await page.getByRole('option', { name, exact: true }).click()
+  }
+  const palettes = new Set()
+  for (const mode of ['Light', 'Dark']) {
+    await choose('Theme', mode)
+    const surfaces = new Set()
+    const accents = new Set()
+    for (const [name, value] of [['Pink', 'pink'], ['Purple', 'mauve'], ['Blue', 'blue']]) {
+      await choose('Color scheme', name)
+      const selected = provider.and(page.locator(`[data-theme="${mode.toLowerCase()}"][data-color-scheme="${value}"]`))
+      await selected.waitFor()
+      const [windowColor, accent] = await selected.evaluate(element => {
+        const style = getComputedStyle(element)
+        return [style.getPropertyValue('--window-surface'), style.getPropertyValue('--colorCompoundBrandBackground')]
+      })
+      const dropdownColor = await colorPicker.evaluate(element => getComputedStyle(element.closest('.fui-Dropdown')).backgroundColor)
+      assert.match(windowColor, /^#([a-f\d]{2})\1\1$/i)
+      assert.match(dropdownColor, /^rgb\((\d+), \1, \1\)$/, 'the dropdown fill must be neutral')
+      surfaces.add(JSON.stringify([windowColor, dropdownColor]))
+      accents.add(accent)
+    }
+    assert.equal(surfaces.size, 1)
+    assert.equal(accents.size, 3)
+    palettes.add([...surfaces][0])
+  }
+  assert.equal(palettes.size, 2)
+}
+
 const fixture = (scenario, dashboardUrl, systemLanguage = 'en') => {
   const profiles = scenario === 'empty' ? [] : [{ id: 'home', name: 'Home profile with a long name that must fit a narrow desktop window', url: 'https://example.invalid/home' }]
   if (scenario === 'ready') profiles.push({ id: 'other', name: 'Other profile', url: 'https://example.invalid/other' })
+  if (scenario === 'replacement') profiles.push(...Array.from({ length: 32 }, (_, index) => ({
+    id: `extra-${index}`, name: `Extra profile ${index + 1}`, url: `https://example.invalid/extra-${index}`,
+  })))
   const state = {
     running: false, coreBusy: false, coreExists: scenario !== 'missing', profileReady: profiles.length > 0 && scenario !== 'missing',
-    startupStatus: null, elevated: false, permissionPending: false, proxyError: scenario === 'recovery' ? 'Proxy recovery failed' : null,
-    programUpdatesEnabled: true,
+    startupStatus: null, serviceFailure: null, elevated: false, permissionPending: scenario === 'snapshot-race',
+    autostart: scenario === 'snapshot-race', proxyError: scenario === 'recovery' ? 'Proxy recovery failed' : null,
+    programUpdatesEnabled: scenario !== 'review',
     localVersion: '1.14.3', profiles, activeProfile: profiles[0] ?? null, sysProxy: true, tunMode: false,
-    autoConnectState: 'off', closeBehavior: 'ask', themeMode: 'light', accentColor: '#89b4fa', logToFile: true,
+    autoConnectState: 'off', closeBehavior: 'ask', themeMode: 'light', colorScheme: scenario === 'appearance' ? 'pink' : 'blue', logLevel: '', logToFile: true,
+    inboundOverride: {
+      editable: scenario !== 'inbound-forced-off' && scenario !== 'inbound-fixed',
+      enabled: scenario !== 'inbound-forced-off' && scenario !== 'inbound-default-off',
+      restartRequired: false,
+    },
   }
   let startOnBoot = false
   let failNextAdd = scenario === 'replacement'
   let unrestricted = false
   let maximized = false
   let override = '{"custom":true}'
+  let runningWithOverride = state.inboundOverride?.enabled ?? true
   const emit = (event, payload) => window.__TAURI_INTERNALS__.invoke('plugin:event|emit', { event, payload })
   const calls = []
   const profileMutations = []
-  const version = '3.0.1-test.6'
-  window.desktopTest = { calls, emit, profileMutations, state }
+  const version = '3.0.1-test.18'
+  const addIds = []
+  window.desktopTest = { calls, emit, profileMutations, addIds, state }
   mockWindows('main')
   mockIPC(async (command, args) => {
     calls.push(command)
@@ -76,11 +164,22 @@ const fixture = (scenario, dashboardUrl, systemLanguage = 'en') => {
       case 'set_window_theme':
         if (scenario === 'missing') throw new Error('Mica unavailable')
         return undefined
-      case 'get_init_data': return structuredClone(state)
+      case 'get_init_data': {
+        if (scenario === 'init-failed' && !window.desktopTest.retryInit) throw new Error('Initialization failed')
+        const snapshot = structuredClone(state)
+        if (scenario === 'snapshot-race') await new Promise(resolve => { window.desktopTest.finishSnapshot = resolve })
+        return snapshot
+      }
       case 'get_system_ui_language': return systemLanguage
       case 'get_app_log': return '[INFO] Application started\n'
-      case 'get_dashboard_panel': return dashboardUrl
-      case 'get_unrestricted_ports': return scenario === 'ready' && args.id === 'home' ? unrestricted : null
+      case 'get_dashboard_panel': return window.desktopTest.dashboard ?? { state: 'ready', url: dashboardUrl, managed: false }
+      case 'get_managed_dashboard_secret': return 'managed-fixture-key'
+      case 'open_dashboard': return undefined
+      case 'get_unrestricted_ports': return ['ready', 'inbound-forced-off'].includes(scenario) && args.id === 'home' ? unrestricted : null
+      case 'set_inbound_override':
+        if (!state.inboundOverride?.editable || window.desktopTest.failInboundOverride) throw new Error('Could not save inbound override')
+        state.inboundOverride = { ...state.inboundOverride, enabled: args.enabled, restartRequired: state.running && runningWithOverride !== args.enabled }
+        return structuredClone(state.inboundOverride)
       case 'set_unrestricted_ports': {
         const running = state.running
         await emit('core-busy', true)
@@ -98,60 +197,124 @@ const fixture = (scenario, dashboardUrl, systemLanguage = 'en') => {
       case 'restart_core':
         await emit('core-busy', true)
         await emit('core-restarting')
+        runningWithOverride = state.inboundOverride?.enabled ?? true
+        if (state.inboundOverride) state.inboundOverride.restartRequired = false
         await emit('status', true)
         await emit('core-busy', false)
         return 'Success'
       case 'get_product_version': return version
-      case 'check_program_update': return { version, changelog: '' }
+      case 'check_program_update': {
+        if (scenario === 'app-update') {
+          await new Promise(resolve => { window.desktopTest.finishCheck = resolve })
+          return { version: '3.0.1', changelog: '## New in Sing Man\n\n' + 'Release notes fixture.\n\n'.repeat(20) }
+        }
+        if (scenario === 'manual-app-update' && !window.desktopTest.newVersion) throw new Error('Update check failed')
+        return window.desktopTest.newVersion ? { version: '3.0.1', changelog: '' } : { version, changelog: '' }
+      }
+      case 'update_program':
+        await emit('download-progress', 40)
+        await new Promise(resolve => { window.desktopTest.finishInstall = resolve })
+        throw new Error('App install failed')
+      case 'check_update': return { version: 'v1.15.0' }
+      case 'update_kernel':
+        await emit('download-progress', 50)
+        if (scenario === 'missing' && !window.desktopTest.retryKernel) throw new Error('Kernel download failed')
+        await new Promise(resolve => { window.desktopTest.finishKernel = resolve })
+        state.coreExists = true
+        state.localVersion = '1.15.0'
+        return 'Success'
       case 'get_start_on_boot': return startOnBoot
       case 'set_start_on_boot': startOnBoot = args.enabled; return startOnBoot
       case 'set_auto_connect': state.autoConnectState = args.state; return 'Success'
-      case 'save_theme': state.themeMode = args.mode; return 'Success'
+      case 'set_log_config': state.logLevel = args.level; state.logToFile = args.toFile; return 'Success'
+      case 'get_preferences': {
+        const saved = localStorage.getItem('sing-man.fixture.preferences')
+        return saved ? JSON.parse(saved) : { themeMode: state.themeMode, colorScheme: state.colorScheme, language: 'system' }
+      }
+      case 'save_preferences': {
+        if (window.desktopTest.failPreferences) throw new Error('Could not save appearance settings')
+        const { themeMode, colorScheme } = args.preferences
+        state.themeMode = themeMode
+        state.colorScheme = colorScheme
+        localStorage.setItem('sing-man.fixture.preferences', JSON.stringify(args.preferences))
+        return undefined
+      }
       case 'add_profile': {
+        addIds.push(args.id)
         if (failNextAdd) {
           failNextAdd = false
           throw new Error('Subscription download failed')
         }
         const profile = { id: args.id, name: args.name, url: args.url }
         state.profiles.push(profile)
+        if (!state.activeProfile) { state.activeProfile = profile; state.profileReady = true }
         return profile
       }
       case 'select_profile':
         profileMutations.push(command)
+        if (scenario === 'replacement') await new Promise(resolve => { window.desktopTest.finishSwitch = resolve })
+        if (window.desktopTest.failSwitch) return 'Could not switch profile'
         state.activeProfile = state.profiles.find(profile => profile.id === args.id)
+        state.profileReady = Boolean(state.activeProfile)
         return 'Success'
+      case 'edit_profile': {
+        const target = state.profiles.find(profile => profile.id === args.id)
+        Object.assign(target, { name: args.name, url: args.url })
+        if (state.activeProfile?.id === args.id) state.activeProfile = target
+        return 'Success'
+      }
       case 'delete_profile':
+        if (state.activeProfile?.id === args.id) {
+          if (state.running) throw new Error('Stop sing-box to delete the selected profile')
+          state.activeProfile = null
+          state.profileReady = false
+        }
         profileMutations.push(command)
         state.profiles = state.profiles.filter(profile => profile.id !== args.id)
-        if (state.activeProfile?.id === args.id) state.activeProfile = null
         return undefined
       case 'recover_system_proxy': state.proxyError = null; return undefined
       case 'read_profile_configuration': return { filename: `${args.id}.json`, content: '{"fixture":true}' }
       case 'save_mode':
-        await new Promise(resolve => setTimeout(resolve, 180))
+        if (window.desktopTest.pauseModeSave) await new Promise(resolve => { window.desktopTest.finishModeSave = resolve })
+        else await new Promise(resolve => setTimeout(resolve, 180))
+        if (window.desktopTest.failModeSave) return 'Mode save failed'
         state.tunMode = args.tunMode
         state.sysProxy = args.sysProxy
         return 'Success'
-      case 'apply_state':
-        if (state.running && args.targetTun && args.targetProxy) {
+      case 'set_service_running':
+      case 'apply_state': {
+        const running = command === 'set_service_running' ? args.running : Boolean(args.targetTun || args.targetProxy)
+        const target = command === 'apply_state' ? args : {
+          targetTun: running && state.inboundOverride?.enabled !== false && state.tunMode,
+          targetProxy: running && state.inboundOverride?.enabled !== false && state.sysProxy,
+        }
+        window.desktopTest.appliedMode = target
+        if (state.startupStatus) {
+          state.startupStatus = null
+          await emit('startup-status', null)
+        }
+        if (state.running && target.targetTun && target.targetProxy) {
           await new Promise(resolve => setTimeout(resolve, 150))
           await emit('state-sync', { tunMode: false, sysProxy: true })
           return 'Error: Mode change failed'
         }
-        if (args.targetTun && !state.elevated) {
+        if (target.targetTun && !state.elevated) {
           state.permissionPending = true
           await emit('permission-required', { pending: true, prompt: true })
           throw { code: 'permission_required' }
         }
         state.coreBusy = true
         await emit('core-busy', true)
-        await emit(args.targetTun || args.targetProxy ? 'core-starting' : 'core-stopping')
+        await emit(running ? 'core-starting' : 'core-stopping')
         await new Promise(resolve => setTimeout(resolve, 100))
-        state.running = args.targetTun || args.targetProxy
+        state.running = running
+        runningWithOverride = state.inboundOverride?.enabled ?? true
+        if (state.inboundOverride) state.inboundOverride.restartRequired = false
         await emit('status', state.running)
         state.coreBusy = false
         await emit('core-busy', false)
         return state.running ? 'Success' : 'Stopped'
+      }
       default: throw new Error(`Unexpected IPC: ${command}`)
     }
   }, { shouldMockEvents: true })
@@ -181,40 +344,46 @@ try {
     const sheet = page.getByRole('dialog', { name: 'Service controls' })
     const profileCard = sheet.getByRole('region', { name: 'Profile', exact: true })
     const toggle = page.getByRole('switch', { name: 'sing-box service' })
-    const cards = page.locator('.settings-content > .settings-card')
+    const cards = page.locator('.settings-page > .settings-card')
     await page.waitForFunction(() => window.desktopTest.calls.includes('frontend_ready'))
     assert.equal(await page.title(), 'Sing Man')
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 1040)
 
     if (scenario === 'empty') {
-      await button('Manage profiles').click()
-      await page.getByRole('region', { name: 'Manage profiles' }).getByRole('textbox', { name: 'Name' }).waitFor()
-      assert.equal(await page.getByRole('dialog').count(), 0)
+      await button('Add profile').click()
+      const dialog = page.getByRole('dialog', { name: 'Add profile' })
+      await dialog.getByRole('textbox', { name: 'Name' }).waitFor()
+      assert.equal(await page.getByRole('dialog').count(), 1)
     } else if (scenario === 'missing') {
       await page.waitForFunction(() => window.desktopTest.calls.includes('set_window_theme'))
       assert.equal(await page.locator('[data-native-mica]').count(), 0)
-      await button('Set up sing-box').click()
-      await button('Download').waitFor()
-      await expectSettingsLayout(cards, 3)
+      await button('Download sing-box').click()
+      await page.getByText('Download failed', { exact: true }).waitFor()
+      await page.evaluate(() => { window.desktopTest.retryKernel = true })
+      await button('Retry download').click()
+      await page.getByRole('heading', { name: 'Downloading sing-box…' }).waitFor()
+      await page.getByRole('progressbar', { name: 'Kernel download' }).waitFor()
+      await page.waitForFunction(() => typeof window.desktopTest.finishKernel === 'function')
+      await page.evaluate(() => window.desktopTest.finishKernel())
+      await button('Update profile').waitFor()
     } else if (scenario === 'recovery') {
       await button('Recover system proxy').click()
-      await page.getByRole('heading', { name: 'Start sing-box to open the dashboard' }).waitFor()
+      await page.getByRole('heading', { name: 'Ready to start' }).waitFor()
       await button('Service controls').click()
-      await button('Edit profiles').click()
-      const profiles = page.getByRole('region', { name: 'Manage profiles' })
-      await profiles.getByRole('button', { name: 'Add profile' }).click()
-      await profiles.getByRole('textbox', { name: 'Name', exact: true }).last().fill('Second profile')
-      await profiles.getByRole('textbox', { name: 'Subscription URL' }).last().fill('https://example.invalid/second')
+      await profileCard.getByRole('button', { name: 'Add profile' }).click()
+      const profiles = page.getByRole('dialog', { name: 'Add profile' })
+      await sheet.waitFor({ state: 'hidden' })
+      await profiles.getByRole('textbox', { name: 'Name', exact: true }).fill('Second profile')
+      await profiles.getByRole('textbox', { name: 'Subscription URL' }).fill('https://example.invalid/second')
       await profiles.getByRole('button', { name: 'Save', exact: true }).click()
       await profiles.waitFor({ state: 'hidden' })
       assert.equal(await page.evaluate(() => window.desktopTest.state.profiles.at(-1).name), 'Second profile')
       assert.equal(await page.evaluate(() => window.desktopTest.state.running), false)
     } else if (scenario === 'replacement') {
       await button('Service controls').click()
-      await button('Edit profiles').click()
-      const profiles = page.getByRole('region', { name: 'Manage profiles' })
-      await profiles.getByRole('button', { name: /^Delete Home profile/ }).click()
-      await profiles.getByRole('button', { name: 'Add profile' }).click()
+      await sheet.getByRole('button', { name: 'Settings', exact: true }).click()
+      await button('Add profile').click()
+      const profiles = page.getByRole('dialog', { name: 'Add profile' })
       await profiles.getByRole('textbox', { name: 'Name', exact: true }).fill('Replacement')
       await profiles.getByRole('textbox', { name: 'Subscription URL' }).fill('https://example.invalid/replacement')
       await profiles.getByRole('button', { name: 'Save', exact: true }).click()
@@ -223,8 +392,48 @@ try {
       assert.equal(await page.evaluate(() => window.desktopTest.state.activeProfile.id), 'home')
       await profiles.getByRole('button', { name: 'Save', exact: true }).click()
       await profiles.waitFor({ state: 'hidden' })
-      assert.deepEqual(await page.evaluate(() => window.desktopTest.profileMutations), ['select_profile', 'delete_profile'])
-      assert.equal(await page.evaluate(() => window.desktopTest.state.activeProfile.name), 'Replacement')
+      assert.equal(await page.evaluate(() => new Set(window.desktopTest.addIds).size), 1)
+      await page.setViewportSize({ width: 320, height: 350 })
+      const chooser = page.getByRole('combobox', { name: 'Profile' })
+      for (const fail of [true, false]) {
+        await page.evaluate(value => { window.desktopTest.failSwitch = value; window.desktopTest.finishSwitch = undefined }, fail)
+        await chooser.click()
+        assert(await page.getByRole('listbox').evaluate(list => list.scrollHeight > list.clientHeight && list.getBoundingClientRect().height <= innerHeight / 2))
+        await page.getByRole('option', { name: 'Replacement' }).click()
+        await page.getByText('Switching profile…').waitFor()
+        assert.match(await chooser.textContent(), /Home profile/)
+        await page.waitForFunction(() => typeof window.desktopTest.finishSwitch === 'function')
+        await page.evaluate(() => window.desktopTest.finishSwitch())
+        if (fail) await page.getByText('Could not switch profile', { exact: true }).waitFor()
+      }
+      await chooser.getByText('Replacement', { exact: true }).waitFor()
+      await toggle.click()
+      await toggle.and(page.locator(':checked')).waitFor()
+      assert(await page.getByRole('tabpanel').getByRole('button', { name: 'Delete profile' }).isDisabled())
+      await toggle.click()
+      await toggle.and(page.locator(':not(:checked)')).waitFor()
+      await button('Service controls').click()
+      await profileCard.getByRole('button', { name: 'Delete profile' }).click()
+      const remove = page.getByRole('dialog', { name: 'Delete profile?' })
+      await remove.waitFor()
+      await sheet.waitFor({ state: 'hidden' })
+      await remove.getByText('Replacement', { exact: true }).waitFor()
+      assert.equal(await remove.getByRole('radio').count(), 0)
+      const confirmDelete = remove.getByRole('button', { name: 'Delete', exact: true })
+      await page.mouse.move(0, 0)
+      const [deleteBackground, deleteText] = await confirmDelete.evaluate(button => {
+        const style = getComputedStyle(button)
+        return [style.backgroundColor, style.color]
+      })
+      assert(['rgb(197, 15, 31)', 'rgb(177, 14, 28)'].includes(deleteBackground), 'Delete uses the danger fill')
+      assert.equal(deleteText, 'rgb(255, 255, 255)')
+      await confirmDelete.click()
+      await remove.waitFor({ state: 'hidden' })
+      await button('Service controls').and(page.locator(':focus')).waitFor()
+      await chooser.getByText('Choose a profile').waitFor()
+      assert.equal(await page.evaluate(() => window.desktopTest.state.activeProfile), null)
+      assert(await page.evaluate(() => window.desktopTest.state.profiles.some(profile => profile.id === 'home')))
+      assert.deepEqual(await page.evaluate(() => window.desktopTest.profileMutations), ['select_profile', 'select_profile', 'delete_profile'])
     } else {
       await page.locator('[data-native-mica="windows"]').waitFor()
       await button('Maximize').click()
@@ -237,6 +446,10 @@ try {
         return dialog && dialog.getAnimations().every(animation => animation.playState !== 'running')
       })
       await expectProfileLayout(profileCard)
+      await expectServiceDimensions(sheet, 32, 376)
+      assert.equal(await profileCard.locator('.service-card-heading').getByRole('button', { name: 'Add profile' }).count(), 1)
+      const profileActions = profileCard.locator('.service-profile-actions').getByRole('button')
+      assert.deepEqual(await profileActions.evaluateAll(buttons => buttons.map(button => button.getAttribute('aria-label'))), ['Update profile', 'Edit profile', 'Delete profile'])
       const gear = await button('Service controls').boundingBox()
       const flyout = await sheet.boundingBox()
       assert(Math.abs(flyout.x + flyout.width - (gear.x + gear.width)) < 2, 'wide flyout must align with the gear')
@@ -251,6 +464,7 @@ try {
       }), 'port scope goes above the mode selector')
       const chooser = profileCard.getByRole('combobox')
       await chooser.click()
+      await expectDropdownSelection(page.getByRole('listbox'), /^Home profile/)
       await page.getByRole('option', { name: 'Other profile', exact: true }).click()
       await chooser.getByText('Other profile').waitFor()
       await quickPorts.waitFor({ state: 'hidden' })
@@ -262,16 +476,18 @@ try {
       await sheet.waitFor({ state: 'hidden' })
       await button('Service controls').and(page.locator(':focus')).waitFor()
       await button('Service controls').click()
-      await page.getByRole('heading', { name: 'Start sing-box to open the dashboard' }).click()
+      await page.locator('.service-dashboard').click({ position: { x: 24, y: 164 } })
       await sheet.waitFor({ state: 'hidden' })
       await button('Service controls').click()
       await page.evaluate(() => window.desktopTest.emit('core-busy', true))
-      for (const control of [button('Update profile'), button('Edit profiles'), profileCard.getByRole('combobox')]) {
+      for (const control of [button('Update profile'), button('Edit profile'), profileCard.getByRole('combobox')]) {
         await control.and(page.locator(':disabled, [aria-disabled="true"]')).waitFor()
       }
       await page.evaluate(() => window.desktopTest.emit('core-busy', false))
       await button('Update profile').and(page.locator(':enabled:not([aria-disabled="true"])')).waitFor()
-      for (const viewport of [{ width: 400, height: 480 }, { width: 320, height: 350 }]) {
+      await page.setViewportSize({ width: 641, height: 480 })
+      await expectServiceDimensions(sheet, 32, 376)
+      for (const viewport of [{ width: 640, height: 480 }, { width: 400, height: 480 }, { width: 320, height: 350 }]) {
         await page.setViewportSize(viewport)
         await page.waitForFunction(() => {
           const sheet = document.querySelector('.service-sheet-bottom')
@@ -279,6 +495,7 @@ try {
         })
         assert.equal(await sheet.getAttribute('aria-modal'), 'true')
         await expectProfileLayout(profileCard)
+        await expectServiceDimensions(sheet, 32, viewport.width)
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), viewport.width)
       }
       await page.emulateMedia({ forcedColors: 'active' })
@@ -287,20 +504,65 @@ try {
       await sheet.waitFor({ state: 'hidden' })
       await button('Service controls').and(page.locator(':focus')).waitFor()
       await page.emulateMedia({ forcedColors: 'none' })
-      await button('Service controls').click()
-      await button('Preview profile').press('Enter')
-      await page.getByText('{"fixture":true}').waitFor()
+      await button('Service controls').press('Enter')
+      await profileCard.getByRole('combobox').and(page.locator(':focus')).waitFor()
+      await button('Edit profile').press('Enter')
+      const quickEditor = page.getByRole('dialog', { name: /^Home profile .* · Edit subscription$/ })
+      await quickEditor.waitFor()
       await sheet.waitFor({ state: 'hidden' })
-      assert(await page.getByRole('tabpanel', { name: 'Profile preview' }).evaluate(node => node === document.activeElement))
-      await button('Back to configuration').click()
-      const profileActions = page.getByRole('heading', { name: 'Current profile' }).locator('xpath=ancestor::section[1]').locator('.service-settings-actions button')
-      assert.equal(await profileActions.count(), 2)
-      assert.deepEqual(await profileActions.evaluateAll(nodes => [...new Set(nodes.map(node => node.offsetHeight))]), [32])
+      await quickEditor.getByRole('button', { name: 'Cancel', exact: true }).click()
+      await quickEditor.waitFor({ state: 'hidden' })
+      await button('Service controls').and(page.locator(':focus')).waitFor()
+      await button('Service controls').click()
+      await sheet.getByRole('button', { name: 'Settings', exact: true }).click()
+      const profilesCard = page.getByRole('heading', { name: 'Profiles', exact: true }).locator('xpath=ancestor::section[1]')
+      const previewProfile = profilesCard.getByRole('button', { name: 'Preview', exact: true })
+      await previewProfile.click()
+      const previewDialog = page.getByRole('dialog', { name: /^Home profile .* · Preview$/ })
+      await previewDialog.getByText('{"fixture":true}').waitFor()
+      await sheet.waitFor({ state: 'hidden' })
+      assert.equal(await page.getByRole('dialog').count(), 1)
+      assert.equal(await previewDialog.getByText('home.json', { exact: true }).count(), 0)
+      await previewDialog.locator('input[type=file]').setInputFiles({ name: 'local.json', mimeType: 'application/json', buffer: Buffer.from('{"local":true}') })
+      await previewDialog.getByText('Local file', { exact: true }).waitFor()
+      await page.keyboard.press('Escape')
+      await previewDialog.waitFor({ state: 'hidden' })
+      await previewProfile.and(page.locator(':focus')).waitFor()
+      const editProfile = profilesCard.getByRole('button', { name: 'Edit', exact: true })
+      await editProfile.click()
+      const profileEditor = page.getByRole('dialog', { name: /^Home profile .* · Edit subscription$/ })
+      await page.waitForFunction(() => document.querySelector('.configuration-dialog-edit')?.getAnimations({ subtree: true }).every(animation => animation.playState !== 'running'))
+      const footer = await profileEditor.locator('.product-dialog-footer').boundingBox()
+      assert(footer.y + footer.height <= 350, 'the profile editor footer fits in the short viewport')
+      await page.evaluate(() => {
+        Object.defineProperties(window.visualViewport, { height: { value: 205, configurable: true }, offsetTop: { value: 38, configurable: true } })
+        window.visualViewport.dispatchEvent(new Event('resize'))
+      })
+      await profileEditor.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      const keyboardFooter = await profileEditor.locator('.product-dialog-footer').boundingBox()
+      const keyboardSurface = await profileEditor.evaluate(surface => {
+        const css = getComputedStyle(surface)
+        return { max: css.maxHeight, top: css.top, bottom: css.bottom, viewportHeight: css.getPropertyValue('--visual-viewport-height') }
+      })
+      assert(keyboardFooter.y + keyboardFooter.height <= 243, `the editor footer remains above a simulated keyboard (${JSON.stringify({ keyboardFooter, keyboardSurface })})`)
+      await page.evaluate(() => {
+        Reflect.deleteProperty(window.visualViewport, 'height'); Reflect.deleteProperty(window.visualViewport, 'offsetTop')
+        window.visualViewport.dispatchEvent(new Event('resize'))
+      })
+      await profileEditor.getByRole('textbox', { name: 'Name' }).fill('Renamed Home')
+      await page.keyboard.press('Escape')
+      await profileEditor.getByText('Unsaved changes').waitFor()
+      assert.equal(await page.getByRole('dialog').count(), 1)
+      await profileEditor.getByRole('button', { name: 'Keep editing' }).click()
+      await profileEditor.getByRole('button', { name: 'Save' }).click()
+      await profileEditor.waitFor({ state: 'hidden' })
+      await editProfile.and(page.locator(':focus')).waitFor()
+      await profilesCard.getByRole('combobox').getByText('Renamed Home').waitFor()
       const ports = page.getByRole('switch', { name: 'Proxy all ports' })
       assert(await ports.isChecked(), 'the settings page uses the same port scope as the quick controls')
       await ports.click()
       await ports.and(page.locator(':not(:checked)')).waitFor()
-      await button('Edit').click()
+      await page.getByRole('heading', { name: 'Config override' }).locator('xpath=ancestor::section[1]').getByRole('button', { name: 'Edit' }).click()
       const editor = page.getByRole('dialog', { name: 'Edit inbound' })
       const inbound = editor.getByRole('textbox', { name: 'Configuration JSON' })
       await inbound.and(page.locator(':enabled')).waitFor()
@@ -330,6 +592,7 @@ try {
       const dashboardFrame = await page.locator('iframe').elementHandle()
       await button('Service controls').click()
       await sheet.getByText('Mixed', { exact: true }).click()
+      await sheet.locator('[aria-busy="true"][data-selected="2"]').waitFor()
       await sheet.getByText('Error: Mode change failed', { exact: true }).waitFor()
       assert(await sheet.getByRole('radio', { name: 'Proxy', exact: true }).isChecked())
       assert(await dashboardFrame.evaluate(frame => frame.isConnected), 'a mode change keeps the dashboard iframe mounted')
@@ -350,6 +613,15 @@ try {
       assert(await quickPorts.evaluate(node => node === document.activeElement))
       await page.keyboard.press('Space')
       await quickPorts.and(page.locator(':checked[aria-busy="false"]')).waitFor()
+      await page.mouse.move(0, 0)
+      await quickPorts.and(page.locator(':enabled:not([aria-disabled="true"])')).waitFor()
+      const [switchColor, accentColors] = await sheet.locator('.service-port-row .fui-Switch__indicator').evaluate(track => {
+        const style = getComputedStyle(track)
+        const color = document.createElement('canvas').getContext('2d')
+        color.fillStyle = style.backgroundColor
+        return [color.fillStyle, ['', 'Hover'].map(state => style.getPropertyValue(`--colorCompoundBrandBackground${state}`).trim())]
+      })
+      assert(accentColors.includes(switchColor), `a checked switch uses the accent fill, got ${switchColor}`)
       assert.equal(await page.evaluate(() => window.desktopTest.calls.filter(call => call === 'set_unrestricted_ports').length), beforePortWrites + 1)
       assert.equal(await page.evaluate(() => window.quickProfileChanges), 0)
       assert(await surfaceBeforePortChange.evaluate(node => node.isConnected))
@@ -369,7 +641,7 @@ try {
       await button('Back to dashboard').click()
       await panel.getByRole('button', { name: 'Visited' }).waitFor()
       await toggle.click()
-      await page.getByRole('heading', { name: 'Start sing-box to open the dashboard' }).waitFor()
+      await page.getByRole('heading', { name: 'Ready to start' }).waitFor()
       await button('Service controls').click()
       const modeGroup = sheet.getByRole('radiogroup', { name: 'Mode' })
       await profileCard.evaluate(node => {
@@ -379,7 +651,7 @@ try {
       })
       const surface = await sheet.elementHandle()
       await modeGroup.getByRole('radio', { name: 'Proxy' }).press('ArrowRight')
-      await modeGroup.and(page.locator('[aria-busy="true"][data-selected="0"]')).waitFor()
+      await modeGroup.and(page.locator('[aria-busy="true"][data-selected="1"]')).waitFor()
       await page.keyboard.press('ArrowRight')
       await page.waitForFunction(() => window.desktopTest.state.tunMode)
       await modeGroup.and(page.locator('[data-selected="1"]')).waitFor()
@@ -389,10 +661,13 @@ try {
       assert.equal(await page.evaluate(() => window.desktopTest.calls.filter(call => call === 'save_mode').length), 1)
       const slider = await modeGroup.evaluate(node => {
         const style = getComputedStyle(node, '::before')
-        return { duration: parseFloat(style.transitionDuration), x: new DOMMatrix(style.transform).m41, width: parseFloat(style.width) }
+        const [first, second] = [...node.querySelectorAll('.service-mode-label')].map(label => label.getBoundingClientRect())
+        return { duration: parseFloat(style.transitionDuration), x: new DOMMatrix(style.transform).m41, width: parseFloat(style.width), first, second }
       })
       assert(slider.duration < 0.001)
-      assert(slider.width > 0 && Math.abs(slider.x - slider.width - 2) < 1)
+      assert(Math.abs(slider.second.left - slider.first.right - 4) < 1)
+      assert(Math.abs(slider.x - (slider.second.left - slider.first.left)) < 1)
+      assert(Math.abs(slider.width - slider.second.width) < 1)
       await page.emulateMedia({ reducedMotion: 'no-preference' })
       assert.equal(await modeGroup.evaluate(node => getComputedStyle(node, '::before').transitionDuration), '0.25s')
       await page.emulateMedia({ reducedMotion: 'reduce' })
@@ -409,6 +684,330 @@ try {
     console.log(`PASS ${scenario}`)
     await page.close()
   }
+
+  async function openScenario(scenario, viewport = { width: 320, height: 350 }) {
+    const page = await browser.newPage({ viewport })
+    await page.addInitScript(`${mock}\n(${fixture.toString()})(${JSON.stringify(scenario)}, ${JSON.stringify(dashboardUrl)})`)
+    await page.goto(url)
+    return page
+  }
+
+  const review = await openScenario('review')
+  await review.getByRole('heading', { name: 'Ready to start' }).waitFor()
+  await review.getByRole('button', { name: 'Service controls' }).click()
+  await review.getByRole('button', { name: 'Settings', exact: true }).click()
+  await review.getByRole('tab', { name: 'Application', exact: true }).click()
+  const reviewVersion = review.locator('.setting-row').filter({ hasText: 'App version' })
+  await reviewVersion.getByText('3.0.1-test.18', { exact: true }).waitFor()
+  assert.equal(await review.evaluate(() => window.desktopTest.calls.includes('check_program_update')), false)
+  await review.close()
+  console.log('PASS standalone review displays the application version without an update check')
+
+  for (const scenario of ['ready', 'inbound-default-off', 'inbound-forced-off', 'inbound-fixed']) {
+    const inboundPage = await openScenario(scenario)
+    const power = inboundPage.getByRole('switch', { name: 'sing-box service' })
+    const gear = inboundPage.getByRole('button', { name: 'Service controls', exact: true })
+    const sheet = inboundPage.getByRole('dialog', { name: 'Service controls' })
+    const mode = sheet.getByRole('radiogroup', { name: 'Mode', exact: true })
+    const settings = inboundPage.getByRole('tabpanel', { name: 'Configuration' })
+    const toggle = settings.getByRole('switch', { name: 'Override inbounds' })
+    const edit = settings.getByText('Inbound config', { exact: true })
+    const forcedOff = scenario === 'inbound-forced-off'
+    const defaultOff = scenario === 'inbound-default-off'
+    const enabled = !forcedOff && !defaultOff
+    await inboundPage.getByRole('heading', { name: 'Ready to start' }).waitFor()
+    await gear.click()
+    await sheet.waitFor()
+    assert.equal(await mode.count(), Number(enabled))
+    if (forcedOff) await sheet.getByRole('switch', { name: 'Proxy all ports' }).waitFor()
+    await sheet.getByRole('button', { name: 'Settings', exact: true }).click()
+    await settings.waitFor()
+    assert.equal(await toggle.count(), Number(!forcedOff && scenario !== 'inbound-fixed'))
+    assert.equal(await edit.isVisible(), enabled)
+    if (defaultOff) {
+      assert(!await toggle.isChecked())
+      await toggle.press('Space')
+      await edit.waitFor()
+      await toggle.and(inboundPage.locator(':focus:checked')).waitFor()
+    }
+    if (scenario === 'ready') {
+      assert(await toggle.isChecked())
+      await power.click()
+      await power.and(inboundPage.locator(':checked')).waitFor()
+      await inboundPage.evaluate(() => { window.desktopTest.failInboundOverride = true })
+      await toggle.press('Space')
+      await inboundPage.getByText('Could not save inbound override', { exact: true }).waitFor()
+      assert(await toggle.isChecked())
+      assert(await edit.isVisible())
+      await inboundPage.evaluate(() => { window.desktopTest.failInboundOverride = false })
+      await toggle.press('Space')
+      await edit.waitFor({ state: 'hidden' })
+      await toggle.and(inboundPage.locator(':focus:not(:checked)')).waitFor()
+      const restart = inboundPage.getByRole('region', { name: 'Sing Man settings' })
+      await restart.getByText('Restart to apply changes').waitFor()
+      await gear.click()
+      await sheet.waitFor()
+      assert.equal(await mode.count(), 0)
+      await sheet.getByRole('switch', { name: 'Proxy all ports' }).waitFor()
+      await sheet.getByRole('button', { name: 'Close service controls' }).click()
+      await restart.getByRole('button', { name: 'Restart', exact: true }).click()
+      await restart.getByText('Restart to apply changes').waitFor({ state: 'hidden' })
+      await power.click()
+      await power.and(inboundPage.locator(':not(:checked)')).waitFor()
+    }
+    if (forcedOff || scenario === 'ready') {
+      await power.click()
+      await power.and(inboundPage.locator(':checked')).waitFor()
+      assert.equal(await inboundPage.evaluate(() => window.desktopTest.calls.filter(call => call === 'set_service_running').length), forcedOff ? 1 : 3)
+    }
+    await inboundPage.close()
+  }
+  console.log('PASS inbound override policies, editor visibility, rollback, restart and service start without modes')
+
+  for (const launch of ['page', 'switch', 'failed save']) {
+    const modePage = await openScenario('ready', { width: 1040, height: 720 })
+    const start = modePage.getByRole('button', { name: 'Start', exact: true })
+    const power = modePage.getByRole('switch', { name: 'sing-box service' })
+    const modeGroup = modePage.getByRole('radiogroup', { name: 'Mode' })
+    await start.waitFor()
+    await modePage.evaluate(fail => {
+      window.desktopTest.pauseModeSave = true
+      window.desktopTest.failModeSave = fail
+      window.desktopTest.state.elevated = true
+    }, launch === 'failed save')
+    await modePage.getByRole('button', { name: 'Service controls', exact: true }).click()
+    await modeGroup.getByRole('radio', { name: 'Proxy' }).press('ArrowRight')
+    const saving = modeGroup.and(modePage.locator('[aria-busy="true"][data-selected="1"]'))
+    await saving.waitFor()
+    assert.equal(await saving.evaluate(node => getComputedStyle(node, '::before').borderTopStyle), 'solid')
+    assert(await start.isEnabled() && await power.isEnabled(), 'power controls stay usable during a stopped mode save')
+    await modePage.waitForFunction(() => typeof window.desktopTest.finishModeSave === 'function')
+    if (launch === 'switch') await power.click()
+    else await start.click()
+    await modePage.getByRole('heading', { name: 'Starting…' }).waitFor({ timeout: 3000 }).catch(async error => {
+      const headings = await modePage.getByRole('heading').allTextContents()
+      throw new Error(`${launch} start did not queue: ${JSON.stringify(headings)}`, { cause: error })
+    })
+    assert.equal(await modePage.evaluate(() => window.desktopTest.calls.filter(call => call === 'set_service_running').length), 0)
+    await modePage.evaluate(() => window.desktopTest.finishModeSave())
+    if (launch === 'failed save') {
+      await modePage.getByText('Mode save failed').first().waitFor()
+      if (!await modeGroup.isVisible()) await modePage.getByRole('button', { name: 'Service controls', exact: true }).click()
+      await modeGroup.and(modePage.locator('[data-selected="0"]:not([aria-busy="true"])')).waitFor()
+      assert(await start.isEnabled() && await power.isEnabled())
+      assert.equal(await modePage.evaluate(() => window.desktopTest.calls.filter(call => call === 'set_service_running').length), 0)
+    } else {
+      await power.and(modePage.locator(':checked')).waitFor()
+      assert.deepEqual(await modePage.evaluate(() => window.desktopTest.appliedMode), { targetTun: true, targetProxy: false })
+      assert.equal(await modePage.evaluate(() => window.desktopTest.calls.filter(call => call === 'set_service_running').length), 1)
+    }
+    await modePage.close()
+  }
+  console.log('PASS desktop immediate mode feedback, queued start from both controls and rollback after failed save')
+  const statusPage = await openScenario('status')
+  const statusButton = name => statusPage.getByRole('button', { name, exact: true })
+  const heading = name => statusPage.getByRole('heading', { name, exact: true })
+  const emit = (name, payload) => statusPage.evaluate(([name, payload]) => window.desktopTest.emit(name, payload), [name, payload])
+  await heading('Ready to start').waitFor()
+  await emit('startup-status', 'Detecting')
+  await heading('Checking network').waitFor()
+  assert.equal(await statusButton('Start').isEnabled(), true)
+  await emit('startup-status', 'Standby')
+  await emit('status', false)
+  await heading('Smart standby').waitFor()
+  await statusButton('Start').waitFor()
+  await emit('startup-status', 'Net Timeout')
+  await emit('status', false)
+  await heading('Network check timed out').waitFor()
+  await statusButton('Start').waitFor()
+  await emit('startup-status', 'Network Unverified')
+  await emit('status', false)
+  await heading('Could not verify the network').waitFor()
+  await statusButton('Start').waitFor()
+  await emit('startup-status', null)
+  await emit('service-failure', 'startupFailed')
+  await emit('status', false)
+  await heading('Auto-start failed').waitFor()
+  await emit('service-failure', 'coreExited')
+  await heading('sing-box stopped unexpectedly').waitFor()
+  await statusButton('Service controls').click()
+  await statusButton('Settings').click()
+  const statusSettings = statusPage.getByRole('region', { name: 'Sing Man settings' })
+  await statusSettings.getByText('sing-box stopped unexpectedly', { exact: true }).waitFor()
+  await emit('permission-required', { pending: true, prompt: false })
+  await statusButton('Authorize').click()
+  const permission = statusPage.getByRole('dialog', { name: 'Administrator permission' })
+  await permission.getByRole('button', { name: 'Cancel' }).click()
+  await permission.waitFor({ state: 'hidden' })
+  await statusButton('Authorize').waitFor()
+  await emit('permission-required', { pending: false, prompt: false })
+  await emit('service-failure', null)
+  await statusSettings.getByText('Administrator permission needed').waitFor({ state: 'hidden' })
+  await statusButton('Back to dashboard').click()
+  await heading('Ready to start').waitFor()
+  await statusPage.evaluate(async () => {
+    window.desktopTest.state.startupStatus = 'Detecting'
+    await window.desktopTest.emit('startup-status', 'Detecting')
+  })
+  await statusButton('Start').click()
+  await statusPage.frameLocator('iframe').getByRole('heading', { name: 'Dashboard fixture' }).waitFor()
+  await statusPage.close()
+
+  const initialization = await openScenario('init-failed')
+  await initialization.getByRole('heading', { name: 'Could not load Sing Man' }).waitFor()
+  assert.equal(await initialization.getByRole('button', { name: 'Dismiss error' }).count(), 0)
+  await initialization.evaluate(() => { window.desktopTest.retryInit = true })
+  await initialization.getByRole('button', { name: 'Retry', exact: true }).click()
+  await initialization.getByRole('heading', { name: 'Ready to start' }).waitFor()
+  await initialization.close()
+  const race = await openScenario('snapshot-race')
+  await race.waitForFunction(() => typeof window.desktopTest.finishSnapshot === 'function')
+  await race.evaluate(async () => {
+    await window.desktopTest.emit('startup-status', 'Standby')
+    window.desktopTest.finishSnapshot()
+  })
+  await race.getByRole('heading', { name: 'Administrator permission needed' }).waitFor()
+  await race.evaluate(() => window.desktopTest.emit('permission-required', { pending: false, prompt: false }))
+  await race.getByRole('heading', { name: 'Smart standby' }).waitFor()
+  await race.close()
+  console.log('PASS persistent service states, authorization cancellation and initialization retry in a short window')
+
+  const panelPage = await openScenario('dashboard')
+  await panelPage.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async value => { window.copiedDashboardKey = value } } })
+  })
+  await panelPage.reload()
+  const panelStatus = next => panelPage.evaluate(value => { window.desktopTest.dashboard = value }, next)
+  const coreSwitch = panelPage.getByRole('switch', { name: 'sing-box service' })
+  await panelPage.getByRole('heading', { name: 'Ready to start' }).waitFor()
+  await panelStatus({ state: 'disabled' })
+  await panelPage.getByRole('button', { name: 'Start', exact: true }).click()
+  await panelPage.getByRole('heading', { name: 'Dashboard disabled' }).waitFor()
+  assert(await coreSwitch.isChecked())
+  assert.equal(await panelPage.getByRole('button', { name: 'Open in browser' }).count(), 0)
+  await coreSwitch.click()
+  await panelPage.getByRole('heading', { name: 'Ready to start' }).waitFor()
+  await panelStatus({ state: 'browserOnly' })
+  await panelPage.getByRole('button', { name: 'Start', exact: true }).click()
+  await panelPage.getByRole('button', { name: 'Open in browser' }).click()
+  await panelPage.waitForFunction(() => window.desktopTest.calls.includes('open_dashboard'))
+  assert.equal(await panelPage.locator('.service-dashboard iframe').count(), 0)
+  await coreSwitch.click()
+  await panelPage.getByRole('heading', { name: 'Ready to start' }).waitFor()
+  await panelStatus({ state: 'unavailable', canOpenInBrowser: true })
+  await panelPage.getByRole('button', { name: 'Start', exact: true }).click()
+  const retryPanel = panelPage.getByRole('button', { name: 'Retry dashboard' })
+  await retryPanel.waitFor()
+  assert(await coreSwitch.isChecked())
+  const clashUrl = new URL('/ui/', dashboardUrl).href
+  let finishDashboard
+  const dashboardResponse = new Promise(resolve => { finishDashboard = resolve })
+  await panelPage.route(clashUrl, async route => {
+    await dashboardResponse
+    await route.continue()
+  })
+  await panelStatus({ state: 'ready', url: clashUrl, managed: false })
+  await retryPanel.click()
+  const iframe = panelPage.locator('.service-dashboard iframe')
+  const dashboardLoading = panelPage.getByRole('heading', { name: 'Loading dashboard…' })
+  try {
+    await iframe.waitFor({ state: 'attached' })
+    assert.equal(await iframe.isVisible(), false)
+    await dashboardLoading.waitFor()
+  } finally {
+    finishDashboard()
+  }
+  await iframe.waitFor()
+  await dashboardLoading.waitFor({ state: 'hidden' })
+  assert.equal(await iframe.getAttribute('src'), clashUrl)
+  await coreSwitch.click()
+  await panelPage.getByRole('heading', { name: 'Ready to start' }).waitFor()
+  await panelStatus({ state: 'loading' })
+  await panelPage.getByRole('button', { name: 'Start', exact: true }).click()
+  await panelPage.getByRole('heading', { name: 'Loading dashboard…' }).waitFor()
+  assert(await coreSwitch.isChecked())
+  await panelStatus({ state: 'ready', url: dashboardUrl, managed: true })
+  await panelPage.getByRole('button', { name: 'Copy dashboard key' }).click()
+  await panelPage.waitForFunction(() => window.copiedDashboardKey === 'managed-fixture-key')
+  assert.equal(await iframe.getAttribute('src'), dashboardUrl)
+  await panelPage.close()
+  console.log('PASS dashboard placeholder until iframe load, disable, browser fallback, retry, Clash iframe and managed authentication')
+
+  const appearance = await openScenario('appearance', { width: 400, height: 480 })
+  const desktopPalette = appearance.locator('#app > .app-provider')
+  await desktopPalette.and(appearance.locator('[data-color-scheme="pink"][data-native-mica="windows"]')).waitFor()
+  await appearance.getByRole('button', { name: 'Service controls' }).click()
+  await appearance.getByRole('button', { name: 'Settings', exact: true }).click()
+  await appearance.getByRole('tab', { name: 'Application', exact: true }).click()
+  const commonSettings = await appearance.locator('.settings-page h2').allTextContents()
+  await appearance.getByRole('switch', { name: 'Run at startup' }).waitFor()
+  assert.equal(await appearance.getByRole('switch', { name: 'Startup delay' }).count(), 0)
+  await selectAppearance(appearance, desktopPalette)
+  await desktopPalette.and(appearance.locator('[data-native-mica="windows"]')).waitFor()
+  assert.equal(await desktopPalette.evaluate(element => getComputedStyle(element).backgroundColor), 'rgba(0, 0, 0, 0)')
+  await appearance.waitForFunction(() => window.desktopTest.state.themeMode === 'dark' && window.desktopTest.state.colorScheme === 'blue')
+  await appearance.emulateMedia({ forcedColors: 'active' })
+  const paletteChooser = appearance.getByRole('combobox', { name: 'Color scheme' })
+  await paletteChooser.press('Space')
+  await appearance.getByRole('option', { name: 'Pink', exact: true }).waitFor()
+  await appearance.keyboard.press('Escape')
+  await paletteChooser.and(appearance.locator(':focus')).waitFor()
+  await appearance.close()
+  console.log('PASS desktop palettes, persistence, Mica and high-contrast keyboard selection')
+
+  const update = await openScenario('app-update')
+  const versionDialog = update.getByRole('dialog', { name: 'Update Sing Man' })
+  await update.getByRole('heading', { name: 'Ready to start' }).waitFor()
+  await update.getByRole('button', { name: 'Close', exact: true }).click()
+  const exitOptions = update.getByRole('dialog', { name: 'Exit options' })
+  await exitOptions.waitFor()
+  await update.waitForFunction(() => typeof window.desktopTest.finishCheck === 'function')
+  await update.evaluate(() => window.desktopTest.finishCheck())
+  await update.locator('.service-update-dot').waitFor()
+  assert.equal(await versionDialog.count(), 0)
+  await exitOptions.getByRole('button', { name: 'Cancel' }).click()
+  await versionDialog.getByRole('heading', { name: 'New in Sing Man' }).waitFor()
+  await versionDialog.getByText('Sing Man will restart after the update.').waitFor()
+  assert.equal(await update.getByRole('dialog').count(), 1)
+  const dialogBox = await versionDialog.boundingBox()
+  assert(dialogBox.x >= 0 && dialogBox.y >= 0 && dialogBox.x + dialogBox.width <= 320 && dialogBox.y + dialogBox.height <= 350)
+  await versionDialog.getByRole('button', { name: 'Later' }).click()
+  await versionDialog.waitFor({ state: 'hidden' })
+  await update.getByRole('heading', { name: 'Ready to start' }).waitFor()
+  await update.getByRole('button', { name: 'Service controls' }).click()
+  await update.getByRole('button', { name: 'Settings', exact: true }).click()
+  await update.getByRole('tab', { name: 'Application', exact: true, selected: true }).waitFor()
+  await update.getByRole('button', { name: 'View update' }).click()
+  await versionDialog.getByRole('button', { name: 'Update now' }).click()
+  await update.getByRole('progressbar', { name: 'Application download' }).waitFor()
+  await update.waitForFunction(() => typeof window.desktopTest.finishInstall === 'function')
+  await update.evaluate(() => window.desktopTest.finishInstall())
+  await update.getByText('Update failed', { exact: true }).waitFor()
+  await update.getByRole('button', { name: 'Retry', exact: true }).waitFor()
+  assert.equal(await update.getByRole('button', { name: 'Dismiss error' }).count(), 0)
+  const kernelRow = update.locator('.setting-row').filter({ hasText: 'Kernel version' })
+  await kernelRow.getByRole('button', { name: 'Check', exact: true }).click()
+  await kernelRow.getByRole('button', { name: 'Update', exact: true }).click()
+  await kernelRow.getByRole('progressbar', { name: 'Kernel download' }).waitFor()
+  assert.equal(await update.getByRole('dialog').count(), 0)
+  await update.waitForFunction(() => typeof window.desktopTest.finishKernel === 'function')
+  await update.evaluate(() => window.desktopTest.finishKernel())
+  await kernelRow.getByText('1.15.0', { exact: true }).waitFor()
+  await update.close()
+
+  const manualUpdate = await openScenario('manual-app-update', { width: 1040, height: 720 })
+  await manualUpdate.getByRole('button', { name: 'Service controls' }).click()
+  await manualUpdate.getByRole('button', { name: 'Settings', exact: true }).click()
+  await manualUpdate.getByRole('tab', { name: 'Application', exact: true }).click()
+  const appRow = manualUpdate.locator('.setting-row').filter({ hasText: 'App version' })
+  await appRow.getByRole('button', { name: 'Check', exact: true }).click()
+  await appRow.getByText('Update check failed', { exact: true }).waitFor()
+  await manualUpdate.evaluate(() => { window.desktopTest.newVersion = true })
+  await appRow.getByRole('button', { name: 'Retry', exact: true }).click()
+  await manualUpdate.getByRole('dialog', { name: 'Update Sing Man' }).getByText('Release notes unavailable').waitFor()
+  await manualUpdate.close()
+  console.log('PASS automatic and manual app update prompts, dialog sequencing, deferral, progress and in-page kernel update')
+
   const animated = await browser.newPage({ viewport: { width: 400, height: 480 }, reducedMotion: 'no-preference' })
   await animated.addInitScript(`${mock}\n(${fixture.toString()})('ready', ${JSON.stringify(dashboardUrl)})`)
   await animated.addInitScript(() => {
@@ -437,8 +1036,9 @@ try {
   await chinese.goto(url)
   await chinese.locator('html[lang="zh-Hans"]').waitFor()
   const chineseGear = chinese.getByRole('button', { name: '服务控制' })
-  await chineseGear.click()
+  await chineseGear.tap()
   const chineseSheet = chinese.getByRole('dialog', { name: '服务控制' })
+  await expectServiceDimensions(chineseSheet, 44, 320)
   const open = chineseSheet.getByRole('button', { name: '设置', exact: true })
   const close = chineseSheet.getByRole('button', { name: '关闭服务控制' })
   const [openBox, closeBox] = await Promise.all([open.boundingBox(), close.boundingBox()])
@@ -456,7 +1056,16 @@ try {
   await chineseGear.and(chinese.locator(':focus')).waitFor()
   await chineseGear.click()
   await open.click()
-  await chinese.getByRole('tabpanel', { name: '配置', exact: true }).getByRole('switch', { name: '代理所有端口' }).waitFor()
+  const chineseConfiguration = chinese.getByRole('tabpanel', { name: '配置', exact: true })
+  await chineseConfiguration.getByRole('switch', { name: '代理所有端口' }).waitFor()
+  const logLevel = chineseConfiguration.getByRole('combobox', { name: '日志级别' })
+  const logOptions = chinese.getByRole('listbox')
+  await logLevel.click()
+  await expectDropdownSelection(logOptions, 'Default')
+  assert.deepEqual(await logOptions.getByRole('option').allTextContents(), ['Default', 'trace', 'debug', 'info', 'warn', 'error', 'fatal', 'panic'])
+  await logOptions.getByRole('option', { name: 'warn', exact: true }).click()
+  await logLevel.getByText('warn', { exact: true }).waitFor()
+  assert.equal(await chinese.evaluate(() => window.desktopTest.state.logLevel), 'warn')
   await chinese.getByRole('tab', { name: '应用设置' }).click()
   await chinese.getByRole('combobox', { name: '界面语言' }).click()
   await chinese.getByRole('option', { name: 'English' }).click()
@@ -472,16 +1081,71 @@ try {
   await chinese.close()
   console.log('PASS Windows display language, header actions, immediate language changes and persistence')
   webServer = await preview({ root: fileURLToPath(new URL('../../../ui/', import.meta.url)), preview: { host: '127.0.0.1', port: 0 } })
+  const portPage = await browser.newPage({ viewport: { width: 1040, height: 720 }, locale: 'en-US', reducedMotion: 'reduce' })
+  const browserUrl = `http://127.0.0.1:${webServer.httpServer.address().port}/`
+  await portPage.goto(browserUrl)
+  const webStart = portPage.getByRole('button', { name: 'Start', exact: true })
+  const webPower = portPage.getByRole('switch', { name: 'sing-box service' })
+  await webStart.waitFor()
+  await portPage.getByRole('button', { name: 'Service controls', exact: true }).click()
+  const webPorts = portPage.getByRole('radiogroup', { name: 'Ports' })
+  await webPorts.getByText('Common ports').click()
+  await webPorts.and(portPage.locator('[aria-busy="true"]')).getByRole('radio', { name: 'Common ports' }).and(portPage.locator(':checked')).waitFor()
+  assert(await webStart.isEnabled() && await webPower.isEnabled())
+  await webStart.press('Enter')
+  await webPower.and(portPage.locator(':checked')).waitFor()
+  await portPage.keyboard.press('Escape')
+  await portPage.getByRole('button', { name: 'Service controls', exact: true }).click()
+  const serviceControls = portPage.getByRole('dialog', { name: 'Service controls' })
+  const updateSource = serviceControls.getByRole('button', { name: 'Update profile' })
+  await updateSource.click()
+  await updateSource.and(portPage.locator(':enabled')).waitFor()
+  await serviceControls.getByRole('button', { name: 'Settings', exact: true }).click()
+  await portPage.getByRole('button', { name: 'Restore previous' }).waitFor()
+  assert.equal(await portPage.getByRole('switch', { name: 'Override inbounds' }).count(), 0)
+  assert.equal(await portPage.getByText('Inbound config', { exact: true }).count(), 0)
+  await portPage.close()
+  console.log('PASS WebUI immediate port selection and queued start')
+  const touchWeb = await browser.newPage({ viewport: { width: 1040, height: 720 }, locale: 'en-US', hasTouch: true, reducedMotion: 'reduce' })
+  await touchWeb.goto(browserUrl)
+  assert(await touchWeb.evaluate(() => matchMedia('(pointer: coarse)').matches))
+  await touchWeb.getByRole('button', { name: 'Service controls', exact: true }).tap()
+  await expectServiceDimensions(touchWeb.getByRole('dialog', { name: 'Service controls' }), 44, 376)
+  await touchWeb.close()
   const webPage = await browser.newPage({ viewport: { width: 360, height: 540 }, locale: 'de-DE', reducedMotion: 'reduce' })
-  await webPage.goto(`http://127.0.0.1:${webServer.httpServer.address().port}/?product=web`)
+  await webPage.goto(browserUrl)
   await webPage.getByRole('button', { name: 'Service controls', exact: true }).click()
   const webSheet = webPage.getByRole('dialog', { name: 'Service controls' })
   await expectProfileLayout(webSheet.getByRole('region', { name: 'Remote configuration' }))
   assert.equal(await webPage.title(), 'Sing Man')
   await webSheet.getByRole('button', { name: 'Settings', exact: true }).click()
+  const webSettings = webPage.getByRole('tabpanel', { name: 'Configuration' })
+  await webSettings.getByRole('button', { name: 'Preview' }).click()
+  const webPreviewDialog = webPage.getByRole('dialog', { name: 'Preview', exact: true })
+  await webPreviewDialog.getByRole('button', { name: 'Open local file' }).waitFor()
+  await webPreviewDialog.getByRole('button', { name: 'Close', exact: true }).click()
+  await webPreviewDialog.waitFor({ state: 'hidden' })
+  await webSettings.getByRole('button', { name: 'Edit', exact: true }).click()
+  const sourceEditor = webPage.getByRole('dialog', { name: 'Edit address' })
+  await sourceEditor.getByRole('textbox', { name: 'Configuration URL' }).fill('https://example.invalid/router.json')
+  await sourceEditor.getByRole('button', { name: 'Save', exact: true }).click()
+  await sourceEditor.waitFor({ state: 'hidden' })
+  await webSettings.getByText('https://example.invalid/router.json', { exact: true }).waitFor()
+  await webPage.getByRole('tab', { name: 'Logs' }).click()
+  await webPage.getByRole('heading', { name: 'App logs' }).waitFor()
   await webPage.getByRole('tab', { name: 'Application' }).click()
   await webPage.getByText('OpenWrt', { exact: true }).waitFor()
   await expectSettingsLayout(webPage.locator('.settings-page > .settings-card'), 3)
+  assert.deepEqual(await webPage.locator('.settings-page h2').allTextContents(), commonSettings)
+  const startup = webPage.getByRole('switch', { name: 'Run at startup' })
+  const delay = webPage.getByRole('switch', { name: 'Startup delay' })
+  await delay.waitFor()
+  await startup.click()
+  await delay.waitFor({ state: 'hidden' })
+  await startup.click()
+  await delay.waitFor()
+  assert.equal(await webPage.getByText('UWP loopback', { exact: true }).count(), 0)
+  await selectAppearance(webPage, webPage.locator('#root > .app-provider'))
   assert.equal(await webPage.evaluate(() => document.documentElement.scrollWidth), 360)
   await webPage.evaluate(() => {
     Object.defineProperty(navigator, 'languages', { configurable: true, value: ['de-DE', 'zh-Hans'] })
@@ -490,7 +1154,7 @@ try {
   await webPage.getByRole('tab', { name: '应用设置' }).waitFor()
   console.log('PASS webui layout, language fallback and languagechange')
   const chineseWeb = await browser.newPage({ viewport: { width: 360, height: 540 }, locale: 'zh-TW', reducedMotion: 'reduce' })
-  await chineseWeb.goto(`http://127.0.0.1:${webServer.httpServer.address().port}/?product=web`)
+  await chineseWeb.goto(browserUrl)
   await chineseWeb.locator('html[lang="zh-Hans"]').waitFor()
   await chineseWeb.getByRole('button', { name: '服务控制' }).click()
   await chineseWeb.getByRole('button', { name: '设置', exact: true }).click()
@@ -502,25 +1166,6 @@ try {
   await chineseWeb.getByRole('button', { name: 'Service controls' }).waitFor()
   assert.equal(await chineseWeb.locator('html').getAttribute('lang'), 'en')
   console.log('PASS browser locale and manual language persistence')
-  const compare = await browser.newPage({ viewport: { width: 1040, height: 720 }, locale: 'en-US', reducedMotion: 'reduce' })
-  await compare.goto(`http://127.0.0.1:${webServer.httpServer.address().port}/?view=compare`)
-  const desktopPreview = compare.getByRole('region', { name: 'Desktop', exact: true })
-  const webPreview = compare.getByRole('region', { name: 'WebUI', exact: true })
-  await desktopPreview.getByRole('button', { name: 'Service controls', exact: true }).click()
-  const desktopModes = compare.getByRole('dialog', { name: 'Service controls' }).getByRole('radiogroup', { name: 'Mode' })
-  await desktopModes.getByRole('radio', { name: 'TUN', exact: true }).waitFor()
-  await webPreview.getByRole('button', { name: 'Service controls', exact: true }).click()
-  const webControls = compare.getByRole('dialog', { name: 'Service controls' })
-  const webModes = webControls.getByRole('radiogroup', { name: 'Ports' })
-  await webModes.getByText('Common ports').click()
-  await webModes.getByRole('radio', { name: 'Common ports' }).and(compare.locator(':checked')).waitFor()
-  await webControls.getByRole('button', { name: 'Update profile' }).click()
-  await webControls.getByRole('button', { name: 'Update profile' }).and(compare.locator(':enabled')).waitFor()
-  await webControls.getByRole('button', { name: 'Settings', exact: true }).click()
-  await webPreview.getByRole('button', { name: 'Restore previous' }).waitFor()
-  assert.equal(await compare.locator('.speed-chart, .dashboard-card').count(), 0)
-  await compare.close()
-  console.log('PASS comparison preview uses the shared shell and preserves WebUI operations')
 } finally {
   await browser?.close()
   await webServer?.close()

@@ -397,6 +397,7 @@ mod tests {
         let snapshot = storage.load().expect("load defaults");
 
         assert_eq!(snapshot.settings.auto_connect_state, "smart");
+        assert_eq!(snapshot.settings.color_scheme, crate::models::ColorScheme::Blue);
         assert!(snapshot.settings.ipv6_enabled);
         assert_eq!(snapshot.profiles, Vec::<Profile>::new());
         assert!(!storage.paths().settings_file().exists());
@@ -461,6 +462,7 @@ mod tests {
         let root = temp_dir("roundtrip");
         let storage = Storage::new(AppPaths::from_data_dir(&root));
         let mut snapshot = DataSnapshot::default();
+        snapshot.settings.color_scheme = crate::models::ColorScheme::Mauve;
         snapshot.state.active_id = "profile-1".to_owned();
         snapshot.profiles.push(Profile {
             id: "profile-1".to_owned(),
@@ -471,6 +473,9 @@ mod tests {
         snapshot.tun_config = r#"{"type":"tun","mtu":1500}"#.to_owned();
         storage.save(&snapshot).expect("save snapshot");
         assert_eq!(storage.load().expect("reload"), snapshot);
+        let settings: serde_json::Value =
+            serde_json::from_slice(&fs::read(storage.paths().settings_file()).unwrap()).unwrap();
+        assert_eq!(settings["color_scheme"], "mauve");
         let _ = fs::remove_dir_all(root);
     }
 

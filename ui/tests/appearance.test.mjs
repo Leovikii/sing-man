@@ -1,47 +1,74 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createAppearanceTheme } from '../src/ui/catppuccin.ts'
+import { colorSchemes, createAppearanceTheme, schemeColors } from '../src/ui/catppuccin.ts'
 import { luminance } from '../src/ui/theme.ts'
 
-function contrast(first, second) {
+function assertContrast(first, second, minimum, label) {
   const [darker, lighter] = [luminance(first), luminance(second)].sort((a, b) => a - b)
-  return (lighter + 0.05) / (darker + 0.05)
+  assert.ok((lighter + 0.05) / (darker + 0.05) >= minimum, `${label}: ${first} on ${second}`)
 }
 
-test('on Windows Mica, selecting a color changes accent tokens only', () => {
+test('Mica uses the Windows card fill and retains the current palette for opaque surfaces', () => {
   for (const dark of [false, true]) {
-    const variants = ['pink', 'mauve', 'blue'].map(scheme => createAppearanceTheme(scheme, dark, true))
-    const neutral = theme => Object.fromEntries(Object.entries(theme).filter(([key]) => key.startsWith('colorNeutral') && !key.includes('Brand')))
-    for (const { theme, style } of variants) {
-      assert.deepEqual(neutral(theme), neutral(variants[0].theme))
-      assert.equal(theme.colorNeutralBackground2, dark ? '#3a3a3a4c' : '#ffffff80')
-      assert.equal(theme.colorNeutralBackgroundAlpha2, theme.colorNeutralBackground2)
-      assert.equal(style, undefined)
+    for (const scheme of colorSchemes) {
+      const { theme, style } = createAppearanceTheme(scheme, dark, true)
+      const fallback = createAppearanceTheme(scheme, dark)
+      assert.equal(theme.colorNeutralBackgroundAlpha2, dark ? '#3a3a3a4c' : '#ffffff80')
+      assert.equal(theme.colorNeutralStrokeAlpha, dark ? '#00000019' : '#0000000f')
+      assert.equal(theme.colorNeutralBackground1, fallback.theme.colorNeutralBackground1)
+      assert.equal(theme.colorBrandBackground, fallback.theme.colorBrandBackground)
+      assert.deepEqual(style, fallback.style)
     }
-    assert.equal(new Set(variants.map(({ theme }) => theme.colorBrandBackground)).size, 3)
   }
 })
 
-test('each Mocha accent works in dark and light themes with readable controls', () => {
+test('Mocha accents share two neutral palettes and meet contrast for text, boundaries and focus', () => {
+  const palettes = []
   for (const dark of [true, false]) {
-    const lightSurfaces = new Set()
-    for (const [scheme, accent] of [['pink', '#f5c2e7'], ['mauve', '#cba6f7'], ['blue', '#89b4fa']]) {
+    const accents = new Set()
+    const palette = new Set()
+    for (const scheme of colorSchemes) {
       const { theme, style } = createAppearanceTheme(scheme, dark)
-      if (dark) {
-        assert.equal(theme.colorNeutralBackground2, '#1e1e2e')
-        assert.equal(style['--window-surface'], '#181825')
-      } else {
-        assert.ok(luminance(theme.colorNeutralBackground2) > 0.85)
-        lightSurfaces.add(theme.colorNeutralBackground2)
+      const window = style['--window-surface']
+      const states = ['', 'Hover', 'Pressed', 'Selected']
+      const surfaces = [window, theme.colorNeutralBackground2,
+        ...states.map(state => theme[`colorNeutralBackground1${state}`]),
+        ...states.slice(1).map(state => theme[`colorSubtleBackground${state}`])]
+      const neutralTokens = ['colorNeutralForeground1', 'colorNeutralForeground2', 'colorNeutralForeground3',
+        'colorNeutralStroke1', 'colorNeutralStroke2', 'colorNeutralStroke3', 'colorStrokeFocus2']
+      const neutrals = [...surfaces, ...neutralTokens.map(token => theme[token])]
+      for (const value of neutrals) assert.match(value, /^#([a-f\d]{2})\1\1$/i)
+      palette.add(neutrals.join(','))
+      accents.add(theme.colorBrandBackground)
+      assert.ok(dark ? luminance(window) < 0.04 : luminance(window) > 0.75)
+      assert.equal(theme.colorNeutralBackgroundAlpha2, theme.colorNeutralBackground2)
+      if (dark) assert.equal(theme.colorBrandBackground, schemeColors[scheme])
+
+      assert.equal(new Set(states.map(state => theme[`colorBrandBackground${state}`])).size, states.length)
+      for (const state of states) {
+        const fill = theme[`colorBrandBackground${state}`]
+        const control = theme[`colorNeutralBackground1${state}`]
+        assertContrast(theme.colorNeutralForegroundOnBrand, fill, 4.5, `${scheme} primary ${state}`)
+        assertContrast(theme.colorNeutralForeground1, control, 4.5, `${scheme} control ${state}`)
+        assertContrast(theme[`colorBrandForegroundLink${state}`], control, 4.5, `${scheme} link ${state}`)
+        assertContrast(theme.colorStrokeFocus2, control, 3, `${scheme} focus ${state}`)
+        assertContrast(theme[`colorNeutralStroke1${state}`], control, 3, `${scheme} control border ${state}`)
       }
-      assert.equal(theme.colorBrandBackground, accent)
-      for (const key of ['colorBrandBackground', 'colorBrandBackgroundHover', 'colorBrandBackgroundPressed']) {
-        assert.ok(contrast(theme.colorNeutralForegroundOnBrand, theme[key]) >= 4.5, key)
+      for (const surface of [window, theme.colorNeutralBackground1, theme.colorNeutralBackground2]) {
+        for (const ink of [theme.colorNeutralForeground1, theme.colorNeutralForeground2, theme.colorNeutralForeground3, theme.colorPaletteRedForeground1]) {
+          assertContrast(ink, surface, 4.5, scheme)
+        }
+        assertContrast(theme.colorNeutralStrokeAccessible, surface, 3, `${scheme} control boundary`)
+        assertContrast(theme.colorCompoundBrandBackground, surface, 3, `${scheme} selected control`)
       }
-      for (const foreground of [theme.colorNeutralForeground1, theme.colorNeutralForeground2, theme.colorBrandForeground1, theme.colorPaletteRedForeground1]) {
-        assert.ok(contrast(foreground, theme.colorNeutralBackground2) >= 4.5, foreground)
+      assertContrast(theme.colorNeutralForegroundInverted, theme.colorCompoundBrandBackground, 3, `${scheme} switch thumb`)
+      for (const state of ['', 'Hover', 'Pressed']) {
+        assertContrast(theme.colorNeutralForegroundStaticInverted, theme[`colorStatusDangerBackground3${state}`], 4.5, `delete ${state}`)
       }
     }
-    if (!dark) assert.equal(lightSurfaces.size, 3)
+    assert.equal(palette.size, 1)
+    assert.equal(accents.size, colorSchemes.length)
+    palettes.push([...palette][0])
   }
+  assert.notEqual(...palettes)
 })

@@ -33,13 +33,9 @@
 <p id="startup-message" role="status">Loading Sing Man…</p>
 <script>
     (function() {
-        var language;
-        try { language = localStorage.getItem('sing-ui.language'); } catch (e) {}
-        if (language !== 'en' && language !== 'zh-Hans') {
-            var preferred = (navigator.languages.length ? navigator.languages : [navigator.language])
-                .find(function(item) { return /^(zh|en)(-|$)/i.test(item); });
-            language = /^zh(-|$)/i.test(preferred || '') ? 'zh-Hans' : 'en';
-        }
+        var preferred = (navigator.languages.length ? navigator.languages : [navigator.language])
+            .find(function(item) { return /^(zh|en)(-|$)/i.test(item); });
+        var language = /^zh(-|$)/i.test(preferred || '') ? 'zh-Hans' : 'en';
         document.documentElement.lang = language;
         if (language === 'zh-Hans') document.getElementById('startup-message').textContent = '正在加载 Sing Man…';
     })();

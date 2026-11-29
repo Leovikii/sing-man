@@ -6,6 +6,7 @@ use std::net::{IpAddr, SocketAddr, TcpListener};
 use std::time::Duration;
 
 const MAX_FRAME: usize = 64 * 1024;
+pub const MANAGED_DASHBOARD_PATH: &str = "sing-man-dashboard";
 
 pub struct Api {
     client: reqwest::Client,
@@ -199,7 +200,33 @@ fn tls_enabled(service: &Value) -> bool {
         .unwrap_or(false)
 }
 
-pub fn prepare(config: &mut Value) -> Result<(SocketAddr, Option<String>), String> {
+#[derive(Clone, Default)]
+pub enum Dashboard {
+    #[default]
+    Disabled,
+    Invalid(String),
+    Configured {
+        address: SocketAddr,
+        url: String,
+        managed_secret: Option<String>,
+    },
+}
+
+impl Dashboard {
+    fn configured(address: SocketAddr, scheme: &str, path: &str, managed_secret: Option<String>) -> Self {
+        Self::Configured { address, url: format!("{scheme}://{address}{path}"), managed_secret }
+    }
+}
+
+pub struct PreparedApi {
+    pub address: SocketAddr,
+    pub secret: Option<String>,
+    pub dashboard: Dashboard,
+}
+
+pub fn prepare(config: &mut Value) -> Result<PreparedApi, String> {
+    let configured = configured_dashboard(config);
+    let managed = configured.is_none();
     let object = config
         .as_object_mut()
         .ok_or("Configuration must be an object")?;
@@ -210,14 +237,11 @@ pub fn prepare(config: &mut Value) -> Result<(SocketAddr, Option<String>), Strin
     let services = services.as_array_mut().ok_or("services must be an array")?;
     // A TLS-only public listener may require a private CA/client certificate.
     // Use a private local listener in that case; never weaken its TLS policy.
-    for service in services.iter() {
-        if service["type"] == "api" && !tls_enabled(service) {
+    if let Some(dashboard) = configured.as_ref() {
+        for service in services.iter().filter(|service| service["type"] == "api" && !tls_enabled(service)) {
             if let Ok(address) = service_address(service) {
-                let secret = service["secret"]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned);
-                return Ok((address, secret));
+                let secret = service["secret"].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+                return Ok(PreparedApi { address, secret, dashboard: dashboard.clone() });
             }
         }
     }
@@ -227,44 +251,64 @@ pub fn prepare(config: &mut Value) -> Result<(SocketAddr, Option<String>), Strin
         .local_addr()
         .map_err(|_| "Cannot read native API port")?;
     let secret = uuid::Uuid::new_v4().to_string();
-    services.push(
-        json!({"type":"api", "listen":"127.0.0.1", "listen_port":address.port(), "secret":secret}),
-    );
-    Ok((address, Some(secret)))
+    let mut api = json!({"type":"api", "listen":"127.0.0.1", "listen_port":address.port(), "secret":secret});
+    if managed {
+        api["dashboard"] = json!({"enabled":true, "path":MANAGED_DASHBOARD_PATH});
+    }
+    services.push(api);
+    let dashboard = configured.unwrap_or_else(|| Dashboard::configured(address, "http", "/dashboard/", Some(secret.clone())));
+    Ok(PreparedApi { address, secret: Some(secret), dashboard })
 }
 
-pub fn dashboard_url(config: &Value) -> Result<Option<String>, String> {
+fn configured_dashboard(config: &Value) -> Option<Dashboard> {
+    let mut disabled = false;
+    let mut invalid = None;
     if let Some(services) = config["services"].as_array() {
-        for service in services {
-            let dashboard = &service["dashboard"];
+        for service in services.iter().filter(|service| service["type"] == "api") {
+            let Some(dashboard) = service.get("dashboard") else { continue };
+            if dashboard.as_bool() == Some(false) || dashboard["enabled"].as_bool() == Some(false) {
+                disabled = true;
+                continue;
+            }
             let enabled = dashboard.as_bool().unwrap_or(false)
                 || dashboard.is_string()
                 || dashboard["enabled"].as_bool().unwrap_or(false);
-            if service["type"] == "api" && enabled {
-                let scheme = if tls_enabled(service) {
-                    "https"
-                } else {
-                    "http"
-                };
-                return Ok(Some(format!("{scheme}://{}/", service_address(service)?)));
+            if !enabled {
+                invalid = Some(Dashboard::Invalid("Dashboard is not enabled in the configured native API".into()));
+                continue;
+            }
+            match service_address(service) {
+                Ok(address) => {
+                    let scheme = if tls_enabled(service) { "https" } else { "http" };
+                    return Some(Dashboard::configured(address, scheme, "/dashboard/", None));
+                }
+                Err(error) => invalid = Some(Dashboard::Invalid(error)),
             }
         }
     }
     let clash = &config["experimental"]["clash_api"];
     if clash["external_ui"].as_str().is_some_and(|s| !s.is_empty()) {
-        let address = controller_address(
-            clash["external_controller"]
-                .as_str()
-                .ok_or("Clash dashboard requires a controller")?,
-        )?;
-        return Ok(Some(format!("http://{address}/ui/")));
+        let address = clash["external_controller"].as_str()
+            .ok_or_else(|| "Clash dashboard requires a controller".to_owned())
+            .and_then(controller_address);
+        return Some(match address {
+            Ok(address) => Dashboard::configured(address, "http", "/ui/", None),
+            Err(error) => Dashboard::Invalid(error),
+        });
     }
-    Ok(None)
+    invalid.or_else(|| disabled.then_some(Dashboard::Disabled))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn panel_url(dashboard: Dashboard) -> Option<String> {
+        match dashboard {
+            Dashboard::Configured { url, .. } => Some(url),
+            _ => None,
+        }
+    }
 
     async fn response_fixture(
         body: Vec<u8>,
@@ -344,21 +388,20 @@ mod tests {
     fn configuration_handles_tls_private_monitoring_and_invalid_panel_addresses() {
         let mut tls = json!({"services":[{"type":"api","listen":"127.0.0.1","listen_port":9443,"tls":{"enabled":true},"dashboard":true}]});
         let original = tls["services"][0].clone();
-        let (address, secret) = prepare(&mut tls).unwrap();
+        let PreparedApi { address, secret, dashboard } = prepare(&mut tls).unwrap();
         assert!(address.ip().is_loopback() && secret.is_some());
         assert_eq!(tls["services"][0], original);
         assert_eq!(tls["services"].as_array().unwrap().len(), 2);
         assert_eq!(
-            dashboard_url(&tls).unwrap().as_deref(),
-            Some("https://127.0.0.1:9443/")
+            panel_url(dashboard).as_deref(),
+            Some("https://127.0.0.1:9443/dashboard/")
         );
         for invalid in [json!(0), json!(65536), json!("9090")] {
             tls["services"][0]["listen_port"] = invalid;
-            assert!(dashboard_url(&tls).is_err());
+            assert!(matches!(configured_dashboard(&tls), Some(Dashboard::Invalid(_))));
         }
         assert!(prepare(&mut json!({"services":null})).is_ok());
         assert!(prepare(&mut json!({"services":{}})).is_err());
-        assert_eq!(dashboard_url(&json!({"services":[{"type":"api","listen_port":9090,"dashboard":{"enabled":false}}]})).unwrap(),None);
         assert_eq!(
             controller_address(":9090").unwrap().to_string(),
             "127.0.0.1:9090"
@@ -386,27 +429,55 @@ mod tests {
         ] {
             let config = json!({"services":[{"type":"api","listen":"::","listen_port":9443,"tls":{"enabled":true},"secret":"hidden","dashboard":dashboard}]});
             assert_eq!(
-                dashboard_url(&config).unwrap().as_deref(),
-                Some("https://[::1]:9443/")
+                panel_url(configured_dashboard(&config).unwrap()).as_deref(),
+                Some("https://[::1]:9443/dashboard/")
             );
         }
         let mut config = json!({"experimental":{"clash_api":{"external_controller":"localhost:9999","external_ui":"different-directory","secret":"keep"}}});
         assert_eq!(
-            dashboard_url(&config).unwrap().as_deref(),
+            panel_url(configured_dashboard(&config).unwrap()).as_deref(),
             Some("http://127.0.0.1:9999/ui/")
         );
         let old_clash = config["experimental"].clone();
-        let (address, secret) = prepare(&mut config).unwrap();
+        let PreparedApi { address, secret, .. } = prepare(&mut config).unwrap();
         assert!(address.ip().is_loopback());
         assert!(secret.is_some());
         assert_eq!(config["experimental"], old_clash);
-        assert_eq!(prepare(&mut config).unwrap(), (address, secret));
+        let repeated = prepare(&mut config).unwrap();
+        assert_eq!((repeated.address, repeated.secret), (address, secret));
         config["services"][0]["dashboard"] = json!(true);
         assert_eq!(
-            dashboard_url(&config).unwrap(),
-            Some(format!("http://{address}/"))
+            panel_url(configured_dashboard(&config).unwrap()),
+            Some(format!("http://{address}/dashboard/"))
         );
-        assert_eq!(dashboard_url(&json!({})).unwrap(), None);
         assert!(controller_address("127.0.0.1:0").is_err());
+    }
+
+    #[test]
+    fn supplements_missing_panels_without_changing_user_services() {
+        let existing = json!({"type":"api", "listen":"0.0.0.0", "listen_port":10999});
+        let mut config = json!({"services":[existing]});
+        let prepared = prepare(&mut config).unwrap();
+        assert!(prepared.address.ip().is_loopback());
+        assert!(matches!(&prepared.dashboard, Dashboard::Configured { managed_secret: Some(secret), .. } if prepared.secret.as_ref() == Some(secret)));
+        assert_eq!(config["services"][0], existing);
+        assert_eq!(config["services"][1]["dashboard"], json!({"enabled":true, "path":MANAGED_DASHBOARD_PATH}));
+        let supplemented = config.clone();
+        prepare(&mut config).unwrap();
+        assert_eq!(config, supplemented);
+    }
+
+    #[test]
+    fn explicit_disable_prevents_auto_setup_and_allows_configured_clash_panel() {
+        for disabled in [json!(false), json!({"enabled":false})] {
+            let mut config = json!({"services":[{"type":"api", "listen":"127.0.0.1", "listen_port":9890, "dashboard":disabled}]});
+            let saved = config.clone();
+            assert!(matches!(prepare(&mut config).unwrap().dashboard, Dashboard::Disabled));
+            assert_eq!(config, saved);
+            config["experimental"] = json!({"clash_api":{"external_controller":"127.0.0.1:9891", "external_ui":"panel"}});
+            let saved = config.clone();
+            assert_eq!(panel_url(prepare(&mut config).unwrap().dashboard).as_deref(), Some("http://127.0.0.1:9891/ui/"));
+            assert_eq!(config, saved);
+        }
     }
 }

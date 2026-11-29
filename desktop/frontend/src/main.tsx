@@ -1,17 +1,21 @@
-import { StrictMode, useEffect, useLayoutEffect, useMemo, useState } from 'react'
+import { StrictMode, useEffect, useLayoutEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { FluentProvider } from '@fluentui/react-components'
-import { createWinBoxTheme } from 'sing-ui/theme'
-import { LanguageProvider, useLanguagePreference, type Locale } from 'sing-ui/language'
+import { AppearanceProvider, type WindowsMica } from 'sing-ui/appearance'
+import { LanguageProvider, type Locale } from 'sing-ui/language'
+import { defaultPreferences, useAppearance } from 'sing-ui/preferences'
 import App from './App'
 import { AppProvider, useTheme } from './state/AppContext'
 import './index.css'
-import { FrontendReady, GetSystemUiLanguage } from './api/backend'
+import { FrontendReady, GetSystemUiLanguage, SetWindowTheme, preferences } from './api/backend'
 
-function WinBoxRoot() {
-  const { isDark, accentColor } = useTheme()
+const windowsMica: WindowsMica = { platform: 'windows', setWindowTheme: SetWindowTheme }
+
+function Root() {
   const [systemLocale, setSystemLocale] = useState<Locale>()
-  const language = useLanguagePreference(systemLocale)
+  const cachedMode = document.documentElement.dataset.themeMode
+  const appearance = useAppearance(preferences, systemLocale, {
+    ...defaultPreferences, themeMode: cachedMode === 'light' || cachedMode === 'dark' ? cachedMode : defaultPreferences.themeMode,
+  })
   useEffect(() => {
     let active = true
     const read = () => { void GetSystemUiLanguage().then(value => {
@@ -21,7 +25,15 @@ function WinBoxRoot() {
     window.addEventListener('focus', read)
     return () => { active = false; window.removeEventListener('focus', read) }
   }, [])
-  const theme = useMemo(() => createWinBoxTheme(accentColor, isDark), [accentColor, isDark])
+  useEffect(() => {
+    if (!appearance.ready) return
+    try { localStorage.setItem('themeMode', appearance.theme) } catch { /* First-frame cache only. */ }
+  }, [appearance.ready, appearance.theme])
+  return <AppProvider appearance={appearance}><WinBoxRoot appearance={appearance} /></AppProvider>
+}
+
+function WinBoxRoot({ appearance }: { appearance: ReturnType<typeof useAppearance> }) {
+  const { initialized } = useTheme()
   useLayoutEffect(() => {
     // The themed UI now owns the surface; reveal native Mica without a timer.
     document.documentElement.dataset.uiReady = 'true'
@@ -32,16 +44,14 @@ function WinBoxRoot() {
   }, [])
 
   return (
-    <FluentProvider theme={theme} className="winbox-provider" style={{ background: 'transparent' }}>
-      <LanguageProvider value={language}><App /></LanguageProvider>
-    </FluentProvider>
+    <AppearanceProvider mode={appearance.theme} systemDark={appearance.systemDark} scheme={appearance.scheme} mica={initialized ? windowsMica : undefined}>
+      <LanguageProvider value={appearance}><App /></LanguageProvider>
+    </AppearanceProvider>
   )
 }
 
 createRoot(document.getElementById('app')!).render(
   <StrictMode>
-    <AppProvider>
-      <WinBoxRoot />
-    </AppProvider>
+    <Root />
   </StrictMode>,
 )

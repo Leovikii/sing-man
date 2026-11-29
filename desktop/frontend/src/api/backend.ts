@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
-import type { ConfigurationPreview } from 'sing-ui'
+import type { AppearancePreferences, ConfigurationPreview, DashboardStatus, InboundOverrideState, PreferenceStore } from 'sing-ui'
 import type { Locale } from 'sing-ui/language'
 
 export interface ProfileDto {
@@ -14,7 +14,8 @@ export interface ProfileDto {
 
 export type HandoffAction = { kind: 'connect'; tunMode: boolean; sysProxy: boolean } | { kind: 'uwp'; selected: string[]; resume?: [boolean, boolean] | null } | { kind: 'update'; version: string; signature: string }
 
-export type StartupStatus = 'Detecting' | 'Standby' | 'Net Timeout' | null
+export type StartupStatus = 'Detecting' | 'Standby' | 'Net Timeout' | 'Network Unverified' | null
+export type ServiceFailure = 'startupFailed' | 'startFailed' | 'coreExited' | null
 
 export interface InitDataDto {
   elevated: boolean
@@ -26,18 +27,18 @@ export interface InitDataDto {
   running: boolean
   coreBusy: boolean
   startupStatus: StartupStatus
+  serviceFailure: ServiceFailure
   coreExists: boolean
   localVersion: string
   tunMode: boolean
   sysProxy: boolean
+  inboundOverride: InboundOverrideState
   profiles: ProfileDto[]
   activeProfile: ProfileDto | null
   profileReady: boolean
   mirror: string
   mirrorEnabled: boolean
   autoConnectState: string
-  themeMode: string
-  accentColor: string
   ipv6Enabled: boolean
   preRelease: boolean
   logLevel: string
@@ -100,6 +101,7 @@ export const ReadProfileConfiguration = (id: string) =>
   invokeOrThrow<ConfigurationPreview | null>('read_profile_configuration', { id })
 export const GetUnrestrictedPorts = (id: string) => invokeOrThrow<boolean | null>('get_unrestricted_ports', { id })
 export const SetUnrestrictedPorts = (id: string, enabled: boolean) => invokeOrThrow<void>('set_unrestricted_ports', { id, enabled })
+export const SetInboundOverride = (enabled: boolean) => invokeOrThrow<InboundOverrideState>('set_inbound_override', { enabled })
 export const RecoverSystemProxy = () => invokeOrThrow<void>('recover_system_proxy')
 
 export const getOverride = (name: OverrideName) =>
@@ -125,14 +127,17 @@ export const SetStartOnBoot = (enabled: boolean) =>
 export const SetAutoConnect = (state: string) =>
   invokeText('set_auto_connect', { state })
 
-export const SaveTheme = (mode: string, accentColor: string) =>
-  invokeText('save_theme', { mode, accentColor })
+export const preferences: PreferenceStore = {
+  read: () => invokeOrThrow<AppearancePreferences>('get_preferences'),
+  save: preferences => invokeOrThrow<void>('save_preferences', { preferences }),
+}
 
 export const SaveMode = (tunMode: boolean, sysProxy: boolean) =>
   invokeText('save_mode', { tunMode, sysProxy })
 
 export const ApplyState = (targetTun: boolean, targetProxy: boolean) =>
   invokeText('apply_state', { targetTun, targetProxy })
+export const SetServiceRunning = (running: boolean) => invokeText('set_service_running', { running })
 
 export const RestartCore = () => invokeText('restart_core')
 
@@ -186,7 +191,9 @@ export const getProductVersion = () =>
 
 export const OpenDashboard = () =>
   invokeOrThrow<void>('open_dashboard')
-export const GetDashboardPanel = () => invokeOrThrow<string | null>('get_dashboard_panel')
+export const GetDashboardPanel = () => invokeOrThrow<DashboardStatus>('get_dashboard_panel')
+
+export const GetManagedDashboardSecret = (url: string) => invokeOrThrow<string>('get_managed_dashboard_secret', { url })
 
 export const BrowserOpenURL = (url: string) =>
   invokeOrThrow<void>('open_url', { url })

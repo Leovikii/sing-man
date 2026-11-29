@@ -4,7 +4,7 @@ import { isNewerVersion } from '../src/utils/versionCompare.ts'
 import { brandRamp, createWinBoxTheme, luminance } from 'sing-ui/theme'
 
 const contrast = (a, b) => (Math.max(luminance(a), luminance(b)) + .05) / (Math.min(luminance(a), luminance(b)) + .05)
-const colors = ['#0090ff', '#30a46c', '#d6409f', '#8e4ec6', '#e54d2e', '#ffffff', '#000000', '#ffff00', '#808080']
+const colors = ['#f5c2e7', '#cba6f7', '#89b4fa', '#d13438', '#ffffff', '#000000', '#ffff00', '#808080']
 for (const color of colors) {
   const steps = Object.values(brandRamp(color)).map(luminance)
   assert.equal(steps.length, 16)
@@ -19,10 +19,9 @@ for (const color of colors) {
     assert(contrast(theme.colorBrandForeground1, theme.colorNeutralBackground1) >= 4.5, `brand text contrast ${color}/${dark}`)
     assert.notEqual(theme.colorBrandBackground, theme.colorBrandBackgroundHover)
   }
-  assert(contrast(color, luminance(color) > .179 ? '#000000' : '#ffffff') >= 4.5, `custom swatch edit glyph ${color}`)
 }
 assert.deepEqual(brandRamp('invalid'), brandRamp('#0090ff'))
-console.log('PASS: 9 accent colors × 2 themes × 4 button states, brand text, ramp bounds')
+console.log('PASS: brand ramp bounds and button contrast in both modes')
 
 assert.equal(appendLog('a\n', 'b\n'), 'a\nb\n')
 assert.equal(appendLog('', 'x'.repeat(700000)).length, 500000)

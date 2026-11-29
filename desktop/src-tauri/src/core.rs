@@ -55,7 +55,8 @@ pub struct CoreProcess {
     child: Child,
     executable: PathBuf,
     output: Option<CoreOutput>,
-    pub dashboard_url: Result<Option<String>, String>,
+    pub dashboard: crate::native_api::Dashboard,
+    pub inbound_override: bool,
 }
 
 impl CoreProcess {
@@ -100,7 +101,8 @@ impl CoreProcess {
             child,
             executable,
             output: Some(CoreOutput { receiver, dropped }),
-            dashboard_url: Ok(None),
+            dashboard: crate::native_api::Dashboard::default(),
+            inbound_override: true,
         })
     }
 
@@ -394,7 +396,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires WINBOX_TEST_CORE; only local proxy traffic, never system proxy/TUN"]
     async fn real_native_api_panels() {
-        use crate::native_api::{self, Api};
+        use crate::native_api::{self, Api, Dashboard, PreparedApi, MANAGED_DASHBOARD_PATH};
         use serde_json::json;
         let directory =
             std::env::temp_dir().join(format!("winbox-native-{}", uuid::Uuid::new_v4()));
@@ -405,7 +407,7 @@ mod tests {
         )
         .unwrap();
         std::fs::write(directory.join("panel/index.html"), "x".repeat(128 * 1024)).unwrap();
-        for kind in ["clash", "native", "both"] {
+        for kind in ["clash", "native", "both", "downloading", "managed", "disabled"] {
             let native_listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let clash_listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let mixed_listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -413,20 +415,36 @@ mod tests {
             let clash_address = clash_listener.local_addr().unwrap();
             let mixed_address = mixed_listener.local_addr().unwrap();
             let mut config = json!({"log":{"disabled":true},"inbounds":[{"type":"mixed","listen":"127.0.0.1","listen_port":mixed_address.port(),"set_system_proxy":false}],"outbounds":[{"type":"direct","tag":"direct"}],"route":{"final":"direct"}});
-            if kind != "clash" {
+            if matches!(kind, "native" | "both") {
                 config["services"] = json!([{"type":"api","listen":"127.0.0.1","listen_port":native_address.port(),"secret":"native-secret","dashboard":"panel"}]);
+            } else if kind == "disabled" {
+                config["services"] = json!([{"type":"api","listen":"127.0.0.1","listen_port":native_address.port(),"secret":"native-secret","dashboard":false}]);
             }
-            if kind != "native" {
+            if matches!(kind, "clash" | "both") {
                 config["experimental"] = json!({"clash_api":{"external_controller":clash_address.to_string(),"secret":"clash-secret","external_ui":"panel"}});
             }
             let saved = config.clone();
-            let (address, secret) = native_api::prepare(&mut config).unwrap();
+            let PreparedApi { address, secret, dashboard } = native_api::prepare(&mut config).unwrap();
             assert_eq!(config["experimental"], saved["experimental"]);
-            let panel = native_api::dashboard_url(&config).unwrap().unwrap();
-            if kind == "clash" {
-                assert_eq!(panel, format!("http://{clash_address}/ui/"));
-            } else {
-                assert_eq!(panel, format!("http://{native_address}/"));
+            let panel = match dashboard {
+                Dashboard::Configured { url, managed_secret, .. } => {
+                    let expected = match kind {
+                        "clash" => format!("http://{clash_address}/ui/"),
+                        "managed" | "downloading" => format!("http://{address}/dashboard/"),
+                        _ => format!("http://{native_address}/dashboard/"),
+                    };
+                    assert_eq!(url, expected);
+                    assert_eq!(managed_secret.is_some(), matches!(kind, "managed" | "downloading"));
+                    Some(url)
+                }
+                Dashboard::Disabled if kind == "disabled" => None,
+                _ => panic!("Unexpected dashboard for {kind}"),
+            };
+            if kind == "managed" {
+                std::fs::create_dir_all(directory.join(MANAGED_DASHBOARD_PATH)).unwrap();
+                std::fs::copy(directory.join("panel/index.html"), directory.join(MANAGED_DASHBOARD_PATH).join("index.html")).unwrap();
+            } else if kind == "downloading" {
+                config["services"][0]["dashboard"]["download_url"] = json!(format!("http://{clash_address}/missing.zip"));
             }
             std::fs::write(directory.join("config.json"), config.to_string()).unwrap();
             drop((native_listener, clash_listener, mixed_listener));
@@ -441,15 +459,24 @@ mod tests {
                 .await
                 .unwrap()
                 .is_err());
+            let Some(panel) = panel else {
+                core.stop().await.unwrap();
+                continue;
+            };
             let direct = reqwest::Client::builder()
                 .no_proxy()
                 .timeout(Duration::from_secs(3))
                 .build()
                 .unwrap();
             let response = direct.get(&panel).send().await.unwrap();
+            if kind == "downloading" {
+                assert_eq!(response.status(), 404);
+                core.stop().await.unwrap();
+                continue;
+            }
             assert!(response.status().is_success());
             assert_eq!(response.bytes().await.unwrap().len(), 128 * 1024);
-            if kind != "native" {
+            if matches!(kind, "clash" | "both") {
                 assert_eq!(
                     direct
                         .get(format!("http://{clash_address}/"))
@@ -480,7 +507,7 @@ mod tests {
             );
             core.stop().await.unwrap();
             assert!(core.try_wait().unwrap().is_some());
-            println!("Native authentication, panel redirect and local proxy passed: {kind}");
+            println!("Native authentication, panel and local proxy passed: {kind}");
         }
         std::fs::remove_dir_all(directory).unwrap();
     }
@@ -500,7 +527,8 @@ mod tests {
             child,
             executable,
             output: None,
-            dashboard_url: Ok(None),
+            dashboard: crate::native_api::Dashboard::default(),
+            inbound_override: true,
         }
     }
 

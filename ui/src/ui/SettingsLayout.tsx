@@ -1,8 +1,20 @@
+import { Option, Switch, type OptionProps, type SwitchProps } from '@fluentui/react-components'
 import { Color16Regular, Info16Regular, Settings16Regular } from '@fluentui/react-icons'
 import type { ReactNode } from 'react'
 
-export function SettingsRow({ label, children }: { label: ReactNode; children: ReactNode }) {
-  return <div className="setting-row"><span className="setting-label">{label}</span><div className="setting-control">{children}</div></div>
+export function SettingsRow({ label, htmlFor, children }: { label: ReactNode; htmlFor?: string; children: ReactNode }) {
+  return <div className="setting-row">
+    {htmlFor ? <label className="setting-label" htmlFor={htmlFor}>{label}</label> : <span className="setting-label">{label}</span>}
+    <div className="setting-control">{children}</div>
+  </div>
+}
+
+export function SettingsSwitch(props: SwitchProps) {
+  return <Switch {...props} className="setting-row setting-switch" labelPosition="before" />
+}
+
+export function DropdownOption(props: OptionProps) {
+  return <Option {...props} checkIcon={{ className: 'dropdown-selection-marker', children: <span className="dropdown-selection-bar" aria-hidden="true" /> }} />
 }
 
 export function SettingsCard({ title, icon, action, children }: { title: string; icon: ReactNode; action?: ReactNode; children: ReactNode }) {
@@ -19,7 +31,7 @@ export function SettingsLayout({ labels, platform, appVersion, coreVersion, gene
   platform: string
   appVersion: ReactNode
   coreVersion: ReactNode
-  general: ReactNode
+  general?: ReactNode
   appearance: ReactNode
   aboutAction?: ReactNode
   aboutExtra?: ReactNode
@@ -33,7 +45,7 @@ export function SettingsLayout({ labels, platform, appVersion, coreVersion, gene
       <SettingsRow label={labels.core}>{coreVersion}</SettingsRow>
       {aboutExtra}
     </SettingsCard>
-    <SettingsCard title={labels.general} icon={<Settings16Regular aria-hidden="true" />}>{general}</SettingsCard>
+    {general && <SettingsCard title={labels.general} icon={<Settings16Regular aria-hidden="true" />}>{general}</SettingsCard>}
     <SettingsCard title={labels.appearance} icon={<Color16Regular aria-hidden="true" />}>{appearance}</SettingsCard>
     {children}
   </div>

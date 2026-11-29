@@ -1,13 +1,22 @@
-export type Host = 'desktop' | 'web'
-export type AppearanceVariant = 'desktop' | 'webui'
+import preferencesDefaults from '../../preferences.defaults.json' with { type: 'json' }
+
 export type ThemeMode = 'system' | 'light' | 'dark'
 export type ColorScheme = 'pink' | 'mauve' | 'blue'
-export type View = Host | 'compare'
 export type Locale = 'zh-Hans' | 'en'
 export type LanguagePreference = 'system' | Locale
-export type DesktopMode = 'proxy' | 'tun' | 'mixed'
+export interface AppearancePreferences {
+  themeMode: ThemeMode
+  colorScheme: ColorScheme
+  language: LanguagePreference
+}
+export interface PreferenceStore {
+  read(): Promise<AppearancePreferences>
+  save(preferences: AppearancePreferences): Promise<void>
+}
+export const defaultPreferences = preferencesDefaults as AppearancePreferences
+export type ConnectionMode = 'proxy' | 'tun' | 'mixed'
 export type PortMode = 'config' | 'common' | 'all'
-export type Mode = DesktopMode | PortMode
+export type Mode = ConnectionMode | PortMode
 export type Status = 'loading' | 'standby' | 'stopped' | 'running' | 'error' | 'unavailable' | 'coreMissing' | 'configMissing' | 'recovering' | 'recoveryFailed' | 'permissionRequired' | 'networkTimeout'
 
 export type Operation =
@@ -21,8 +30,6 @@ export interface ConfigurationPreview {
 }
 
 export interface SettingsModel {
-  autostart: boolean
-  startupDelay: boolean
-  autoConnect: 'smart' | 'always' | 'off'
-  onClose: 'ask' | 'tray' | 'quit'
+  autostart?: boolean
+  startupDelay?: boolean
 }
