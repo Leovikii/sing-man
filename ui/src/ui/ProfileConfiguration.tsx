@@ -1,24 +1,170 @@
-import { useCallback, useEffect, useId, useRef, useState, type ComponentProps, type FormEvent, type ReactNode } from 'react'
-import { Dropdown, Field, Input, MessageBar, MessageBarBody, Spinner } from '@fluentui/react-components'
-import { Button } from './Button'
-import { Code16Regular, DocumentSettings16Regular } from '@fluentui/react-icons'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ComponentProps, type CSSProperties, type FormEvent, type MouseEventHandler, type ReactNode } from 'react'
+import {
+  Field, Input, Menu, MenuItem, MenuList, MenuPopover, MenuTrigger, MessageBar, MessageBarBody,
+  Overflow, OverflowItem, Spinner, useEventCallback, useOverflowMenu, useOverflowVisibility,
+} from '@fluentui/react-components'
+import { Button, IconButton } from './Button'
+import { Add16Regular, ArrowClockwise16Regular, Checkmark16Regular, Code16Regular, Delete16Regular, DocumentSettings16Regular, Edit16Regular, MoreHorizontal16Regular } from '@fluentui/react-icons'
 import { ConfigurationContent } from './ConfigurationContent'
 import { configAddress, type FrontendHost, type HostProfile, type ProfileCommand } from './host'
 import { useLanguage } from './LanguageProvider'
 import { ProductDialog } from './ProductDialog'
-import { DropdownOption, SettingsCard } from './SettingsLayout'
+import { DropdownOption, Select } from './Select'
+import { SettingsCard } from './SettingsLayout'
 import { uiText } from './text'
 import './profile-configuration.css'
 
-export type QuickConfigurationAction = 'add' | 'edit' | 'delete'
-type ConfigurationAction = QuickConfigurationAction | 'preview'
+export type ConfigurationAction = 'add' | 'preview' | 'edit' | 'delete'
+export type ProfileAction = Exclude<ConfigurationAction, 'add'>
 type OpenConfiguration = (action: ConfigurationAction, trigger: HTMLElement | null) => void
 
-export function formatConfigurationDate(locale: string, updated?: string | null) {
-  if (!updated) return ''
+const profileActions = {
+  preview: { label: 'Preview', accessibleLabel: 'Preview configuration', icon: Code16Regular, priority: 1 },
+  edit: { label: 'Edit', accessibleLabel: 'Edit profile', icon: Edit16Regular, priority: 2 },
+  delete: { label: 'Delete', accessibleLabel: 'Delete profile', icon: Delete16Regular, priority: 0 },
+} as const
+
+function configurationTimestamp(updated: string) {
   const date = updated.trim().replace(/^(\d{4}-\d{2}-\d{2}) /, '$1T')
-  const time = /^\d{10}$/.test(date) ? Number(date) * 1000 : /^\d{13}$/.test(date) ? Number(date) : Date.parse(date)
-  return Number.isFinite(time) ? new Intl.DateTimeFormat(locale, { dateStyle: 'short' }).format(time) : updated
+  const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(date)
+  const time = /^\d{10}$/.test(date) ? Number(date) * 1000 : /^\d{13}$/.test(date) ? Number(date) : Date.parse(dateOnly ? `${date}T00:00:00` : date)
+  return { time, dateOnly }
+}
+
+function formatRecentUpdate(locale: string, time: number, dateOnly: boolean, now: number, justNow: string) {
+  if (!Number.isFinite(time)) return ''
+  const minutes = Math.max(0, Math.floor((now - time) / 60_000))
+  if (!dateOnly && minutes < 1440) {
+    if (minutes < 1) return justNow
+    const relative = new Intl.RelativeTimeFormat(locale, { style: 'short' })
+    return minutes < 60 ? relative.format(-minutes, 'minute') : relative.format(-Math.floor(minutes / 60), 'hour')
+  }
+  const year = new Date(time).getFullYear() === new Date(now).getFullYear() ? undefined : '2-digit'
+  return new Intl.DateTimeFormat(locale, { year, month: 'numeric', day: 'numeric' }).format(time)
+}
+
+export type ProfileUpdate = { state: 'idle' | 'updating' | 'success'; timeLabel: string; updated: string; onUpdate(): Promise<void> }
+
+export function useProfileUpdate(profile: string, updatedAt: string | null | undefined, update: () => Promise<boolean>): ProfileUpdate {
+  const { locale, t } = useLanguage()
+  const [feedback, setFeedback] = useState<{ profile: string; state: 'updating' | 'success' }>()
+  const [now, setNow] = useState(Date.now)
+  const inFlight = useRef(false)
+  const { time, dateOnly } = configurationTimestamp(updatedAt ?? '')
+  const dates = useMemo(() => ({
+    timeLabel: formatRecentUpdate(locale, time, dateOnly, now, t('Just now')),
+    updated: Number.isFinite(time)
+      ? new Intl.DateTimeFormat(locale, { dateStyle: 'short', timeStyle: dateOnly ? undefined : 'short' }).format(time)
+      : updatedAt ?? '',
+  }), [locale, time, dateOnly, now, t, updatedAt])
+
+  useEffect(() => {
+    if (!Number.isFinite(time) || dateOnly) return
+    setNow(Date.now())
+    const timer = window.setInterval(() => setNow(Date.now()), 30_000)
+    return () => window.clearInterval(timer)
+  }, [time, dateOnly])
+
+  useEffect(() => {
+    if (feedback?.state !== 'success') return
+    const timer = window.setTimeout(() => setFeedback(undefined), 2000)
+    return () => window.clearTimeout(timer)
+  }, [feedback])
+
+  const onUpdate = useEventCallback(async () => {
+    if (!profile || inFlight.current) return
+    inFlight.current = true
+    setFeedback({ profile, state: 'updating' })
+    let success = false
+    try { success = await update() }
+    finally {
+      inFlight.current = false
+      setFeedback(success ? { profile, state: 'success' } : undefined)
+    }
+  })
+
+  return {
+    state: feedback?.profile === profile ? feedback.state : 'idle',
+    ...dates,
+    onUpdate,
+  }
+}
+
+export function ProfileAddButton({ disabled, onClick }: { disabled: boolean; onClick: MouseEventHandler<HTMLButtonElement> }) {
+  const { t } = useLanguage()
+  return <Button size="small" className="profile-action-button" icon={<Add16Regular aria-hidden="true" />}
+    disabled={disabled} data-add-profile onClick={onClick}><span className="profile-action-label">{t('Add profile')}</span></Button>
+}
+
+function ProfileUpdateButton({ update, busy, available }: {
+  update: ProfileUpdate
+  busy: boolean
+  available: boolean
+}) {
+  const { t } = useLanguage()
+  const label = t('Update profile')
+  const updating = update.state === 'updating'
+  const success = update.state === 'success'
+  const icon = updating ? <Spinner size="tiny" aria-hidden="true" />
+    : success ? <Checkmark16Regular aria-hidden="true" /> : <ArrowClockwise16Regular aria-hidden="true" />
+  return <Button size="small" className="profile-action-button profile-update-button" icon={icon}
+    aria-label={label} aria-description={update.updated ? `${t('Last updated')} ${update.updated}` : undefined}
+    aria-busy={updating || undefined} disabled={!available || (busy && !updating)} disabledFocusable={updating}
+    onClick={() => { if (available && !busy && !updating) void update.onUpdate() }}>
+    <span className="profile-action-label">{updating ? t('Updating...') : success ? t('Just now') : update.timeLabel || label}</span>
+  </Button>
+}
+
+interface ProfileActionsProps extends ComponentProps<typeof ProfileUpdateButton> {
+  actions: readonly ProfileAction[]
+  canOpen: boolean
+  running: boolean
+  onOpen: OpenConfiguration
+}
+
+function ProfileOverflowMenu({ actions, disabled, deleteReason, onOpen }: {
+  actions: readonly ProfileAction[]
+  disabled(action: ProfileAction): boolean
+  deleteReason?: string
+  onOpen: OpenConfiguration
+}) {
+  const { t } = useLanguage()
+  const { itemVisibility } = useOverflowVisibility()
+  const { ref, isOverflowing } = useOverflowMenu<HTMLDivElement>()
+  const trigger = useRef<HTMLButtonElement>(null)
+  if (!isOverflowing) return null
+  const more = t('More configuration actions')
+  return <div ref={ref} className="profile-command">
+    <Menu hasIcons>
+      <MenuTrigger disableButtonEnhancement>
+        <Button ref={trigger} className="ui-icon-button" icon={<MoreHorizontal16Regular aria-hidden="true" />} aria-label={more} title={more} />
+      </MenuTrigger>
+      <MenuPopover><MenuList>{actions.filter(action => itemVisibility[action] === false).map(action => {
+        const { label, icon: Icon } = profileActions[action]
+        return <MenuItem key={action} icon={<Icon aria-hidden="true" />} disabledFocusable={disabled(action)}
+          aria-description={action === 'delete' ? deleteReason : undefined}
+          onClick={() => { if (!disabled(action)) onOpen(action, trigger.current) }}>{t(label)}</MenuItem>
+      })}</MenuList></MenuPopover>
+    </Menu>
+  </div>
+}
+
+export function ProfileActions({ actions, canOpen, running, onOpen, ...buttonProps }: ProfileActionsProps) {
+  const { t } = useLanguage()
+  const disabled = (action: ProfileAction) => buttonProps.busy || !canOpen || (action === 'delete' && running)
+  const deleteReason = running && canOpen ? t('Stop sing-box to delete the selected profile') : undefined
+  return <Overflow padding={0}><div className="profile-actions" style={{ '--profile-command-count': actions.length } as CSSProperties}>
+    {actions.map(action => {
+      const { accessibleLabel, icon: Icon, priority } = profileActions[action]
+      return <OverflowItem key={action} id={action} priority={priority}><div className="profile-command">
+        <IconButton icon={<Icon aria-hidden="true" />} label={t(accessibleLabel)} description={action === 'delete' ? deleteReason : undefined}
+          disabled={action !== 'delete' && disabled(action)} disabledFocusable={action === 'delete' && disabled(action)}
+          onClick={event => { if (!disabled(action)) onOpen(action, event.currentTarget) }} />
+      </div></OverflowItem>
+    })}
+    <ProfileOverflowMenu actions={actions} disabled={disabled} deleteReason={deleteReason} onOpen={onOpen} />
+    <OverflowItem id="update" pinned><div className="profile-update"><ProfileUpdateButton {...buttonProps} /></div></OverflowItem>
+  </div></Overflow>
 }
 
 interface ProfilePickerProps {
@@ -31,29 +177,26 @@ interface ProfilePickerProps {
 
 export function ProfilePicker({ profiles, profileId, source, disabled, onProfile }: ProfilePickerProps) {
   const { t } = useLanguage()
-  const id = useId()
   const [open, setOpen] = useState(false)
   useEffect(() => { if (disabled) setOpen(false) }, [disabled])
   const name = profiles.find(profile => profile.id === profileId)?.name
   if (source !== undefined) {
-    return <Input className="service-profile-select" aria-label={t('Configuration URL')} readOnly value={source}
+    return <Input className="service-profile-source" aria-label={t('Configuration URL')} readOnly value={source}
       placeholder={t('No address saved')} title={source || undefined} input={{ dir: 'ltr' }} />
   }
-  return <Dropdown className="service-profile-select" aria-label={t('Profile')} aria-describedby={id}
-    button={{ className: 'service-profile-select-button', children: <span id={id} className="service-profile-value" title={name}>{name ?? t('Choose a profile')}</span> }}
-    expandIcon={{ className: 'service-profile-chevron' }} listbox={{ className: 'service-profile-options' }}
-    value={name ?? ''} selectedOptions={name ? [profileId] : []} disabled={!profiles.length} aria-disabled={disabled || undefined}
+  return <Select className="service-profile-select" aria-label={t('Profile')}
+    value={name ?? t('Choose a profile')} selectedOptions={name ? [profileId] : []} disabled={!profiles.length} aria-disabled={disabled || undefined}
     open={!disabled && open} onOpenChange={(_, data) => setOpen(!disabled && data.open)}
     onOptionSelect={(_, data) => { if (!disabled && data.optionValue && data.optionValue !== profileId) onProfile(data.optionValue) }}>
-    {profiles.map(profile => <DropdownOption key={profile.id} value={profile.id} text={profile.name} className="service-profile-option">{profile.name}</DropdownOption>)}
-  </Dropdown>
+    {profiles.map(profile => <DropdownOption key={profile.id} value={profile.id} text={profile.name}>{profile.name}</DropdownOption>)}
+  </Select>
 }
 
-export function ConfigurationCard({ profiles, profileId, source, updated, running, busy, canManage = true, onSelect, onOpen }: {
+export function ConfigurationCard({ profiles, profileId, source, profileUpdate, running, busy, canManage = true, onSelect, onOpen }: {
   profiles: readonly HostProfile[]
   profileId: string
   source?: string
-  updated: string
+  profileUpdate: ProfileUpdate
   running: boolean
   busy: boolean
   canManage?: boolean
@@ -66,7 +209,9 @@ export function ConfigurationCard({ profiles, profileId, source, updated, runnin
   const [error, setError] = useState('')
   const remote = source !== undefined
   const selected = profiles.some(profile => profile.id === profileId)
-  const canDelete = selected && !running
+  const actions: ProfileAction[] = ['preview']
+  if (canManage) actions.push('edit')
+  if (!remote && canManage) actions.push('delete')
   const locked = busy || pending
   const select = async (id: string) => {
     if (locked || switching.current) return
@@ -78,19 +223,13 @@ export function ConfigurationCard({ profiles, profileId, source, updated, runnin
     finally { switching.current = false; setPending(false) }
   }
   return <SettingsCard title={t(remote ? 'Remote configuration' : 'Profiles')} icon={<DocumentSettings16Regular aria-hidden="true" />}
-    action={!remote && canManage && <Button size="small" disabled={locked} onClick={event => onOpen('add', event.currentTarget)}>{t('Add profile')}</Button>}>
+    action={!remote && canManage && <ProfileAddButton disabled={locked} onClick={event => onOpen('add', event.currentTarget)} />}>
     <div className="configuration-selector">
       <ProfilePicker profiles={profiles} profileId={profileId} source={source} disabled={locked} onProfile={id => void select(id)} />
-      <div className="configuration-actions">
-        <Button size="small" disabled={locked || (!remote && !selected)} onClick={event => onOpen('preview', event.currentTarget)}>{t('Preview')}</Button>
-        {canManage && <Button size="small" disabled={locked || (!remote && !selected)} onClick={event => onOpen('edit', event.currentTarget)}>{t('Edit')}</Button>}
-        {!remote && canManage && <Button size="small" disabledFocusable={locked || !canDelete}
-          title={running && selected ? t('Stop sing-box to delete the selected profile') : undefined}
-          onClick={event => { if (!locked && canDelete) onOpen('delete', event.currentTarget) }}>{t('Delete profile')}</Button>}
-      </div>
+      <ProfileActions actions={actions} update={profileUpdate} busy={locked} available={remote ? Boolean(source) : selected}
+        canOpen={remote || selected} running={running} onOpen={onOpen} />
     </div>
-    {pending ? <div className="configuration-meta" role="status"><Spinner size="tiny" />{t('Switching profile…')}</div>
-      : updated && <p className="configuration-meta">{t('Last updated')} {updated}</p>}
+    {pending && <div className="configuration-meta" role="status"><Spinner size="tiny" />{t('Switching profile…')}</div>}
     {error && <MessageBar intent="error"><MessageBarBody>{t(error)}</MessageBarBody></MessageBar>}
   </SettingsCard>
 }

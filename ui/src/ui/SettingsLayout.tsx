@@ -1,4 +1,4 @@
-import { Option, Switch, type OptionProps, type SwitchProps } from '@fluentui/react-components'
+import { Switch, type SwitchProps } from '@fluentui/react-components'
 import { Color16Regular, Info16Regular, Settings16Regular } from '@fluentui/react-icons'
 import type { ReactNode } from 'react'
 import { VersionRow, type VersionInfo } from './UpdateAction'
@@ -12,10 +12,6 @@ export function SettingsRow({ label, htmlFor, children }: { label: ReactNode; ht
 
 export function SettingsSwitch(props: SwitchProps) {
   return <Switch {...props} className="setting-row setting-switch" labelPosition="before" />
-}
-
-export function DropdownOption(props: OptionProps) {
-  return <Option {...props} checkIcon={{ className: 'dropdown-selection-marker', children: <span className="dropdown-selection-bar" aria-hidden="true" /> }} />
 }
 
 export function SettingsCard({ title, icon, action, children }: { title: string; icon: ReactNode; action?: ReactNode; children: ReactNode }) {

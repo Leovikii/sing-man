@@ -61,7 +61,8 @@ export function ConfigurationContent({ loadConfiguration, text, open, profileNam
         {(!profileName || local) && <bdi>{visibleName}</bdi>}
         {local && <span className="secondary-text">{t('Local file')}</span>}
         {!local && visible.sample && <span className="secondary-text">{text.sampleConfig}</span>}
-        {!local && profileName && <span className="secondary-text">{updated ? `${t('Subscription file')} · ${updated}` : t('Subscription file')}</span>}
+        {!local && profileName && <span className="secondary-text">{t('Subscription file')}</span>}
+        {!local && updated && <span className="secondary-text">{t('Last updated')} {updated}</span>}
       </div>}
       <Button ref={openFile} appearance="secondary" size="small" icon={<FolderOpen16Regular />} disabledFocusable={reading}
         onClick={() => { if (!reading) input.current?.click() }}>{text.openConfigFile}</Button>

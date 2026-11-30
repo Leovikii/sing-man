@@ -5,7 +5,7 @@
 .service-update-dot { position: absolute; inset: 5px 6px auto auto; inline-size: 6px; block-size: 6px; border-radius: 50%; background: var(--colorBrandBackground); }
 .service-sheet.service-sheet {
   --sheet-height: calc(100dvh - (var(--ui-titlebar-height) + var(--ui-control)) / 2 - 8px - 12px - env(safe-area-inset-bottom));
-  inline-size: min(376px, calc(100vw - 24px)); max-inline-size: none; max-block-size: var(--sheet-height);
+  inline-size: min(424px, calc(100vw - 24px)); max-inline-size: none; max-block-size: var(--sheet-height);
   padding: 0; overflow: hidden; border: 1px solid var(--colorNeutralStrokeAlpha); border-radius: var(--ui-surface-radius);
 }
 .service-sheet-flyout.service-sheet-flyout { display: flex; flex-direction: column; }
@@ -29,11 +29,6 @@
 .service-mode-row .service-modes { flex: 1 1 168px; min-inline-size: min(100%, 168px); max-inline-size: 232px; margin-inline-start: auto; }
 .service-port-row .setting-switch { padding-block: 0; }
 .service-port-row .setting-switch .fui-Switch__label { font-weight: 600; }
-.service-profile-row .service-profile-select { flex: 1 1 104px; min-inline-size: min(100%, 104px); }
-.service-profile-value { flex: 1 1 auto; min-width: 0; overflow: hidden; text-align: start; text-overflow: ellipsis; white-space: nowrap; }
-.service-profile-chevron { flex: none; }
-.service-profile-actions { display: flex; flex: none; align-items: center; gap: var(--ui-gap-compact); margin-inline-start: auto; }
-.service-profile-updated { margin: 0; color: var(--colorNeutralForeground3); font-size: var(--ui-caption-size); line-height: var(--ui-caption-line); overflow-wrap: anywhere; }
 .service-modes.service-modes { --mode-inset: var(--ui-gap-compact); --mode-gap: var(--ui-gap-compact); position: relative; contain: paint; display: grid; grid-template-columns: repeat(var(--mode-count), minmax(44px, 1fr)); gap: var(--mode-gap); padding: var(--mode-inset); background: var(--colorNeutralBackground3); box-shadow: inset 0 0 0 1px var(--colorNeutralStroke2); border-radius: var(--ui-control-radius); }
 .service-modes[data-selected]::before {
   position: absolute; inset: var(--mode-inset) auto var(--mode-inset) var(--mode-inset);

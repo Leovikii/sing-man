@@ -1,7 +1,8 @@
-import { Dropdown, MessageBar, MessageBarBody } from '@fluentui/react-components'
+import { MessageBar, MessageBarBody } from '@fluentui/react-components'
 import { colorSchemes, schemeColors } from './catppuccin'
 import { useLanguage } from './LanguageProvider'
-import { DropdownOption, SettingsRow } from './SettingsLayout'
+import { DropdownOption, Select } from './Select'
+import { SettingsRow } from './SettingsLayout'
 import type { ColorScheme, LanguagePreference, ThemeMode } from './types'
 
 export function SettingsSelect<T extends string>({ label, value, values, onChange, disabled, swatches }: {
@@ -12,7 +13,7 @@ export function SettingsSelect<T extends string>({ label, value, values, onChang
   disabled?: boolean
   swatches?: Readonly<Record<T, string>>
 }) {
-  return <Dropdown className="setting-select" appearance="outline"
+  return <Select
     aria-label={label} value={values.find(item => item[0] === value)?.[1] ?? value} selectedOptions={[value]} disabled={disabled}
     onOptionSelect={(_, data) => {
       const option = values.find(item => item[0] === data.optionValue)
@@ -21,7 +22,7 @@ export function SettingsSelect<T extends string>({ label, value, values, onChang
     {values.map(([key, text]) => <DropdownOption key={key} value={key} text={text}>
       {swatches && <span className="appearance-swatch" aria-hidden="true" style={{ backgroundColor: swatches[key] }} />}{text}
     </DropdownOption>)}
-  </Dropdown>
+  </Select>
 }
 
 const schemeLabels = { pink: 'Pink', mauve: 'Purple', blue: 'Blue' } as const

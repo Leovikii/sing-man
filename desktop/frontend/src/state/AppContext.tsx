@@ -79,7 +79,7 @@ interface AppContextValue {
   profiles: ProfileDto[]
   activeProfile: ProfileDto | null
   switchProfile: (id: string) => Promise<void>
-  updateActiveProfile: () => Promise<void>
+  updateActiveProfile: () => Promise<boolean>
   mutateProfile: (command: ProfileCommand) => Promise<void>
   isSavingProfiles: boolean
 
@@ -207,7 +207,6 @@ export function AppProvider({ children, appearance }: { children: ReactNode; app
 
   const [profiles, setProfiles] = useState<ProfileDto[]>([])
   const [activeProfile, setActiveProfile] = useState<ProfileDto | null>(null)
-  const [isUpdatingProfile, setIsUpdatingProfile] = useState(false)
   const [isSavingProfiles, setIsSavingProfiles] = useState(false)
   const profilesSaving = useRef(false)
 
@@ -671,24 +670,24 @@ export function AppProvider({ children, appearance }: { children: ReactNode; app
   }, [activeProfile?.id, isProcessing, refreshData])
 
   const updateActiveProfile = useCallback(async () => {
-    if (isUpdatingProfile || isProcessing || modeSaveInFlight.current) return
-    setIsUpdatingProfile(true)
+    if (isProcessing || modeSaveInFlight.current) return false
     setIsProcessing(true)
     try {
       const result = await Backend.UpdateActiveProfile()
-      if (result === 'Success') {
-        await refreshData()
-      } else {
+      if (result !== 'Success') {
         setErrorAlert(cleanLog(result))
+        return false
       }
+      await refreshData()
+      return true
     } catch (error) {
       const message = cleanLog(error instanceof Error ? error.message : String(error))
       setErrorAlert(message)
+      return false
     } finally {
-      setIsUpdatingProfile(false)
       setIsProcessing(false)
     }
-  }, [isProcessing, isUpdatingProfile, refreshData, setErrorAlert])
+  }, [isProcessing, refreshData, setErrorAlert])
 
   const mutateProfile = useCallback(async (command: ProfileCommand) => {
     if (profilesSaving.current || isProcessing || modeSaveInFlight.current) throw new Error('Operation failed')

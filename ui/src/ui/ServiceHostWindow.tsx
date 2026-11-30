@@ -2,7 +2,7 @@ import { useCallback, useState } from 'react'
 import { Button } from './Button'
 import { hostMessage, type FrontendHost, type HostCommand } from './host'
 import { ConfigPortOverride, ServiceDashboard, ServiceWindow, ServiceStatusNotice, serviceStatusContent, serviceStatusLabel, type ServiceIssue, type ServiceStatus, type SettingsTab } from './ServiceShell'
-import { ConfigurationPage, ConfigurationDialog, formatConfigurationDate, useConfigurationDialog } from './ProfileConfiguration'
+import { ConfigurationPage, ConfigurationDialog, useConfigurationDialog, useProfileUpdate } from './ProfileConfiguration'
 import { ApplicationSettings, StartupSettings } from './ApplicationSettings'
 import { ApplicationLogs } from './ApplicationLogs'
 import { InboundOverrideSettings } from './InboundOverrideSettings'
@@ -35,8 +35,8 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
   const profileId = snapshot.activeProfileId ?? ''
   const source = snapshot.source
   const load = useCallback<FrontendHost['readConfiguration']>((id, signal) => client.readConfiguration(id, signal), [client])
-  const updated = formatConfigurationDate(locale, snapshot.updatedAt)
-  const configuration = useConfigurationDialog(snapshot.profiles.find(profile => profile.id === profileId), updated)
+  const profileUpdate = useProfileUpdate(source ?? profileId, snapshot.updatedAt, () => execute({ kind: 'update' }))
+  const configuration = useConfigurationDialog(snapshot.profiles.find(profile => profile.id === profileId), profileUpdate.updated)
   const busy = status === 'loading' || status === 'unavailable' || Boolean(pending)
   const pendingMode = pending?.kind === 'mode' ? pending.value : undefined
   const canStart = status === 'stopped' || status === 'standby' || status === 'error' || status === 'networkTimeout'
@@ -106,11 +106,11 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
   return <ServiceWindow controls={{
       running: snapshot.status === 'running', busy: busy || installing, powerBusy: powerBusy || installing,
       pendingMode: portOverride ? undefined : pendingMode, portOverride, status: t(serviceStatusLabel(service)),
-      profiles: snapshot.profiles, profileId, canManageProfiles: snapshot.canManageProfiles, updated,
+      profiles: snapshot.profiles, profileId, canManageProfiles: snapshot.canManageProfiles, profileUpdate,
       source,
       modes, mode: snapshot.mode ?? '', modeLabel: modeControl ? t(modeControl.label) : undefined,
       onToggle: () => void execute({ kind: status === 'running' ? 'stop' : 'start' }),
-      onRestart: () => void execute({ kind: 'restart' }), onUpdate: () => void execute({ kind: 'update' }),
+      onRestart: () => void execute({ kind: 'restart' }),
       onProfile: id => void execute({ kind: 'selectProfile', id }),
       onMode: value => { const mode = modes.find(option => option.value === value); if (mode) void execute({ kind: 'mode', value: mode.value }) },
       onConfiguration: configuration.open, onVisibilityChange: setServiceControlsOpen,
@@ -134,7 +134,8 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
           : tab === 'logs' ? <ApplicationLogs text={logText} copied={copiedLogs}
             onCopy={() => void navigator.clipboard.writeText(logText).then(() => setCopiedLogs(true)).catch(reportWindowError)}
             onClear={() => { setClearedLogs(logLines); setCopiedLogs(false) }} />
-            : <ConfigurationPage profiles={snapshot.profiles} profileId={profileId} source={source} updated={updated} running={snapshot.status === 'running'} busy={busy}
+            : <ConfigurationPage profiles={snapshot.profiles} profileId={profileId} source={source} profileUpdate={profileUpdate}
+                running={snapshot.status === 'running'} busy={busy || installing}
                 canManage={source !== undefined || snapshot.canManageProfiles} onSelect={id => executeOrThrow({ kind: 'selectProfile', id })}
                 onOpen={configuration.open}
               notice={snapshot.externalConfigurationEdit && <ServiceStatusNotice title="Configuration changed on the device" intent="info"

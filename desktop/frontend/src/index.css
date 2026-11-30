@@ -1,10 +1,8 @@
 @import "overlayscrollbars/overlayscrollbars.css";
 @import "sing-ui/styles.css";
 
-* { box-sizing: border-box; }
 html, body, #app { width: 100%; height: 100%; margin: 0; }
 body { overflow: hidden; background: transparent; user-select: none; }
-button, input, textarea { font: inherit; }
 input, textarea, .selectable { user-select: text; }
 
 .editor-reset-confirm { flex: 0 0 auto; }
@@ -57,17 +55,11 @@ button.danger-icon-button:hover:not(:disabled) { color: var(--colorPaletteRedFor
 
 @keyframes winbox-spin { to { transform: rotate(360deg); } }
 
-@media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; scroll-behavior: auto !important; transition-duration: .01ms !important; }
-}
-
 @media (forced-colors: active) {
   html[data-ui-ready] { background: Canvas !important; }
-  .settings-card, .product-dialog { border: 1px solid CanvasText; box-shadow: none; }
 }
 
 /* Content must remain usable when text scaling exceeds the original compact layout. */
-.expand-content { overflow: hidden; }
 .editor-input.editor-input { min-height: 0; max-height: none; font-family: var(--fontFamilyMonospace); font-size: 12px; line-height: 18px; }
 
 .mirror-controls { gap: 0; }

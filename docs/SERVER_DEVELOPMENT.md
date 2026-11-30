@@ -172,6 +172,7 @@ SagerNet 路径沿用现有脚本的精确名称 `sing-box_<版本>_openwrt_<apk
 - WSL 中的 OpenWrt 25.12.6 x86_64 QEMU 验证了统一脚本验签安装 APK、HTTPS 登录和 API 冒烟检查。两个服务器都通过了签名测试源从 Alpha.1 更新至实验版的测试。Debian 另验证了已验证的候选包无法启动时，使用已有 DEB 离线回滚并恢复 HTTPS。两个测试环境均回到 Alpha.1。
 - Edge 加载 Dark Reader 4.9.135 后访问两个服务端登录页，验证系统切到深色或在深色下刷新时，扩展的动态主题均未覆盖面板配色。WSL 复核了 APK、DEB 与诊断归档的测试签名和清单，并确认三者内嵌同一服务端可执行文件。
 - WSL 通过 Go 测试与 `go vet`、生产前端构建、12 项前端测试、ShellCheck 和 46 项 shell 回归。本地评审包使用测试签名。正式签名与首个 GitHub 预览发行版在审查后办理。
+- 配置操作定稿后重新构建并复核 APK、DEB 和诊断归档的清单、测试签名与内嵌程序。用统一 SSH 安装脚本在 OpenWrt QEMU 和 WSL Debian 重装，验证现有面板设置、服务状态、HTTPS 登录、API 冒烟以及实际提供的定稿前端资源。独立 systemd 单元通过自启与运行状态回归。
 
 ### 0.1.0-test.7 验收记录
 

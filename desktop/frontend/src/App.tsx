@@ -7,7 +7,7 @@ import * as Backend from './api/backend'
 import { useApp } from './state/AppContext'
 import DesktopDashboard from './components/DesktopDashboard'
 import { ServiceWindow, ServiceStatusNotice, serviceStatusContent, serviceStatusLabel, type SettingsTab } from 'sing-ui/service-shell'
-import { ConfigurationDialog, formatConfigurationDate, useConfigurationDialog } from 'sing-ui/profile-configuration'
+import { ConfigurationDialog, useConfigurationDialog, useProfileUpdate } from 'sing-ui/profile-configuration'
 import { useLanguage } from 'sing-ui/language'
 import { AppLogs } from './components/AppLogsDialog'
 import { DesktopConfiguration, useDesktopPortOverride } from './components/DesktopConfiguration'
@@ -24,7 +24,7 @@ const modeValue = (tun: boolean, proxy: boolean) => tun ? (proxy ? 'mixed' : 'tu
 export default function App() {
   const app = useApp()
   const portOverride = useDesktopPortOverride()
-  const { locale, t } = useLanguage()
+  const { t } = useLanguage()
   const nativeWindow = useMemo(getCurrentWindow, [])
   const [maximized, setMaximized] = useState(false)
   const [windowActive, setWindowActive] = useState(true)
@@ -49,8 +49,8 @@ export default function App() {
   const [settingsView, setSettingsView] = useState<SettingsTab | null>(null)
   const activeProfile = app.activeProfile?.id ?? ''
   const profiles = useMemo(() => app.profiles.map(profile => ({ id: profile.id, name: profile.name, address: profile.url })), [app.profiles])
-  const updated = formatConfigurationDate(locale, app.activeProfile?.updated)
-  const configuration = useConfigurationDialog(profiles.find(profile => profile.id === activeProfile), updated)
+  const profileUpdate = useProfileUpdate(activeProfile, app.activeProfile?.updated, app.updateActiveProfile)
+  const configuration = useConfigurationDialog(profiles.find(profile => profile.id === activeProfile), profileUpdate.updated)
   const loadConfiguration = useCallback(async (id: string | null, signal: AbortSignal) => {
     signal.throwIfAborted()
     const file = id ? await Backend.ReadProfileConfiguration(id) : null
@@ -164,7 +164,7 @@ export default function App() {
     switch (status.issue) {
       case 'coreMissing': return primary(app.updateState === 'installError' ? 'Retry download' : 'Download sing-box', () => void app.performUpdate(), installLocked)
       case 'configMissing': return app.activeProfile
-        ? primary('Update profile', () => void app.updateActiveProfile(), serviceBusy)
+        ? primary('Update profile', () => void profileUpdate.onUpdate(), serviceBusy)
         : profiles.length ? primary('Choose a profile', () => setSettingsView('profiles'), serviceBusy)
           : primary('Add profile', addProfile, serviceBusy)
       case 'permissionRequired': return primary('Authorize', () => app.setPermissionDialog('connect'), serviceBusy)
@@ -185,7 +185,7 @@ export default function App() {
       controls={{
         running: app.running, busy: serviceBusy, powerBusy,
         pendingMode: app.pendingMode && modeValue(app.pendingMode.tunMode, app.pendingMode.sysProxy), portOverride,
-        status: t(serviceStatusLabel(status)), profiles, profileId: activeProfile, updated,
+        status: t(serviceStatusLabel(status)), profiles, profileId: activeProfile, profileUpdate,
         modes: app.inboundOverride.enabled ? modes : [], mode: modeValue(app.tunMode, app.sysProxy),
         onToggle: () => {
           if (!app.running && status.issue === 'permissionRequired') app.setPermissionDialog('connect')
@@ -193,7 +193,6 @@ export default function App() {
           else start()
         },
         onRestart: () => void app.handleRestartCore(), onProfile: id => void app.switchProfile(id).catch(reportBackendError),
-        onUpdate: () => void app.updateActiveProfile(),
         onMode: mode => void app.handleSwitchMode({ tunMode: mode !== 'proxy', sysProxy: mode !== 'tun' }).then(serviceResult).catch(reportBackendError),
         onConfiguration: configuration.open, onVisibilityChange: setServiceControlsOpen,
         updateAvailable: app.programUpdateState === 'available', error: app.showErrorAlert ? app.errorAlertMessage : undefined,
@@ -211,7 +210,7 @@ export default function App() {
       } : undefined}
       settingsContent={tab => {
         switch (tab) {
-          case 'profiles': return <DesktopConfiguration profiles={profiles} profileId={activeProfile} updated={updated} running={app.running} busy={serviceBusy}
+          case 'profiles': return <DesktopConfiguration profiles={profiles} profileId={activeProfile} profileUpdate={profileUpdate} running={app.running} busy={serviceBusy}
             onOpen={configuration.open} portOverride={portOverride} />
           case 'logs': return <AppLogs />
           case 'app': return <SettingsPage showUwpModal={showUwpModal && app.permissionDialog !== 'uwp'}

@@ -5,12 +5,12 @@ import {
   Radio, RadioGroup, Spinner, Switch, Tab, TabList, Toast, ToastBody, Toaster, ToastTitle, Tooltip, useEventCallback, useToastController,
 } from '@fluentui/react-components'
 import { Button } from './Button'
-import { Add16Regular, ArrowClockwise16Regular, ArrowLeft16Regular, Delete16Regular, Dismiss16Regular, DocumentSettings16Regular, Edit16Regular, Settings16Regular } from '@fluentui/react-icons'
+import { ArrowClockwise16Regular, ArrowLeft16Regular, Dismiss16Regular, DocumentSettings16Regular, Settings16Regular } from '@fluentui/react-icons'
 import './service-shell.css'
 import { SettingsSwitch } from './SettingsLayout'
 import { useLanguage } from './LanguageProvider'
 import { BottomSheetMotion } from './motion'
-import { ProfilePicker, type QuickConfigurationAction } from './ProfileConfiguration'
+import { ProfileActions, ProfileAddButton, ProfilePicker, type ConfigurationAction, type ProfileAction, type ProfileUpdate } from './ProfileConfiguration'
 import { WindowTitleBar } from './WindowTitleBar'
 import { useVisualViewport } from './useVisualViewport'
 import type { DashboardStatus } from './host'
@@ -34,8 +34,11 @@ export function ServiceWindow({ controls, chrome, caption, dashboard, tab, onTab
   notification?: { message: string; intent: 'error' | 'success'; onDismiss(): void }
   children?: ReactNode
 }) {
+  const { t } = useLanguage()
+  const updateState = controls.profileUpdate.state
   return <div className="app-shell">
     <WindowTitleBar {...chrome}><ServiceControls {...controls} onSettings={onTab} />{caption}</WindowTitleBar>
+    <span className="profile-update-announcement" role="status">{updateState === 'idle' ? '' : t(updateState === 'updating' ? 'Updating...' : 'Profile updated')}</span>
     <main className="app-content" aria-label="Sing Man">
       {dashboard}
       {tab && <SettingsWorkspace view={tab} onTab={onTab} onBack={() => onTab(null)} notice={settingsNotice}>
@@ -106,7 +109,7 @@ export interface ServiceControlsProps {
   profileId: string
   canManageProfiles?: boolean
   source?: string
-  updated: string
+  profileUpdate: ProfileUpdate
   modes: readonly { value: string; label: string }[]
   mode: string
   modeLabel?: string
@@ -114,48 +117,40 @@ export interface ServiceControlsProps {
   onToggle(): void
   onRestart(): void
   onProfile(id: string): void
-  onUpdate(): void
   onMode(mode: string): void
   onSettings(view: SettingsTab): void
-  onConfiguration(action: QuickConfigurationAction, trigger: HTMLElement | null): void
+  onConfiguration(action: ConfigurationAction, trigger: HTMLElement | null): void
   onVisibilityChange?(open: boolean): void
   updateAvailable?: boolean
   error?: string
   permissionPending?: boolean
 }
 
-const QuickProfileCard = memo(function QuickProfileCard({ id, running, busy, profiles, profileId, canManageProfiles, source, updated, onProfile, onUpdate, openConfiguration }: Pick<ServiceControlsProps, 'running' | 'busy' | 'profiles' | 'profileId' | 'canManageProfiles' | 'source' | 'updated' | 'onProfile' | 'onUpdate'> & {
+const QuickProfileCard = memo(function QuickProfileCard({ id, running, busy, profiles, profileId, canManageProfiles, source, profileUpdate, onProfile, openConfiguration }: Pick<ServiceControlsProps, 'running' | 'busy' | 'profiles' | 'profileId' | 'canManageProfiles' | 'source' | 'profileUpdate' | 'onProfile'> & {
   id: string
-  openConfiguration(action: QuickConfigurationAction): void
+  openConfiguration(action: ConfigurationAction): void
 }) {
   const { t } = useLanguage()
-  const selected = profiles.find(profile => profile.id === profileId)
-  const hasSource = source === undefined ? Boolean(selected) : Boolean(source)
+  const selected = profiles.some(profile => profile.id === profileId)
+  const hasSource = source === undefined ? selected : Boolean(source)
   const canManage = source === undefined && canManageProfiles
-  const canDelete = Boolean(selected) && !running
+  const actions: ProfileAction[] = []
+  if (canManage || source !== undefined) actions.push('edit')
+  if (canManage) actions.push('delete')
   return <section className="service-card" aria-labelledby={id}>
     <div className="service-card-heading">
       <h3 id={id}><DocumentSettings16Regular aria-hidden="true" />{t('Profile')}</h3>
-      {canManage && <Button appearance="secondary" icon={<Add16Regular />} disabled={busy} data-add-profile onClick={() => openConfiguration('add')}>{t('Add profile')}</Button>}
+      {canManage && <ProfileAddButton disabled={busy} onClick={() => openConfiguration('add')} />}
     </div>
     <div className="service-profile-row">
       <ProfilePicker profiles={profiles} profileId={profileId} source={source} disabled={busy} onProfile={onProfile} />
-      <div className="service-profile-actions">
-        <Tooltip content={t('Update profile')} relationship="label"><Button className="ui-icon-button" appearance="secondary" icon={<ArrowClockwise16Regular />}
-          aria-label={t('Update profile')} disabled={busy || !hasSource} onClick={onUpdate} /></Tooltip>
-        {(canManage || source !== undefined) && <Tooltip content={t('Edit profile')} relationship="label"><Button className="ui-icon-button" appearance="secondary" icon={<Edit16Regular />}
-          aria-label={t('Edit profile')} disabled={busy || (source === undefined && !selected)} onClick={() => openConfiguration('edit')} /></Tooltip>}
-        {canManage && <Tooltip content={t(running && selected ? 'Stop sing-box to delete the selected profile' : 'Delete profile')} relationship="description">
-          <Button className="ui-icon-button" appearance="secondary" icon={<Delete16Regular />} aria-label={t('Delete profile')}
-            disabledFocusable={busy || !canDelete} onClick={() => { if (!busy && canDelete) openConfiguration('delete') }} />
-        </Tooltip>}
-      </div>
+      <ProfileActions actions={actions} update={profileUpdate} busy={busy} available={hasSource}
+        canOpen={source !== undefined || selected} running={running} onOpen={openConfiguration} />
     </div>
-    {updated && <p className="service-profile-updated">{t('Last updated')}{' '}{updated}</p>}
   </section>
 })
 
-export function ServiceControls({ running, busy, powerBusy = busy, pendingMode, status, profiles, profileId, canManageProfiles = true, source, updated, modes, mode, modeLabel, portOverride, onToggle, onRestart, onProfile, onUpdate, onMode, onSettings, onConfiguration, onVisibilityChange, updateAvailable, error, permissionPending }: ServiceControlsProps) {
+export function ServiceControls({ running, busy, powerBusy = busy, pendingMode, status, profiles, profileId, canManageProfiles = true, source, profileUpdate, modes, mode, modeLabel, portOverride, onToggle, onRestart, onProfile, onMode, onSettings, onConfiguration, onVisibilityChange, updateAvailable, error, permissionPending }: ServiceControlsProps) {
   const { t } = useLanguage()
   const titleId = useId()
   const statusId = useId()
@@ -167,7 +162,7 @@ export function ServiceControls({ running, busy, powerBusy = busy, pendingMode, 
   const restoreModeFocus = useRef(false)
   const restoreAfterDismiss = useRef(false)
   const restoreAfterPermission = useRef(false)
-  const pendingConfiguration = useRef<QuickConfigurationAction>(undefined)
+  const pendingConfiguration = useRef<ConfigurationAction>(undefined)
   const modePending = pendingMode !== undefined
   const visible = open && !permissionPending
   const sheet = useVisualViewport(visible && narrow)
@@ -215,7 +210,7 @@ export function ServiceControls({ running, busy, powerBusy = busy, pendingMode, 
     input={{ className: 'service-mode-input' }} label={{ className: 'service-mode-label', children: t(option.label) }}
     indicator={{ className: 'service-mode-indicator' }} />), [modes, t])
   const goTo = useEventCallback((view: SettingsTab) => { setOpen(false); onSettings(view) })
-  const openConfiguration = useEventCallback((action: QuickConfigurationAction) => {
+  const openConfiguration = useEventCallback((action: ConfigurationAction) => {
     pendingConfiguration.current = action
     setOpen(false)
   })
@@ -228,7 +223,6 @@ export function ServiceControls({ running, busy, powerBusy = busy, pendingMode, 
     return true
   })
   const selectProfile = useEventCallback(onProfile)
-  const updateProfile = useEventCallback(onUpdate)
   const quickChangePending = modePending || Boolean(portOverride?.busy)
   const otherBusy = busy && !quickChangePending
   const runningBeforeChange = useRef(running)
@@ -250,8 +244,8 @@ export function ServiceControls({ running, busy, powerBusy = busy, pendingMode, 
       {error && <MessageBar intent="error"><MessageBarBody>{t(error)}</MessageBarBody></MessageBar>}
       <div inert={quickChangePending}>
         <QuickProfileCard id={titleId + '-profile'} running={shownRunning}
-          busy={otherBusy} profiles={profiles} profileId={profileId} canManageProfiles={canManageProfiles} source={source} updated={updated}
-          onProfile={selectProfile} onUpdate={updateProfile} openConfiguration={openConfiguration} />
+          busy={otherBusy} profiles={profiles} profileId={profileId} canManageProfiles={canManageProfiles} source={source}
+          onProfile={selectProfile} profileUpdate={profileUpdate} openConfiguration={openConfiguration} />
       </div>
       {(hasModes || portControl) && <section className="service-card" aria-labelledby={hasModes ? titleId + '-mode' : undefined}
         aria-label={hasModes ? undefined : t('Ports')}>

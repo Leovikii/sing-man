@@ -9,9 +9,8 @@ import {
   Text,
   Textarea,
   Switch,
-  Tooltip,
 } from '@fluentui/react-components'
-import { Button } from 'sing-ui/button'
+import { Button, IconButton } from 'sing-ui/button'
 import {
   Edit16Regular,
   QuestionCircle16Regular,
@@ -225,7 +224,7 @@ export default function SettingsPage({ showUwpModal, onOpenUwp, onCloseUwp, onOp
           <SettingRow label={t("Download proxy")} htmlFor={proxySwitch}>
             <div className="setting-inline mirror-controls">
               <div className={`mirror-edit ${app.mirrorEnabled ? 'mirror-edit-open' : ''}`} inert={!app.mirrorEnabled} aria-hidden={!app.mirrorEnabled}>
-                <Button appearance="secondary" className="ui-icon-button" icon={<Edit16Regular />} onClick={() => void app.openEditor('mirror')} aria-label={t("Edit proxy URL")} />
+                <IconButton icon={<Edit16Regular />} onClick={() => void app.openEditor('mirror')} label={t("Edit proxy URL")} />
               </div>
               <Switch id={proxySwitch} checked={app.mirrorEnabled} onChange={() => void app.handleMirrorToggle()} />
             </div>
@@ -234,7 +233,8 @@ export default function SettingsPage({ showUwpModal, onOpenUwp, onCloseUwp, onOp
         general={<>
           <SettingRow label={t("UWP loopback")}><Button appearance="secondary" size="small" className="winbox-secondary-button winbox-small-button setting-action-button" icon={<Edit16Regular />} onClick={onOpenUwp}>{t("Edit")}</Button></SettingRow>
           <StartupSetting />
-          <SettingRow label={<span className="setting-inline">{t("Auto connect")}<Tooltip content={t("TUN and Mixed need approval")} relationship="description"><Button appearance="transparent" className="ui-icon-button" icon={<QuestionCircle16Regular />} aria-label={t("About auto connect")} /></Tooltip></span>}><SelectSetting label={t("Auto connect")} value={app.autoConnectState} options={autoConnectModes} onChange={(value) => void app.handleAutoConnectChange(value)} /></SettingRow>
+          <SettingRow label={<span className="setting-inline">{t("Auto connect")}<IconButton appearance="transparent" icon={<QuestionCircle16Regular />}
+            label={t("About auto connect")} description={t("TUN and Mixed need approval")} /></span>}><SelectSetting label={t("Auto connect")} value={app.autoConnectState} options={autoConnectModes} onChange={(value) => void app.handleAutoConnectChange(value)} /></SettingRow>
           <SettingRow label={t("On close action")}><SelectSetting label={t("On close action")} value={app.closeBehavior} options={closeModes} onChange={(value) => void app.handleCloseBehaviorChange(value)} /></SettingRow>
         </>}
         appearance={{ theme: app.themeMode, scheme: app.colorScheme, language,
