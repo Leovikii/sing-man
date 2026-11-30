@@ -397,7 +397,10 @@ mod tests {
         let snapshot = storage.load().expect("load defaults");
 
         assert_eq!(snapshot.settings.auto_connect_state, "smart");
-        assert_eq!(snapshot.settings.color_scheme, crate::models::ColorScheme::Blue);
+        assert_eq!(
+            snapshot.settings.color_scheme,
+            crate::models::ColorScheme::Blue
+        );
         assert!(snapshot.settings.ipv6_enabled);
         assert_eq!(snapshot.profiles, Vec::<Profile>::new());
         assert!(!storage.paths().settings_file().exists());

@@ -43,13 +43,19 @@ fn default_theme_mode() -> String {
     appearance_defaults().theme_mode.clone()
 }
 
-fn default_color_scheme() -> ColorScheme { appearance_defaults().color_scheme }
-fn default_language() -> LanguagePreference { appearance_defaults().language }
+fn default_color_scheme() -> ColorScheme {
+    appearance_defaults().color_scheme
+}
+fn default_language() -> LanguagePreference {
+    appearance_defaults().language
+}
 
 fn appearance_defaults() -> &'static AppearancePreferences {
     static DEFAULTS: std::sync::OnceLock<AppearancePreferences> = std::sync::OnceLock::new();
-    DEFAULTS.get_or_init(|| serde_json::from_str(include_str!("../../../ui/preferences.defaults.json"))
-        .expect("shared appearance defaults must match the host contract"))
+    DEFAULTS.get_or_init(|| {
+        serde_json::from_str(include_str!("../../../ui/preferences.defaults.json"))
+            .expect("shared appearance defaults must match the host contract")
+    })
 }
 
 fn default_ipv6_enabled() -> bool {
@@ -139,7 +145,9 @@ pub enum LanguagePreference {
     Chinese,
 }
 
-fn default_enabled() -> bool { true }
+fn default_enabled() -> bool {
+    true
+}
 
 impl Default for GlobalSettings {
     fn default() -> Self {

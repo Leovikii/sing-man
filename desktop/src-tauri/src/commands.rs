@@ -1,11 +1,13 @@
 use crate::core::CoreProcess;
-use crate::models::{AppearancePreferences, DataSnapshot, Profile, DEFAULT_MIXED_CONFIG, DEFAULT_TUN_CONFIG};
+use crate::models::{
+    AppearancePreferences, DataSnapshot, Profile, DEFAULT_MIXED_CONFIG, DEFAULT_TUN_CONFIG,
+};
 use crate::native_api::{Dashboard, PreparedApi, MANAGED_DASHBOARD_PATH};
 use crate::paths::AppPaths;
 use crate::platform::windows::{
-    configure_hidden_command, get_uwp_apps as platform_get_uwp_apps, owns_tcp_listener, query_autostart,
-    read_system_proxy, replace_file_with_backup, restore_system_proxy, set_autostart,
-    set_loopback_exemptions,
+    configure_hidden_command, get_uwp_apps as platform_get_uwp_apps, owns_tcp_listener,
+    query_autostart, read_system_proxy, replace_file_with_backup, restore_system_proxy,
+    set_autostart, set_loopback_exemptions,
 };
 use crate::runtime::{RuntimeState, StartupStatus};
 use crate::startup::network::{smart_connect, Decision};
@@ -199,7 +201,11 @@ async fn inbound_override_state(runtime: &RuntimeState, enabled: bool) -> Inboun
         Some(core) => core.lock().await.inbound_override != enabled,
         None => false,
     };
-    InboundOverrideState { enabled, editable: true, restart_required }
+    InboundOverrideState {
+        enabled,
+        editable: true,
+        restart_required,
+    }
 }
 
 #[tauri::command]
@@ -212,10 +218,16 @@ pub async fn set_inbound_override(
     let _operation = runtime.operation().await;
     let handoff = app.state::<crate::handoff::HandoffState>();
     if handoff.busy.load(std::sync::atomic::Ordering::Acquire) {
-        return Err(AppError::new("handoff_in_progress", "Privilege change is in progress"));
+        return Err(AppError::new(
+            "handoff_in_progress",
+            "Privilege change is in progress",
+        ));
     }
     let (tun_mode, sys_proxy) = {
-        let mut pending = handoff.pending_mode.lock().map_err(|_| AppError::operation_failed())?;
+        let mut pending = handoff
+            .pending_mode
+            .lock()
+            .map_err(|_| AppError::operation_failed())?;
         let modes = storage.update(|snapshot| {
             snapshot.settings.inbound_override = enabled;
             Ok::<_, AppError>((snapshot.state.tun_mode, snapshot.state.sys_proxy))
@@ -328,7 +340,8 @@ pub async fn get_init_data(
         &app,
         "Load application state",
         storage.load().map_err(|_| AppError::storage_load()),
-    ).await?;
+    )
+    .await?;
     let mut data =
         init_data_from_snapshot(&storage, &runtime, snapshot, program_updates_enabled(&app)).await;
     data.handoff_action = app
@@ -732,7 +745,10 @@ pub fn set_auto_connect(state: String, storage: State<'_, Storage>) -> Result<St
 
 #[tauri::command]
 pub fn get_preferences(storage: State<'_, Storage>) -> Result<AppearancePreferences, AppError> {
-    let settings = storage.load().map_err(|_| AppError::storage_load())?.settings;
+    let settings = storage
+        .load()
+        .map_err(|_| AppError::storage_load())?
+        .settings;
     Ok(AppearancePreferences {
         theme_mode: settings.theme_mode,
         color_scheme: settings.color_scheme,
@@ -741,7 +757,10 @@ pub fn get_preferences(storage: State<'_, Storage>) -> Result<AppearancePreferen
 }
 
 #[tauri::command]
-pub fn save_preferences(preferences: AppearancePreferences, storage: State<'_, Storage>) -> Result<(), AppError> {
+pub fn save_preferences(
+    preferences: AppearancePreferences,
+    storage: State<'_, Storage>,
+) -> Result<(), AppError> {
     if !matches!(preferences.theme_mode.as_str(), "light" | "dark" | "system") {
         return Err(AppError::invalid_input("Theme mode is invalid"));
     }
@@ -808,7 +827,12 @@ pub async fn save_mode(
             "The kernel started while saving mode; retry the mode change",
         ));
     }
-    if !storage.load().map_err(|_| AppError::storage_load())?.settings.inbound_override {
+    if !storage
+        .load()
+        .map_err(|_| AppError::storage_load())?
+        .settings
+        .inbound_override
+    {
         return Err(AppError::invalid_input("Inbound override is off"));
     }
     runtime.set_permission_pending(&app, false);
@@ -891,13 +915,20 @@ pub async fn apply_state(
     runtime: State<'_, RuntimeState>,
 ) -> Result<String, AppError> {
     let target = requested_mode(target_tun, target_proxy)
-        .map_or(ServiceTarget::Running(false), |(tun, proxy)| ServiceTarget::Mode(tun, proxy));
+        .map_or(ServiceTarget::Running(false), |(tun, proxy)| {
+            ServiceTarget::Mode(tun, proxy)
+        });
     let result = apply_state_impl(&app, target, &storage, &runtime).await;
     log_failed_result(&runtime, &app, "Change service state", result).await
 }
 
 #[tauri::command]
-pub async fn set_service_running(app: AppHandle, running: bool, storage: State<'_, Storage>, runtime: State<'_, RuntimeState>) -> Result<String, AppError> {
+pub async fn set_service_running(
+    app: AppHandle,
+    running: bool,
+    storage: State<'_, Storage>,
+    runtime: State<'_, RuntimeState>,
+) -> Result<String, AppError> {
     let result = apply_state_impl(&app, ServiceTarget::Running(running), &storage, &runtime).await;
     log_failed_result(&runtime, &app, "Change service state", result).await
 }
@@ -907,7 +938,11 @@ fn requested_mode(target_tun: bool, target_proxy: bool) -> Option<(bool, bool)> 
 }
 
 #[derive(Clone, Copy)]
-enum ServiceTarget { Running(bool), Mode(bool, bool), Resume(bool, bool) }
+enum ServiceTarget {
+    Running(bool),
+    Mode(bool, bool),
+    Resume(bool, bool),
+}
 
 async fn apply_state_impl(
     app: &AppHandle,
@@ -933,7 +968,9 @@ async fn apply_state_impl(
         let result = stop_core_impl(app, runtime).await;
         if result == "Stopped" || result.starts_with("Error:") {
             let level = if result == "Stopped" { "INFO" } else { "ERROR" };
-            let _ = runtime.append_app_log(app, level, &format!("Stop sing-box: {result}")).await;
+            let _ = runtime
+                .append_app_log(app, level, &format!("Stop sing-box: {result}"))
+                .await;
         }
         if result == "Stopped" || result == "Already stopped" {
             let _ = app.emit("status", false);
@@ -956,9 +993,15 @@ async fn apply_state_impl(
 
     let inbound_override = snapshot.settings.inbound_override;
     let (target_tun, target_proxy) = match target {
-        ServiceTarget::Mode(..) if !inbound_override => return Err(AppError::invalid_input("Inbound override is off")),
-        ServiceTarget::Mode(false, false) => return Err(AppError::invalid_input("Select a connection mode")),
-        ServiceTarget::Mode(tun, proxy) | ServiceTarget::Resume(tun, proxy) if inbound_override => (tun, proxy || !tun),
+        ServiceTarget::Mode(..) if !inbound_override => {
+            return Err(AppError::invalid_input("Inbound override is off"))
+        }
+        ServiceTarget::Mode(false, false) => {
+            return Err(AppError::invalid_input("Select a connection mode"))
+        }
+        ServiceTarget::Mode(tun, proxy) | ServiceTarget::Resume(tun, proxy) if inbound_override => {
+            (tun, proxy || !tun)
+        }
         _ => {
             let tun = snapshot.state.tun_mode;
             (tun, snapshot.state.sys_proxy || (inbound_override && !tun))
@@ -970,14 +1013,16 @@ async fn apply_state_impl(
     }
     let core = runtime.core().await;
     let was_running = core.is_some();
-    if was_running && matches!(target, ServiceTarget::Running(true)) { return Ok("Success".to_owned()); }
+    if was_running && matches!(target, ServiceTarget::Running(true)) {
+        return Ok("Success".to_owned());
+    }
     let applied_override = match core {
         Some(core) => core.lock().await.inbound_override,
         None => inbound_override,
     };
-    let mode_changed = inbound_override && (snapshot.state.tun_mode != target_tun || snapshot.state.sys_proxy != target_proxy);
-    let needs_restart = !was_running
-        || mode_changed || applied_override != inbound_override;
+    let mode_changed = inbound_override
+        && (snapshot.state.tun_mode != target_tun || snapshot.state.sys_proxy != target_proxy);
+    let needs_restart = !was_running || mode_changed || applied_override != inbound_override;
 
     let previous = snapshot.clone();
     snapshot.state.tun_mode = target_tun;
@@ -1008,7 +1053,9 @@ async fn apply_state_impl(
         ));
     }
     if mode_changed {
-        storage.save_mode(target_tun, target_proxy).map_err(map_storage_write_error)?;
+        storage
+            .save_mode(target_tun, target_proxy)
+            .map_err(map_storage_write_error)?;
     }
     if !needs_restart {
         let _ = app.emit(
@@ -1029,7 +1076,9 @@ async fn apply_state_impl(
     if was_running {
         let stop_result = stop_core_impl(app, runtime).await;
         if stop_result.starts_with("Error") {
-            if mode_changed { let _ = storage.save_mode(previous.state.tun_mode, previous.state.sys_proxy); }
+            if mode_changed {
+                let _ = storage.save_mode(previous.state.tun_mode, previous.state.sys_proxy);
+            }
             let _ = app.emit("status", runtime.core().await.is_some());
             let _ = app.emit(
                 "state-sync",
@@ -1052,10 +1101,14 @@ async fn apply_state_impl(
             Ok("Success".to_owned())
         }
         Err(error) => {
-            if mode_changed { let _ = storage.save_mode(previous.state.tun_mode, previous.state.sys_proxy); }
+            if mode_changed {
+                let _ = storage.save_mode(previous.state.tun_mode, previous.state.sys_proxy);
+            }
             log_command_failure(runtime, app, "Start sing-box", &error).await;
             if !runtime.permission_pending() {
-                runtime.set_service_failure(app, Some(crate::runtime::ServiceFailure::StartFailed)).await;
+                runtime
+                    .set_service_failure(app, Some(crate::runtime::ServiceFailure::StartFailed))
+                    .await;
             }
             let _ = app.emit("status", false);
             Ok(format!("Error: {}", error.message))
@@ -1093,12 +1146,17 @@ async fn restart_core_impl(
         return Ok("Error: Core is not running".to_owned());
     }
     let snapshot = storage.load().map_err(|_| AppError::storage_load())?;
-    let candidate = build_runtime_config(&active_profile_path(&snapshot, storage.paths())?, &snapshot)?;
-    if inbound_override_state(runtime, snapshot.settings.inbound_override).await.restart_required {
+    let candidate =
+        build_runtime_config(&active_profile_path(&snapshot, storage.paths())?, &snapshot)?;
+    if inbound_override_state(runtime, snapshot.settings.inbound_override)
+        .await
+        .restart_required
+    {
         check_runtime_candidate(&storage.paths().core_dir, &candidate)?;
     }
-    if config_needs_admin(&candidate) && !crate::platform::privileges::is_elevated()
-        .map_err(|e| AppError::detailed("permission_check_failed", e.to_string()))?
+    if config_needs_admin(&candidate)
+        && !crate::platform::privileges::is_elevated()
+            .map_err(|e| AppError::detailed("permission_check_failed", e.to_string()))?
     {
         *app.state::<crate::handoff::HandoffState>()
             .pending_mode
@@ -1133,7 +1191,9 @@ async fn restart_core_impl(
         Err(error) => {
             log_command_failure(runtime, app, "Restart sing-box", &error).await;
             if !runtime.permission_pending() {
-                runtime.set_service_failure(app, Some(crate::runtime::ServiceFailure::StartFailed)).await;
+                runtime
+                    .set_service_failure(app, Some(crate::runtime::ServiceFailure::StartFailed))
+                    .await;
             }
             let _ = app.emit("status", false);
             refresh_tray(
@@ -1147,7 +1207,11 @@ async fn restart_core_impl(
     }
 }
 
-async fn report_tray_result(app: &AppHandle, runtime: &RuntimeState, result: Result<String, AppError>) {
+async fn report_tray_result(
+    app: &AppHandle,
+    runtime: &RuntimeState,
+    result: Result<String, AppError>,
+) {
     let message = match result {
         Ok(message) if matches!(message.as_str(), "Success" | "Stopped" | "Already stopped") => {
             return
@@ -1169,7 +1233,9 @@ pub async fn apply_state_from_tray(app: AppHandle, target_tun: bool, target_prox
     let target = if target_tun || target_proxy {
         ServiceTarget::Mode(target_tun, target_proxy)
     } else {
-        let raw_config = storage.load().is_ok_and(|snapshot| !snapshot.settings.inbound_override);
+        let raw_config = storage
+            .load()
+            .is_ok_and(|snapshot| !snapshot.settings.inbound_override);
         ServiceTarget::Running(raw_config && runtime.core().await.is_none())
     };
     let result = apply_state_impl(&app, target, &storage, &runtime).await;
@@ -1277,7 +1343,9 @@ async fn delete_stored_profile(
         }
         if snapshot.state.active_id == id {
             if running {
-                return Err(AppError::invalid_input("Stop sing-box to delete the selected profile"));
+                return Err(AppError::invalid_input(
+                    "Stop sing-box to delete the selected profile",
+                ));
             }
             snapshot.state.active_id.clear();
         }
@@ -1546,7 +1614,10 @@ pub async fn open_dashboard(
         ));
     }
     let Dashboard::Configured { url, .. } = &process.dashboard else {
-        return Err(AppError::new("dashboard_unavailable", "No dashboard is available"));
+        return Err(AppError::new(
+            "dashboard_unavailable",
+            "No dashboard is available",
+        ));
     };
     tauri_plugin_opener::OpenerExt::opener(&app)
         .open_url(url.clone(), None::<String>)
@@ -1554,7 +1625,11 @@ pub async fn open_dashboard(
 }
 
 #[derive(Serialize)]
-#[serde(tag = "state", rename_all = "camelCase", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "state",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum DashboardPanelDto {
     Loading,
     Disabled,
@@ -1568,7 +1643,9 @@ pub async fn get_dashboard_panel(
     runtime: State<'_, RuntimeState>,
 ) -> Result<DashboardPanelDto, AppError> {
     let Some(core) = runtime.core().await else {
-        return Ok(DashboardPanelDto::Unavailable { can_open_in_browser: false });
+        return Ok(DashboardPanelDto::Unavailable {
+            can_open_in_browser: false,
+        });
     };
     let (dashboard, pid) = {
         let process = core.lock().await;
@@ -1576,14 +1653,31 @@ pub async fn get_dashboard_panel(
     };
     let (address, url, managed) = match dashboard {
         Dashboard::Disabled => return Ok(DashboardPanelDto::Disabled),
-        Dashboard::Invalid(_) => return Ok(DashboardPanelDto::Unavailable { can_open_in_browser: false }),
-        Dashboard::Configured { address, url, managed_secret } => (address, url, managed_secret.is_some()),
+        Dashboard::Invalid(_) => {
+            return Ok(DashboardPanelDto::Unavailable {
+                can_open_in_browser: false,
+            })
+        }
+        Dashboard::Configured {
+            address,
+            url,
+            managed_secret,
+        } => (address, url, managed_secret.is_some()),
     };
     if !address.ip().is_loopback() {
         return Ok(DashboardPanelDto::BrowserOnly);
     }
-    let unavailable = DashboardPanelDto::Unavailable { can_open_in_browser: true };
-    if managed && !runtime.paths().core_dir.join(MANAGED_DASHBOARD_PATH).join("index.html").is_file() {
+    let unavailable = DashboardPanelDto::Unavailable {
+        can_open_in_browser: true,
+    };
+    if managed
+        && !runtime
+            .paths()
+            .core_dir
+            .join(MANAGED_DASHBOARD_PATH)
+            .join("index.html")
+            .is_file()
+    {
         return Ok(DashboardPanelDto::Loading);
     }
     if !pid.is_some_and(|pid| owns_tcp_listener(pid, address).unwrap_or_default()) {
@@ -1593,23 +1687,45 @@ pub async fn get_dashboard_panel(
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(3))
-        .build() else { return Ok(unavailable); };
+        .build()
+    else {
+        return Ok(unavailable);
+    };
     Ok(match client.get(&url).send().await {
         Ok(response) if response.status().is_success() => {
             let headers = response.headers();
-            if !headers.get(reqwest::header::CONTENT_TYPE).and_then(|value| value.to_str().ok())
-                .is_some_and(|value| value.split(';').next().is_some_and(|kind| kind.trim().eq_ignore_ascii_case("text/html")))
+            if !headers
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|value| {
+                    value
+                        .split(';')
+                        .next()
+                        .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("text/html"))
+                })
             {
                 return Ok(unavailable);
             }
-            if headers.contains_key("x-frame-options") || headers.get_all("content-security-policy").iter()
-                .filter_map(|value| value.to_str().ok())
-                .flat_map(|value| value.split(';'))
-                .any(|directive| directive.split_whitespace().next().is_some_and(|name| name.eq_ignore_ascii_case("frame-ancestors")))
+            if headers.contains_key("x-frame-options")
+                || headers
+                    .get_all("content-security-policy")
+                    .iter()
+                    .filter_map(|value| value.to_str().ok())
+                    .flat_map(|value| value.split(';'))
+                    .any(|directive| {
+                        directive
+                            .split_whitespace()
+                            .next()
+                            .is_some_and(|name| name.eq_ignore_ascii_case("frame-ancestors"))
+                    })
             {
                 return Ok(DashboardPanelDto::BrowserOnly);
             }
-            if runtime.core().await.is_some_and(|current| Arc::ptr_eq(&current, &core)) {
+            if runtime
+                .core()
+                .await
+                .is_some_and(|current| Arc::ptr_eq(&current, &core))
+            {
                 DashboardPanelDto::Ready { url, managed }
             } else {
                 unavailable
@@ -1620,16 +1736,27 @@ pub async fn get_dashboard_panel(
 }
 
 #[tauri::command]
-pub async fn get_managed_dashboard_secret(url: String, runtime: State<'_, RuntimeState>) -> Result<String, AppError> {
+pub async fn get_managed_dashboard_secret(
+    url: String,
+    runtime: State<'_, RuntimeState>,
+) -> Result<String, AppError> {
     if let Some(core) = runtime.core().await {
         let process = core.lock().await;
-        if let Dashboard::Configured { url: current, managed_secret: Some(secret), .. } = &process.dashboard {
+        if let Dashboard::Configured {
+            url: current,
+            managed_secret: Some(secret),
+            ..
+        } = &process.dashboard
+        {
             if *current == url {
                 return Ok(secret.clone());
             }
         }
     }
-    Err(AppError::new("dashboard_unavailable", "The dashboard has changed"))
+    Err(AppError::new(
+        "dashboard_unavailable",
+        "The dashboard has changed",
+    ))
 }
 #[tauri::command]
 pub fn open_url(app: AppHandle, url: String) -> Result<(), AppError> {
@@ -1697,7 +1824,8 @@ pub fn quit(app: AppHandle) {
 }
 
 pub(crate) fn refresh_tray(app: &AppHandle, running: bool, tun_mode: bool, sys_proxy: bool) {
-    let override_inbounds = app.try_state::<Storage>()
+    let override_inbounds = app
+        .try_state::<Storage>()
         .and_then(|storage| storage.load().ok())
         .is_none_or(|snapshot| snapshot.settings.inbound_override);
     let tun_mode = tun_mode && override_inbounds;
@@ -1746,7 +1874,11 @@ pub(crate) fn refresh_tray(app: &AppHandle, running: bool, tun_mode: bool, sys_p
         let _ = menu
             .mode_proxy
             .set_checked(running && !tun_mode && sys_proxy);
-        let _ = menu.stop.set_text(if !override_inbounds && !running { "Start Service" } else { "Stop Service" });
+        let _ = menu.stop.set_text(if !override_inbounds && !running {
+            "Start Service"
+        } else {
+            "Stop Service"
+        });
         let _ = menu.stop.set_checked(!running && override_inbounds);
     }
 }
@@ -2294,7 +2426,11 @@ async fn start_core_with_config(
         ));
     }
     runtime.set_permission_pending(app, false);
-    let PreparedApi { address: api_address, secret, dashboard } = crate::native_api::prepare(&mut config)
+    let PreparedApi {
+        address: api_address,
+        secret,
+        dashboard,
+    } = crate::native_api::prepare(&mut config)
         .map_err(|detail| AppError::detailed("native_api_invalid", detail))?;
     let bytes = serde_json::to_vec_pretty(&config).map_err(|_| AppError::operation_failed())?;
     write_atomic(&config_path, &bytes).map_err(|_| AppError::operation_failed())?;
@@ -2319,7 +2455,9 @@ async fn start_core_with_config(
         .take_output()
         .ok_or_else(|| AppError::new("core_start_failed", "Failed to capture sing-box output"))?;
     if let Dashboard::Invalid(reason) = &dashboard {
-        let _ = runtime.append_app_log(app, "WARN", &format!("Dashboard unavailable: {reason}")).await;
+        let _ = runtime
+            .append_app_log(app, "WARN", &format!("Dashboard unavailable: {reason}"))
+            .await;
     }
     process.dashboard = dashboard;
     process.inbound_override = snapshot.settings.inbound_override;
@@ -2348,7 +2486,7 @@ async fn start_core_with_config(
         }
         let mut detail = format!("Core startup failed: {error}; cleanup: {stop_result:?}");
         if let Some(line) = last_output {
-            detail.push_str("\n");
+            detail.push('\n');
             detail.push_str(&line);
         }
         let _ = runtime.append_app_log(app, "ERROR", &detail).await;
@@ -2463,9 +2601,17 @@ pub async fn startup_runtime(app: AppHandle, runtime: RuntimeState) {
             if runtime.is_exiting() || runtime.core().await.is_some() {
                 return;
             }
-            runtime.set_startup_status(&app, Some(StartupStatus::Detecting)).await;
+            runtime
+                .set_startup_status(&app, Some(StartupStatus::Detecting))
+                .await;
         }
-        let _ = runtime.append_app_log(&app, "INFO", "Smart connect: checking direct network access").await;
+        let _ = runtime
+            .append_app_log(
+                &app,
+                "INFO",
+                "Smart connect: checking direct network access",
+            )
+            .await;
         Some(tokio::select! {
             biased;
             _ = runtime.cancelled() => return,
@@ -2480,7 +2626,13 @@ pub async fn startup_runtime(app: AppHandle, runtime: RuntimeState) {
         return;
     }
     if report.is_some() && runtime.startup_status().await != Some(StartupStatus::Detecting) {
-        let _ = runtime.append_app_log(&app, "INFO", "Smart connect: superseded by a service operation").await;
+        let _ = runtime
+            .append_app_log(
+                &app,
+                "INFO",
+                "Smart connect: superseded by a service operation",
+            )
+            .await;
         return;
     }
     if runtime.core().await.is_some() {
@@ -2515,19 +2667,44 @@ pub async fn startup_runtime(app: AppHandle, runtime: RuntimeState) {
         let (level, decision, status) = match report.decision {
             Decision::Standby => ("INFO", "standby", Some(StartupStatus::Standby)),
             Decision::Start => ("INFO", "starting sing-box", None),
-            Decision::TimedOut => ("WARN", "network check timed out", Some(StartupStatus::NetTimeout)),
-            Decision::Unverified => ("WARN", "could not verify the network", Some(StartupStatus::NetworkUnverified)),
+            Decision::TimedOut => (
+                "WARN",
+                "network check timed out",
+                Some(StartupStatus::NetTimeout),
+            ),
+            Decision::Unverified => (
+                "WARN",
+                "could not verify the network",
+                Some(StartupStatus::NetworkUnverified),
+            ),
         };
         if snapshot.settings.auto_connect_state == "smart" {
-            let _ = runtime.append_app_log(&app, level, &format!("Smart connect: {decision}. {}", report.detail)).await;
+            let _ = runtime
+                .append_app_log(
+                    &app,
+                    level,
+                    &format!("Smart connect: {decision}. {}", report.detail),
+                )
+                .await;
             if status.is_some() {
                 runtime.set_startup_status(&app, status).await;
                 let _ = app.emit("status", false);
-                refresh_tray(&app, false, snapshot.state.tun_mode, snapshot.state.sys_proxy);
+                refresh_tray(
+                    &app,
+                    false,
+                    snapshot.state.tun_mode,
+                    snapshot.state.sys_proxy,
+                );
                 return;
             }
         } else {
-            let _ = runtime.append_app_log(&app, "INFO", "Smart connect: superseded by the Always setting").await;
+            let _ = runtime
+                .append_app_log(
+                    &app,
+                    "INFO",
+                    "Smart connect: superseded by the Always setting",
+                )
+                .await;
         }
     }
 
@@ -2536,10 +2713,17 @@ pub async fn startup_runtime(app: AppHandle, runtime: RuntimeState) {
     if let Err(error) = start_core_impl(&app, &storage, &runtime, &snapshot).await {
         if !runtime.permission_pending() {
             log_command_failure(&runtime, &app, "Auto-start", &error).await;
-            runtime.set_service_failure(&app, Some(crate::runtime::ServiceFailure::StartupFailed)).await;
+            runtime
+                .set_service_failure(&app, Some(crate::runtime::ServiceFailure::StartupFailed))
+                .await;
         }
         let _ = app.emit("status", false);
-        refresh_tray(&app, false, snapshot.state.tun_mode, snapshot.state.sys_proxy);
+        refresh_tray(
+            &app,
+            false,
+            snapshot.state.tun_mode,
+            snapshot.state.sys_proxy,
+        );
     } else {
         let _ = app.emit("status", true);
         let _ = app.emit(
@@ -2555,8 +2739,18 @@ pub async fn startup_runtime(app: AppHandle, runtime: RuntimeState) {
     }
 }
 
-async fn startup_snapshot(app: &AppHandle, runtime: &RuntimeState, storage: &Storage) -> Result<DataSnapshot, AppError> {
-    log_failed_result(runtime, app, "Read auto-connect settings", storage.load().map_err(|_| AppError::storage_load())).await
+async fn startup_snapshot(
+    app: &AppHandle,
+    runtime: &RuntimeState,
+    storage: &Storage,
+) -> Result<DataSnapshot, AppError> {
+    log_failed_result(
+        runtime,
+        app,
+        "Read auto-connect settings",
+        storage.load().map_err(|_| AppError::storage_load()),
+    )
+    .await
 }
 
 fn active_profile_path(snapshot: &DataSnapshot, paths: &AppPaths) -> Result<PathBuf, AppError> {
@@ -2614,7 +2808,8 @@ fn build_runtime_config(profile_path: &Path, snapshot: &DataSnapshot) -> Result<
                 .map_err(|_| AppError::invalid_override_json())?;
             if let Some(addresses) = tun.get_mut("address").and_then(Value::as_array_mut) {
                 addresses.retain(|address| {
-                    address.as_str() != Some("fdfe:dcba:9876::1/126") || snapshot.settings.ipv6_enabled
+                    address.as_str() != Some("fdfe:dcba:9876::1/126")
+                        || snapshot.settings.ipv6_enabled
                 });
                 if snapshot.settings.ipv6_enabled
                     && !addresses
@@ -3316,11 +3511,10 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
     use super::{
-        current_time_string, highest_release, http_client, install_staged_file,
-        limit_log_lines, mirrored_url, program_update_endpoint, release_has_updater_metadata,
-        requested_mode, restore_installed_file, select_release, staged_profile_path, window_theme,
-        AppPaths, DataSnapshot, Profile, ReleaseInfo, Theme, PRODUCT_RELEASE_PREFIX,
-        HTTP_USER_AGENT,
+        current_time_string, highest_release, http_client, install_staged_file, limit_log_lines,
+        mirrored_url, program_update_endpoint, release_has_updater_metadata, requested_mode,
+        restore_installed_file, select_release, staged_profile_path, window_theme, AppPaths,
+        DataSnapshot, Profile, ReleaseInfo, Theme, HTTP_USER_AGENT, PRODUCT_RELEASE_PREFIX,
     };
     use super::{ensure_update_version, program_changelog};
     use serde_json::json;
@@ -3757,9 +3951,14 @@ fn config_needs_admin(config: &Value) -> bool {
 }
 
 fn config_enables_system_proxy(config: &Value) -> bool {
-    config.get("inbounds").and_then(Value::as_array).is_some_and(|inbounds| {
-        inbounds.iter().any(|inbound| inbound.get("set_system_proxy").and_then(Value::as_bool) == Some(true))
-    })
+    config
+        .get("inbounds")
+        .and_then(Value::as_array)
+        .is_some_and(|inbounds| {
+            inbounds.iter().any(|inbound| {
+                inbound.get("set_system_proxy").and_then(Value::as_bool) == Some(true)
+            })
+        })
 }
 
 #[tauri::command]

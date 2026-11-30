@@ -321,13 +321,25 @@ impl RuntimeState {
             let _operation = state.operation().await;
             if state.clear_core_if(&core).await {
                 if let Err(error) = state.restore_proxy_if_owned(&app).await {
-                    let _ = state.append_app_log(&app, "ERROR", &format!("System proxy recovery failed: {error}")).await;
+                    let _ = state
+                        .append_app_log(
+                            &app,
+                            "ERROR",
+                            &format!("System proxy recovery failed: {error}"),
+                        )
+                        .await;
                 }
                 if !state.stop_requested() {
                     let _ = state
-                        .append_app_log(&app, "WARN", &format!("Core process stopped unexpectedly: {exit_status}"))
+                        .append_app_log(
+                            &app,
+                            "WARN",
+                            &format!("Core process stopped unexpectedly: {exit_status}"),
+                        )
                         .await;
-                    state.set_service_failure(&app, Some(ServiceFailure::CoreExited)).await;
+                    state
+                        .set_service_failure(&app, Some(ServiceFailure::CoreExited))
+                        .await;
                 }
                 let _ = app.emit("status", false);
             }

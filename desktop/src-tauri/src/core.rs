@@ -407,7 +407,14 @@ mod tests {
         )
         .unwrap();
         std::fs::write(directory.join("panel/index.html"), "x".repeat(128 * 1024)).unwrap();
-        for kind in ["clash", "native", "both", "downloading", "managed", "disabled"] {
+        for kind in [
+            "clash",
+            "native",
+            "both",
+            "downloading",
+            "managed",
+            "disabled",
+        ] {
             let native_listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let clash_listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let mixed_listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -424,17 +431,28 @@ mod tests {
                 config["experimental"] = json!({"clash_api":{"external_controller":clash_address.to_string(),"secret":"clash-secret","external_ui":"panel"}});
             }
             let saved = config.clone();
-            let PreparedApi { address, secret, dashboard } = native_api::prepare(&mut config).unwrap();
+            let PreparedApi {
+                address,
+                secret,
+                dashboard,
+            } = native_api::prepare(&mut config).unwrap();
             assert_eq!(config["experimental"], saved["experimental"]);
             let panel = match dashboard {
-                Dashboard::Configured { url, managed_secret, .. } => {
+                Dashboard::Configured {
+                    url,
+                    managed_secret,
+                    ..
+                } => {
                     let expected = match kind {
                         "clash" => format!("http://{clash_address}/ui/"),
                         "managed" | "downloading" => format!("http://{address}/dashboard/"),
                         _ => format!("http://{native_address}/dashboard/"),
                     };
                     assert_eq!(url, expected);
-                    assert_eq!(managed_secret.is_some(), matches!(kind, "managed" | "downloading"));
+                    assert_eq!(
+                        managed_secret.is_some(),
+                        matches!(kind, "managed" | "downloading")
+                    );
                     Some(url)
                 }
                 Dashboard::Disabled if kind == "disabled" => None,
@@ -442,9 +460,14 @@ mod tests {
             };
             if kind == "managed" {
                 std::fs::create_dir_all(directory.join(MANAGED_DASHBOARD_PATH)).unwrap();
-                std::fs::copy(directory.join("panel/index.html"), directory.join(MANAGED_DASHBOARD_PATH).join("index.html")).unwrap();
+                std::fs::copy(
+                    directory.join("panel/index.html"),
+                    directory.join(MANAGED_DASHBOARD_PATH).join("index.html"),
+                )
+                .unwrap();
             } else if kind == "downloading" {
-                config["services"][0]["dashboard"]["download_url"] = json!(format!("http://{clash_address}/missing.zip"));
+                config["services"][0]["dashboard"]["download_url"] =
+                    json!(format!("http://{clash_address}/missing.zip"));
             }
             std::fs::write(directory.join("config.json"), config.to_string()).unwrap();
             drop((native_listener, clash_listener, mixed_listener));
