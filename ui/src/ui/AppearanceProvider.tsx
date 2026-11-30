@@ -1,5 +1,5 @@
 import { FluentProvider } from '@fluentui/react-components'
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createAppearanceTheme } from './catppuccin'
 import type { ColorScheme, ThemeMode } from './types'
 
@@ -24,6 +24,16 @@ export function AppearanceProvider({ mode, systemDark, scheme, children, mica }:
   const nativeMica = Boolean(appliedMica && appliedMica.host === mica && appliedMica.mode === mode && appliedMica.dark === dark)
   const { theme, style } = useMemo(() => createAppearanceTheme(scheme, dark, nativeMica), [scheme, dark, nativeMica])
   const queue = useRef(Promise.resolve())
+
+  useLayoutEffect(() => {
+    document.documentElement.style.colorScheme = dark ? 'dark' : 'light'
+    document.documentElement.classList.toggle('dark', dark)
+    if (!dark || document.head.querySelector('meta[name="darkreader-lock"]')) return
+    const lock = document.createElement('meta')
+    lock.name = 'darkreader-lock'
+    document.head.append(lock)
+    return () => lock.remove()
+  }, [dark])
 
   useEffect(() => {
     if (mica?.platform !== 'windows') return

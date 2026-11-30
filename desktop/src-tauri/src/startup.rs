@@ -75,7 +75,7 @@ impl StartupOptions {
                 Some("-autostart") => options.autostart = true,
                 Some(value)
                     if value.split_once(':').is_some_and(|(scheme, _)| {
-                        scheme.eq_ignore_ascii_case("winbox-notification")
+                        scheme.eq_ignore_ascii_case("sing-man-notification")
                     }) =>
                 {
                     options.notification = true
@@ -137,7 +137,7 @@ mod tests {
     #[test]
     fn recognizes_startup_flags_and_ignores_unknown_args() {
         let options = StartupOptions::from_args([
-            "WinBox.exe",
+            "sing-man.exe",
             "-minimized",
             "-unknown",
             "-delay-start",
@@ -158,11 +158,11 @@ mod tests {
     #[test]
     fn notification_uris_only_request_a_visible_launch() {
         for uri in [
-            "winbox-notification://open",
-            "WINBOX-NOTIFICATION://open",
-            "winbox-notification://unknown?command=connect",
+            "sing-man-notification://open",
+            "SING-MAN-NOTIFICATION://open",
+            "sing-man-notification://unknown?command=connect",
         ] {
-            let options = StartupOptions::from_args(["WinBox.exe", uri]);
+            let options = StartupOptions::from_args(["sing-man.exe", uri]);
             assert!(options.notification);
             assert!(!options.autostart && !options.minimized && !options.delay_start);
         }
@@ -171,7 +171,7 @@ mod tests {
     #[test]
     fn missing_flags_keep_normal_startup() {
         assert_eq!(
-            StartupOptions::from_args(["WinBox.exe"]),
+            StartupOptions::from_args(["sing-man.exe"]),
             StartupOptions::default()
         );
     }

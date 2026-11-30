@@ -13,12 +13,15 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/Leovikii/sing-man/server/internal/platform/openwrt"
+	"github.com/Leovikii/sing-man/server/internal/platform"
 	"github.com/Leovikii/sing-man/server/internal/store"
 )
 
+const lockPath = "/var/lock/sm-manager.lock"
 const ConfigDir = "/etc/sing-man"
-const StateDir = "/usr/lib/sing-man/state"
+
+var StateDir = platform.StateDir()
+
 const RunDir = "/var/run/sing-man"
 const Socket = RunDir + "/worker.sock"
 const bootCancelled = RunDir + "/skip-core-boot"
@@ -85,10 +88,10 @@ func saveState(state State) error {
 }
 
 func Lock() (*os.File, error) {
-	if err := os.MkdirAll(filepath.Dir(openwrt.LockFile), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(lockPath), 0o755); err != nil {
 		return nil, err
 	}
-	file, err := os.OpenFile(openwrt.LockFile, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
+	file, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return nil, err
 	}
@@ -136,7 +139,7 @@ func (m Manager) snapshot(w http.ResponseWriter, ctx context.Context, problem er
 		http.Error(w, "manager state unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	core, err := openwrt.Read(ctx)
+	core, err := platform.Read(ctx)
 	status := "stopped"
 	switch {
 	case err != nil:
@@ -149,7 +152,7 @@ func (m Manager) snapshot(w http.ResponseWriter, ctx context.Context, problem er
 		status = "configMissing"
 	}
 	logs := make([]any, 0)
-	for _, line := range openwrt.Logs(ctx) {
+	for _, line := range platform.Logs(ctx) {
 		if line != "" {
 			line = logColor.ReplaceAllString(line, "")
 			level := logLevel(line)
@@ -159,7 +162,7 @@ func (m Manager) snapshot(w http.ResponseWriter, ctx context.Context, problem er
 	}
 	settings := map[string]bool{}
 	if err == nil && core.Package && state.Adopted {
-		delay, delayErr := openwrt.Enabled(ctx, openwrt.BootInit)
+		delay, delayErr := platform.CoreBootDelayed(ctx)
 		if delayErr == nil {
 			settings["autostart"] = core.Boot || delay
 			settings["startupDelay"] = state.Delayed
@@ -304,7 +307,7 @@ func (m Manager) mutate(ctx context.Context, input command) error {
 	if err != nil {
 		return err
 	}
-	core, err := openwrt.Read(ctx)
+	core, err := platform.Read(ctx)
 	if err != nil {
 		return errors.New("sing-box status unavailable")
 	}
@@ -313,7 +316,7 @@ func (m Manager) mutate(ctx context.Context, input command) error {
 		return m.manageProfile(ctx, state, core, input)
 	case "adoptCore":
 		if core.Version == "" || !core.Package {
-			return errors.New("no manageable sing-box APK found")
+			return errors.New("no manageable sing-box package found")
 		}
 		data, err := readConfig(core.Config)
 		if err != nil {
@@ -348,12 +351,12 @@ func (m Manager) mutate(ctx context.Context, input command) error {
 		if err := os.WriteFile(bootCancelled, nil, 0o600); err != nil {
 			return err
 		}
-		if err := openwrt.Action(ctx, input.Kind); err != nil {
+		if err := platform.Action(ctx, input.Kind); err != nil {
 			return fmt.Errorf("could not %s sing-box", input.Kind)
 		}
-		return openwrt.Wait(ctx, input.Kind != "stop")
+		return platform.Wait(ctx, input.Kind != "stop")
 	case "saveSettings":
-		enabled, err := openwrt.Enabled(ctx, openwrt.BootInit)
+		enabled, err := platform.CoreBootDelayed(ctx)
 		if err != nil {
 			return err
 		}
@@ -368,7 +371,7 @@ func (m Manager) mutate(ctx context.Context, input command) error {
 		if state.needsConfiguration() && enabled {
 			return errors.New("apply a configuration before enabling startup")
 		}
-		if err := openwrt.SetBoot(ctx, enabled, delay); err != nil {
+		if err := platform.SetBoot(ctx, enabled, delay); err != nil {
 			return errors.New("could not change sing-box startup")
 		}
 		state.Delayed = delay
@@ -397,16 +400,16 @@ func Boot(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	enabled, err := openwrt.Enabled(ctx, openwrt.BootInit)
+	enabled, err := platform.CoreBootDelayed(ctx)
 	if err != nil || !enabled || !state.Delayed || !state.Adopted || state.needsConfiguration() || fileExists(bootCancelled) {
 		return err
 	}
-	core, err := openwrt.Read(ctx)
+	core, err := platform.Read(ctx)
 	if err != nil || !fileExists(core.Config) || core.Running {
 		return err
 	}
-	if err := openwrt.Action(ctx, "start"); err != nil {
+	if err := platform.Action(ctx, "start"); err != nil {
 		return err
 	}
-	return openwrt.Wait(ctx, true)
+	return platform.Wait(ctx, true)
 }

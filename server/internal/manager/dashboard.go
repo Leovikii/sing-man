@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Leovikii/sing-man/server/internal/platform/openwrt"
+	"github.com/Leovikii/sing-man/server/internal/platform"
 )
 
 type dashboardEndpoint struct {
@@ -141,11 +141,11 @@ func ownsListener(pid int, address string) bool {
 	if err != nil || pid <= 1 {
 		return false
 	}
-	executable, err := os.Readlink(openwrt.ProcPath(pid, "exe"))
-	if err != nil || executable != openwrt.Binary {
+	executable, err := os.Readlink(platform.ProcPath(pid, "exe"))
+	if err != nil || executable != platform.Binary {
 		return false
 	}
-	dir := openwrt.ProcPath(pid, "fd")
+	dir := platform.ProcPath(pid, "fd")
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return false
@@ -171,7 +171,7 @@ func ownsListener(pid int, address string) bool {
 		}
 	}
 	want := fmt.Sprintf("%s:%04X", encoded, target.Port())
-	file, err := os.Open(openwrt.ProcPath(pid, "net/"+table))
+	file, err := os.Open(platform.ProcPath(pid, "net/"+table))
 	if err != nil {
 		return false
 	}
@@ -186,7 +186,7 @@ func ownsListener(pid int, address string) bool {
 	return false
 }
 
-func selectDashboard(core openwrt.Core) (dashboardEndpoint, string) {
+func selectDashboard(core platform.Core) (dashboardEndpoint, string) {
 	data, err := readConfig(core.Config)
 	if err != nil {
 		return dashboardEndpoint{}, "unavailable"
@@ -204,17 +204,17 @@ func selectDashboard(core openwrt.Core) (dashboardEndpoint, string) {
 }
 
 func (m Manager) proxyDashboard(w http.ResponseWriter, r *http.Request) {
-	pid, err := openwrt.Status(r.Context())
+	pid, err := platform.Status(r.Context())
 	if err != nil || pid == 0 {
 		http.NotFound(w, r)
 		return
 	}
-	config, _, err := openwrt.ConfigPaths(r.Context())
+	config, _, err := platform.ConfigPaths(r.Context())
 	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
-	endpoint, state := selectDashboard(openwrt.Core{Config: config, PID: pid})
+	endpoint, state := selectDashboard(platform.Core{Config: config, PID: pid})
 	if state != "ready" || !allowedDashboardPath(endpoint.Path, r.Method, r.URL.Path) {
 		http.NotFound(w, r)
 		return
@@ -273,7 +273,7 @@ func allowedDashboardPath(panel, method, path string) bool {
 	return false
 }
 
-func dashboardStatus(ctx context.Context, core openwrt.Core) map[string]any {
+func dashboardStatus(ctx context.Context, core platform.Core) map[string]any {
 	if core.PID == 0 {
 		return map[string]any{"state": "unavailable", "canOpenInBrowser": false}
 	}

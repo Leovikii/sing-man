@@ -3,7 +3,7 @@ use windows::core::HSTRING;
 use windows::Data::Xml::Dom::XmlDocument;
 use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
 
-const PERMISSION_TOAST: &str = "<toast activationType=\"protocol\" launch=\"winbox-notification://open\"><visual><binding template=\"ToastGeneric\"><text>Connection needs approval</text><text>TUN / Mixed requires administrator permission. Click to open Sing Man.</text></binding></visual></toast>";
+const PERMISSION_TOAST: &str = "<toast activationType=\"protocol\" launch=\"sing-man-notification://open\"><visual><binding template=\"ToastGeneric\"><text>Connection needs approval</text><text>TUN / Mixed requires administrator permission. Click to open Sing Man.</text></binding></visual></toast>";
 
 pub fn notify_permission(app: &AppHandle) {
     let handle = app.clone();
@@ -53,7 +53,7 @@ mod tests {
             "protocol"
         );
         let uri = root.GetAttribute(&"launch".into()).unwrap().to_string();
-        let options = crate::startup::StartupOptions::from_args(["WinBox.exe", uri.as_str()]);
+        let options = crate::startup::StartupOptions::from_args(["sing-man.exe", uri.as_str()]);
         assert!(options.notification);
         assert!(!options.autostart && !options.minimized);
         let config: serde_json::Value =

@@ -6,6 +6,7 @@ import { SettingsCard } from 'sing-ui/settings'
 import { translate, useDisplayLanguage } from 'sing-ui/language'
 import { FrontendApp } from 'sing-ui'
 import { AppearanceProvider } from 'sing-ui/appearance'
+import { useSystemDark } from 'sing-ui/preferences'
 import { getIdentity, login, makeHost } from './client'
 import './sign-in.css'
 
@@ -17,6 +18,7 @@ function BrowserEntry() {
   const [error, setError] = useState(false)
   const client = useMemo(() => identity?.authenticated ? makeHost(identity) : undefined, [identity])
   const locale = useDisplayLanguage('system')
+  const systemDark = useSystemDark()
   const t = (message: string) => translate(locale, message)
   const refreshIdentity = () => {
     setLoading(true)
@@ -38,7 +40,7 @@ function BrowserEntry() {
   }
 
   if (client) return <FrontendApp client={client} />
-  return <AppearanceProvider mode="system" systemDark={matchMedia('(prefers-color-scheme: dark)').matches} scheme="blue">
+  return <AppearanceProvider mode="system" systemDark={systemDark} scheme="blue">
     <main className="server-sign-in" lang={locale}>
       {loading ? <Spinner label={t('Connecting…')} /> : !identity
         ? <Button appearance="primary" onClick={refreshIdentity}>{t('Retry')}</Button>

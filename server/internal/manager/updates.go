@@ -15,7 +15,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/Leovikii/sing-man/server/internal/platform/openwrt"
+	"github.com/Leovikii/sing-man/server/internal/platform"
 	"github.com/Leovikii/sing-man/server/internal/store"
 )
 
@@ -45,18 +45,30 @@ func setUpdate(target string, update updateState) error {
 	return store.WriteJSON(updatePath(target), update)
 }
 
-func (m Manager) updates(ctx context.Context, core openwrt.Core, state State) map[string]updateState {
+func CheckMaintenance() error {
+	if fileExists(corePending) || fileExists(configTransaction) || fileExists(appPending) ||
+		readUpdate("app").State == "updating" || readUpdate("core").State == "updating" {
+		return errBusy
+	}
+	return nil
+}
+
+func (m Manager) updates(ctx context.Context, core platform.Core, state State) map[string]updateState {
 	updates := make(map[string]updateState)
 	if fileExists(trustedReleaseKey) {
 		updates["app"] = readUpdate("app")
 	}
-	if coreChannel(ctx, core, state) != "" || readUpdate("core").State == "updating" {
-		updates["core"] = readUpdate("core")
+	coreUpdate := readUpdate("core")
+	if coreChannel(ctx, core, state) != "" || oneOf(coreUpdate.State, "updating", "success", "installError") {
+		updates["core"] = coreUpdate
 	}
 	return updates
 }
 
 func (m Manager) checkUpdate(ctx context.Context, target string, background bool) error {
+	if oneOf(target, "app", "core") && readUpdate(target).State == "updating" {
+		return nil
+	}
 	if background {
 		previous := readUpdate("app")
 		if target != "app" || previous.State == "updating" || time.Since(time.Unix(previous.CheckedAt, 0)) < time.Hour {
@@ -85,7 +97,7 @@ func (m Manager) checkUpdate(ctx context.Context, target string, background bool
 	case "core":
 		version, err = coreLatest(ctx)
 		if err == nil {
-			core, readErr := openwrt.Read(ctx)
+			core, readErr := platform.Read(ctx)
 			if readErr != nil {
 				return readErr
 			}
@@ -95,11 +107,12 @@ func (m Manager) checkUpdate(ctx context.Context, target string, background bool
 			}
 			channel := coreChannel(ctx, core, state)
 			current = coreCurrent(ctx, core, channel)
-			if channel == "repository" {
-				order, _ := openwrt.Run(ctx, "/usr/bin/apk", "version", "--test", current, version)
-				if strings.TrimSpace(string(order)) != "<" {
-					return setUpdate("core", updateState{State: "latest", Version: version})
+			if current != "" && (channel == "repository" || channel == "apt") {
+				availability := "latest"
+				if isNewCore(ctx, channel, current, version) {
+					availability = "available"
 				}
+				return setUpdate("core", updateState{State: availability, Version: version})
 			}
 		}
 	default:
@@ -133,7 +146,7 @@ func (m Manager) startUpdate(target string) error {
 		return nil
 	}
 	if target == "app" && (!fileExists(trustedReleaseKey) || !fileExists(appCache)) {
-		return errors.New("reinstall a verified Sing Man APK before enabling application updates")
+		return errors.New("reinstall a verified Sing Man package before enabling application updates")
 	}
 	if fileExists(corePending) || fileExists(configTransaction) || fileExists(appPending) {
 		return errors.New("a previous operation needs recovery")
@@ -151,6 +164,14 @@ func (m Manager) startUpdate(target string) error {
 	}
 	cmd := exec.Command(executable, "apply-update", target, current.ID)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if platform.Debian() {
+		cmd = exec.Command("/usr/bin/systemd-run", "--quiet", "--collect", "--unit=sing-man-update-"+current.ID, executable, "apply-update", target, current.ID)
+		if err := cmd.Run(); err != nil {
+			current.State, current.Error = "installError", err.Error()
+			return errors.Join(err, setUpdate(target, current))
+		}
+		return nil
+	}
 	if err := cmd.Start(); err != nil {
 		current.State, current.Error = "installError", err.Error()
 		return errors.Join(err, setUpdate(target, current))
@@ -185,7 +206,7 @@ func RunUpdate(ctx context.Context, target, id, appVersion string) error {
 	}
 	if target == "core" {
 		state, stateErr := readState()
-		core, readErr := openwrt.Read(ctx)
+		core, readErr := platform.Read(ctx)
 		err = errors.Join(stateErr, readErr)
 		if err == nil && job.Version == "" {
 			job.Version, err = coreLatest(ctx)
@@ -213,8 +234,11 @@ func RunUpdate(ctx context.Context, target, id, appVersion string) error {
 }
 
 func isNewCore(ctx context.Context, channel, current, target string) bool {
+	if channel == "apt" {
+		return commandOK(ctx, "/usr/bin/dpkg", "--compare-versions", target, "gt", current) == nil
+	}
 	if channel == "repository" {
-		output, _ := openwrt.Run(ctx, "/usr/bin/apk", "version", "--test", current, target)
+		output, _ := platform.Run(ctx, "/usr/bin/apk", "version", "--test", current, target)
 		return strings.TrimSpace(string(output)) == "<"
 	}
 	return versionOrder(target, current) > 0
@@ -238,6 +262,9 @@ func Relinquish(ctx context.Context) error {
 		return err
 	}
 	defer lock.Close()
+	if err := CheckMaintenance(); err != nil {
+		return err
+	}
 	return relinquish(ctx)
 }
 
@@ -249,16 +276,16 @@ func relinquish(ctx context.Context) error {
 	if !state.Adopted {
 		return nil
 	}
-	core, err := openwrt.Read(ctx)
+	core, err := platform.Read(ctx)
 	if err != nil {
 		return err
 	}
 	if core.Package {
-		delayed, err := openwrt.Enabled(ctx, openwrt.BootInit)
+		delayed, err := platform.CoreBootDelayed(ctx)
 		if err != nil {
 			return err
 		}
-		if err := openwrt.SetBoot(ctx, core.Boot || delayed, false); err != nil {
+		if err := platform.SetBoot(ctx, core.Boot || delayed, false); err != nil {
 			return fmt.Errorf("restore native autostart: %w", err)
 		}
 	}
@@ -268,26 +295,29 @@ func relinquish(ctx context.Context) error {
 }
 
 func Uninstall(ctx context.Context) error {
+	if platform.Debian() {
+		return removePackage(ctx, "sing-man")
+	}
 	lock, err := Lock()
 	if err != nil {
 		return err
 	}
 	defer lock.Close()
-	if fileExists(corePending) || fileExists(configTransaction) || fileExists(appPending) {
-		return errors.New("resolve the pending operation before uninstalling")
+	if err := CheckMaintenance(); err != nil {
+		return err
 	}
 	if err := relinquish(ctx); err != nil {
 		return err
 	}
-	for _, init := range []string{managementInit, workerInit} {
-		if commandOK(ctx, init, "running") == nil {
-			if err := commandOK(ctx, init, "stop"); err != nil {
+	for _, service := range []string{"sing-man", "sing-man-worker"} {
+		if platform.Service(ctx, service, "running") == nil {
+			if err := platform.Service(ctx, service, "stop"); err != nil {
 				return err
 			}
 		}
-		if err := commandOK(ctx, init, "disable"); err != nil {
+		if err := platform.Service(ctx, service, "disable"); err != nil {
 			return err
 		}
 	}
-	return apk(ctx, "del", "sing-man")
+	return removePackage(ctx, "sing-man")
 }

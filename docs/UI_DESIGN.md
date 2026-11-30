@@ -36,7 +36,7 @@
 - 单选下拉框用 `3×16` CSS px 的前缘强调色竖条和中性底色标记选中项。通过 Fluent 的公开 slot 保留键盘焦点和选中语义，高对比度下使用系统颜色。列表锚定触发框，按可用空间向上或向下展开，长列表在内部滚动。 [WinUI ComboBox 模板](https://github.com/microsoft/microsoft-ui-xaml/blob/main/controls/dev/ComboBox/ComboBox_themeresources.xaml)
 - 焦点顺序跟随阅读顺序，焦点框与选中样式可区分。模态同一时间只开一个，先收起服务浮层再打开确认或编辑。破坏性操作以安全选项为默认焦点，关闭后焦点返回入口。 [对话框与浮层](https://learn.microsoft.com/en-us/windows/apps/develop/ui/controls/dialogs-and-flyouts/) · [键盘操作](https://learn.microsoft.com/en-us/windows/apps/develop/input/keyboard-interactions)
 - 浅深主题共用中性表面和普通控件状态，Catppuccin Mocha 粉、紫、蓝用于主操作、开启开关、链接和选中标记。删除确认用危险色。文字对比度按 `4.5:1`，焦点及关键控件边界按 `3:1` 验收。系统高对比度优先使用系统颜色。进度和错误就近显示，提供必要的读屏播报。 [Windows 色彩](https://learn.microsoft.com/en-us/windows/apps/design/signature-experiences/color) · [Catppuccin](https://catppuccin.com/palette/) · [Windows Mica](FRONTEND_HOST.md#windows-mica)
-- 主题、配色和语言统一由宿主读取和保存。语言在「应用设置 → 外观」选择「跟随系统」、简体中文或 English，即时生效。跟随系统时按设备语言匹配，匹配失败使用英文。嵌入的 Dashboard 管理自身主题和语言。
+- 主题默认跟随系统，系统深浅切换即时生效。页面按实际主题声明 `color-scheme`，深色时同时提供 Dark Reader 动态模式的 `darkreader-lock` 标记。主题、配色和语言统一由宿主读取和保存。语言在「应用设置 → 外观」选择「跟随系统」、简体中文或 English，即时生效。跟随系统时按设备语言匹配，匹配失败使用英文。嵌入的 Dashboard 管理自身主题和语言。
 
 ### 文案规范
 

@@ -18,7 +18,7 @@ cargo test --manifest-path desktop/src-tauri/Cargo.toml --locked
 pnpm build:review
 ```
 
-当前构建目标输出 `desktop/src-tauri/target/x86_64-pc-windows-msvc/release/sing-man.exe`。窗口、托盘和安装器显示 `Sing Man`，「关于」的系统平台显示 `Windows`。Windows x64 单程序 Release 资产命名为 `sing-man-windows-x64.exe`。 [命名规范](../DEVELOPMENT_PLAN.md#品牌与发布标识)
+当前构建目标输出 `desktop/src-tauri/target/x86_64-pc-windows-msvc/release/sing-man.exe`。窗口、托盘和安装器显示 `Sing Man`，「关于」的系统平台显示 `Windows`。单程序评审件命名为 `sing-man-windows-x64.exe`，预览发行的 NSIS 安装器命名为 `sing-man-windows-x64-setup.exe`。 [命名规范](../DEVELOPMENT_PLAN.md#品牌与发布标识)
 
 运行需要系统 WebView2。前端资源内置，sing-box 可从首页或设置页下载到评审版数据目录。下载后添加 HTTPS 配置档案并选择模式。评审版使用 `%LOCALAPPDATA%\com.leovikii.sing-man.review` 和单独的启动项，核心下载和更新可用。Sing Man 自更新由安装版提供，单文件评审版关闭自更新。使用 TUN/Mixed、系统代理或 UWP 选项时仍按实际 Windows 权限和系统行为执行。关闭窗口遵循设置，结束评审时可以从托盘退出。
 
@@ -60,6 +60,8 @@ cargo test --manifest-path desktop/src-tauri/Cargo.toml --locked real_core_profi
 WinBox 原有存储按文件原子替换。档案状态、列表和配置文件涉及多次写入，进程中断或某一步磁盘写入失败时可能保留部分变更。本次验证了订阅下载失败的重试，跨文件中断恢复仍待验证。 [存储实现](src-tauri/src/storage.rs#L111)
 
 ### 评审版验证记录
+
+`0.1.0-alpha.1` 与 OpenWrt、Debian 使用同一产品版本及预览发布标签。Windows x64 单文件和本地 NSIS 安装器构建通过。Windows 原生验证了安装、`sing-man-notification` 注册和卸载。使用一次性测试签名和本地更新源演练了从 Alpha.1 升级到临时 Alpha.2。Tauri 拒绝篡改后的安装器，验过签名的安装器完成升级及重启，并保留外观设置、配置档案和通知协议注册。常规 Rust 测试、真实 sing-box 和 UWP 用例通过，Edge 回归覆盖了系统深浅切换及页面的 Dark Reader 声明。正式发行签名和 GitHub 更新元数据在审查后生成。
 
 `3.0.1-test.22` 将检查中和已是最新版的状态放到同宽按钮内。Windows x64 单文件构建、12 项前端测试和 Edge 回归通过。Edge 使用模拟 IPC 验证了检查中的焦点、按钮宽度和再次检查。
 

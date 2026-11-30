@@ -81,18 +81,18 @@ mod tests {
 
     #[test]
     fn app_data_paths_keep_runtime_data_under_the_selected_root() {
-        let paths = AppPaths::from_data_dir(r"C:\Users\Vki\AppData\Local\com.leovikii.winbox");
+        let paths = AppPaths::from_data_dir(r"C:\Users\Vki\AppData\Local\com.leovikii.sing-man");
         assert_eq!(
             paths.data_dir,
-            PathBuf::from(r"C:\Users\Vki\AppData\Local\com.leovikii.winbox")
+            PathBuf::from(r"C:\Users\Vki\AppData\Local\com.leovikii.sing-man")
         );
         assert_eq!(
             paths.settings_file(),
-            PathBuf::from(r"C:\Users\Vki\AppData\Local\com.leovikii.winbox\config\settings.json")
+            PathBuf::from(r"C:\Users\Vki\AppData\Local\com.leovikii.sing-man\config\settings.json")
         );
         assert_eq!(
             paths.kernel_log,
-            PathBuf::from(r"C:\Users\Vki\AppData\Local\com.leovikii.winbox\core\box.log")
+            PathBuf::from(r"C:\Users\Vki\AppData\Local\com.leovikii.sing-man\core\box.log")
         );
     }
 

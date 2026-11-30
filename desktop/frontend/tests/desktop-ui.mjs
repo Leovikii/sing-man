@@ -147,7 +147,7 @@ const fixture = (scenario, dashboardUrl, systemLanguage = 'en') => {
   const emit = (event, payload) => window.__TAURI_INTERNALS__.invoke('plugin:event|emit', { event, payload })
   const calls = []
   const profileMutations = []
-  const version = '3.0.1-test.22'
+  const version = '0.1.0-alpha.1'
   const addIds = []
   window.desktopTest = { calls, emit, profileMutations, addIds, state }
   mockWindows('main')
@@ -206,13 +206,13 @@ const fixture = (scenario, dashboardUrl, systemLanguage = 'en') => {
       case 'check_program_update': {
         if (scenario === 'app-update') {
           await new Promise(resolve => { window.desktopTest.finishCheck = resolve })
-          return { version: '3.0.1', changelog: '## New in Sing Man\n\n' + 'Release notes fixture.\n\n'.repeat(20) }
+          return { version: '0.1.0-alpha.2', changelog: '## New in Sing Man\n\n' + 'Release notes fixture.\n\n'.repeat(20) }
         }
         if (scenario === 'manual-app-update') {
           if (window.desktopTest.holdCheck) await new Promise(resolve => { window.desktopTest.finishCheck = resolve })
           if (!window.desktopTest.newVersion) throw new Error('Update check failed')
         }
-        return window.desktopTest.newVersion ? { version: '3.0.1', changelog: '' } : { version, changelog: '' }
+        return window.desktopTest.newVersion ? { version: '0.1.0-alpha.2', changelog: '' } : { version, changelog: '' }
       }
       case 'update_program':
         await emit('download-progress', 40)
@@ -711,7 +711,7 @@ try {
   await review.getByRole('button', { name: 'Settings', exact: true }).click()
   await review.getByRole('tab', { name: 'Application', exact: true }).click()
   const reviewVersion = review.locator('.setting-row').filter({ hasText: 'App version' })
-  await reviewVersion.getByText('3.0.1-test.22', { exact: true }).waitFor()
+  await reviewVersion.getByText('0.1.0-alpha.1', { exact: true }).waitFor()
   assert.equal(await review.evaluate(() => window.desktopTest.calls.includes('check_program_update')), false)
   await review.close()
   console.log('PASS standalone review displays the application version without an update check')
@@ -990,7 +990,7 @@ try {
   await update.getByRole('button', { name: 'Service controls' }).click()
   await update.getByRole('button', { name: 'Settings', exact: true }).click()
   await update.getByRole('tab', { name: 'Application', exact: true, selected: true }).waitFor()
-  await update.getByRole('button', { name: 'View update 3.0.1', exact: true }).click()
+  await update.getByRole('button', { name: 'View update 0.1.0-alpha.2', exact: true }).click()
   await versionDialog.getByRole('button', { name: 'Update now' }).click()
   await update.getByRole('progressbar', { name: 'Application download' }).waitFor()
   await update.waitForFunction(() => typeof window.desktopTest.finishInstall === 'function')
@@ -1158,6 +1158,13 @@ try {
   await touchWeb.close()
   const webPage = await browser.newPage({ viewport: { width: 360, height: 540 }, locale: 'de-DE', reducedMotion: 'reduce' })
   await webPage.goto(browserUrl)
+  const darkReaderLock = webPage.locator('head meta[name="darkreader-lock"]')
+  await webPage.emulateMedia({ colorScheme: 'dark' })
+  await darkReaderLock.waitFor({ state: 'attached' })
+  assert.equal(await webPage.locator('html').evaluate(node => getComputedStyle(node).colorScheme), 'dark')
+  await webPage.emulateMedia({ colorScheme: 'light' })
+  await darkReaderLock.waitFor({ state: 'detached' })
+  assert.equal(await webPage.locator('html').evaluate(node => getComputedStyle(node).colorScheme), 'light')
   await webPage.getByRole('button', { name: 'Service controls', exact: true }).click()
   const webSheet = webPage.getByRole('dialog', { name: 'Service controls' })
   const webProfile = webSheet.getByRole('region', { name: 'Profile', exact: true })

@@ -20,13 +20,14 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/Leovikii/sing-man/server/internal/platform/openwrt"
+	"github.com/Leovikii/sing-man/server/internal/platform"
 	"github.com/Leovikii/sing-man/server/internal/store"
 )
 
 const maxConfiguration = 4 << 20
-const legacyProfileCache = StateDir + "/configuration.json"
-const configTransaction = StateDir + "/configuration.pending"
+
+var legacyProfileCache = StateDir + "/configuration.json"
+var configTransaction = StateDir + "/configuration.pending"
 
 type profileCache struct {
 	Raw []byte `json:"raw,omitempty"`
@@ -201,7 +202,7 @@ func readConfig(path string) ([]byte, error) {
 	return data, err
 }
 
-func (m Manager) applyConfiguration(ctx context.Context, state State, core openwrt.Core, input command, id string, created *profile) error {
+func (m Manager) applyConfiguration(ctx context.Context, state State, core platform.Core, input command, id string, created *profile) error {
 	target, index := state.profile(id)
 	if created != nil {
 		target = *created
@@ -260,7 +261,7 @@ func (m Manager) applyConfiguration(ctx context.Context, state State, core openw
 	return replaceConfiguration(ctx, core, undo, candidate, &next, state, boot)
 }
 
-func prepareConfiguration(ctx context.Context, core openwrt.Core, raw []byte, allPorts bool) ([]byte, error) {
+func prepareConfiguration(ctx context.Context, core platform.Core, raw []byte, allPorts bool) ([]byte, error) {
 	candidate := raw
 	var err error
 	if allPorts {
@@ -283,13 +284,13 @@ func prepareConfiguration(ctx context.Context, core openwrt.Core, raw []byte, al
 	if err := errors.Join(err, closeErr); err != nil {
 		return nil, err
 	}
-	if err := openwrt.Check(ctx, openwrt.Binary, file.Name(), core.WorkDir); err != nil {
+	if err := platform.Check(ctx, platform.Binary, file.Name(), core.WorkDir); err != nil {
 		return nil, err
 	}
 	return candidate, nil
 }
 
-func removeActiveConfiguration(ctx context.Context, core openwrt.Core, before, after State) error {
+func removeActiveConfiguration(ctx context.Context, core platform.Core, before, after State) error {
 	old, err := readConfig(core.Config)
 	if err != nil {
 		return err
@@ -305,9 +306,9 @@ func removeActiveConfiguration(ctx context.Context, core openwrt.Core, before, a
 	return replaceConfiguration(ctx, core, undo, nil, nil, after, boot)
 }
 
-func replaceConfiguration(ctx context.Context, core openwrt.Core, undo configurationUndo, data []byte, cache *profileCache, state State, boot *configurationBoot) (result error) {
+func replaceConfiguration(ctx context.Context, core platform.Core, undo configurationUndo, data []byte, cache *profileCache, state State, boot *configurationBoot) (result error) {
 	if boot != nil {
-		delayed, err := openwrt.Enabled(ctx, openwrt.BootInit)
+		delayed, err := platform.CoreBootDelayed(ctx)
 		if err != nil {
 			return err
 		}
@@ -322,7 +323,7 @@ func replaceConfiguration(ctx context.Context, core openwrt.Core, undo configura
 		}
 	}()
 	if boot != nil && !boot.Enabled {
-		if err := openwrt.SetBoot(ctx, false, false); err != nil {
+		if err := platform.SetBoot(ctx, false, false); err != nil {
 			return err
 		}
 	}
@@ -330,7 +331,7 @@ func replaceConfiguration(ctx context.Context, core openwrt.Core, undo configura
 		return err
 	}
 	if boot != nil && boot.Enabled {
-		if err := openwrt.SetBoot(ctx, true, boot.Delayed); err != nil {
+		if err := platform.SetBoot(ctx, true, boot.Delayed); err != nil {
 			return err
 		}
 	}
@@ -346,10 +347,10 @@ func commitConfiguration(ctx context.Context, path string, data []byte, running 
 		return err
 	}
 	if running {
-		if err := openwrt.Action(ctx, "restart"); err != nil {
+		if err := platform.Action(ctx, "restart"); err != nil {
 			return err
 		}
-		if err := openwrt.Wait(ctx, true); err != nil {
+		if err := platform.Wait(ctx, true); err != nil {
 			return err
 		}
 	}
@@ -369,7 +370,7 @@ func recoverConfiguration(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	current, _, err := openwrt.ConfigPaths(ctx)
+	current, _, err := platform.ConfigPaths(ctx)
 	if err != nil || current != undo.Config {
 		return errors.New("configuration path changed. SSH recovery required")
 	}
@@ -393,7 +394,7 @@ func recoverConfiguration(ctx context.Context) error {
 		boot = &configurationBoot{}
 	}
 	if boot != nil {
-		if err := openwrt.SetBoot(ctx, boot.Enabled, boot.Delayed); err != nil {
+		if err := platform.SetBoot(ctx, boot.Enabled, boot.Delayed); err != nil {
 			return err
 		}
 	}

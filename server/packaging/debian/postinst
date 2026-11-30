@@ -1,0 +1,13 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = configure ]; then
+    if ! getent passwd sing-man >/dev/null; then
+        adduser --system --group --no-create-home --home /nonexistent sing-man
+    fi
+    install -d -m 0750 -o root -g sing-man /etc/sing-man
+    install -d -m 0700 -o root -g root /var/lib/sing-man
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload
+    fi
+fi

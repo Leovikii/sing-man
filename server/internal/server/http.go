@@ -15,10 +15,11 @@ import (
 )
 
 type Web struct {
-	Site    Site
-	Version string
-	Files   fs.FS
-	Worker  *http.Client
+	Site     Site
+	Version  string
+	Platform string
+	Files    fs.FS
+	Worker   *http.Client
 
 	loginMu sync.Mutex
 	loginAt time.Time
@@ -103,7 +104,7 @@ func (web *Web) identity(w http.ResponseWriter, r *http.Request) {
 }
 
 func (web *Web) writeIdentity(w http.ResponseWriter, authenticated bool) {
-	writeJSON(w, map[string]any{"platform": "OpenWrt", "version": web.Version, "authenticated": authenticated})
+	writeJSON(w, map[string]any{"platform": web.Platform, "version": web.Version, "authenticated": authenticated})
 }
 
 func (web *Web) login(w http.ResponseWriter, r *http.Request) {

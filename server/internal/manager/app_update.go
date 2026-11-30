@@ -13,15 +13,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Leovikii/sing-man/server/internal/platform/openwrt"
+	"github.com/Leovikii/sing-man/server/internal/platform"
 	"github.com/Leovikii/sing-man/server/internal/server"
 	"github.com/Leovikii/sing-man/server/internal/store"
 )
 
-const appCache = StateDir + "/app-current.apk"
-const appPending = StateDir + "/app.pending"
-const managementInit = "/etc/init.d/sing-man"
-const workerInit = "/etc/init.d/sing-man-worker"
+var appCache = StateDir + "/app-current" + platform.Extension()
+var appPending = StateDir + "/app.pending"
 
 type appUndo struct {
 	Version   string
@@ -31,7 +29,7 @@ type appUndo struct {
 
 func installApp(ctx context.Context, current string, job updateState) (string, error) {
 	if !fileExists(appCache) {
-		return "", errors.New("previous verified APK unavailable")
+		return "", errors.New("previous verified application package unavailable")
 	}
 	if err := diskSpace(StateDir, 24<<20); err != nil {
 		return "", err
@@ -64,11 +62,11 @@ func installApp(ctx context.Context, current string, job updateState) (string, e
 	}
 	old, err := appPackageVersion(ctx, work, appCache, "previous")
 	if err != nil || old != current {
-		return record.Version, errors.New("cached rollback APK version mismatch")
+		return record.Version, errors.New("cached rollback package version mismatch")
 	}
 	next, err := appPackageVersion(ctx, work, candidate, "candidate")
 	if err != nil || next != record.Version {
-		return record.Version, errors.New("new APK version did not match its signed manifest")
+		return record.Version, errors.New("new application package version did not match its signed manifest")
 	}
 	job.Progress, job.Version = 100, next
 	if err := setUpdate("app", job); err != nil {
@@ -93,14 +91,14 @@ func appPackageVersion(ctx context.Context, work, packageFile, stage string) (st
 	if err := os.MkdirAll(directory, 0o700); err != nil {
 		return "", err
 	}
-	if err := apk(ctx, "extract", "--allow-untrusted", "--destination", directory, packageFile); err != nil {
+	if err := extractPackage(ctx, packageFile, directory, true); err != nil {
 		return "", err
 	}
 	return binaryAppVersion(ctx, filepath.Join(directory, "usr/bin/sing-man"))
 }
 
 func binaryAppVersion(ctx context.Context, name string) (string, error) {
-	output, err := openwrt.Run(ctx, name, "version")
+	output, err := platform.Run(ctx, name, "version")
 	if err != nil {
 		return "", err
 	}
@@ -116,22 +114,28 @@ func applyApp(ctx context.Context, packageFile, version string, offline bool) er
 	if offline {
 		args = append(args, "--network=no")
 	}
-	if err := apk(ctx, append(args, packageFile)...); err != nil {
+	var err error
+	if platform.Debian() {
+		err = debInstall(ctx, packageFile, offline)
+	} else {
+		err = apk(ctx, append(args, packageFile)...)
+	}
+	if err != nil {
 		return fmt.Errorf("Sing Man package installation failed: %w", err)
 	}
 	if actual, err := binaryAppVersion(ctx, "/usr/bin/sing-man"); err != nil || actual != version {
 		return errors.New("installed application version mismatch")
 	}
-	if err := commandOK(ctx, workerInit, "restart"); err != nil {
+	if err := platform.Service(ctx, "sing-man-worker", "restart"); err != nil {
 		return err
 	}
-	if err := commandOK(ctx, managementInit, "restart"); err != nil {
+	if err := platform.Service(ctx, "sing-man", "restart"); err != nil {
 		return err
 	}
-	return waitApp(ctx, version)
+	return WaitApp(ctx, version)
 }
 
-func waitApp(ctx context.Context, desired string) error {
+func WaitApp(ctx context.Context, desired string) error {
 	site, err := store.Read[server.Site](filepath.Join(ConfigDir, "host.json"))
 	if err != nil {
 		return err
@@ -181,15 +185,15 @@ func recoverApp(ctx context.Context) error {
 	}
 	cachedVersion, err := appPackageVersion(ctx, undo.Directory, appCache, "recovery")
 	if err != nil {
-		return errors.New("cannot validate rollback APK")
+		return errors.New("cannot validate rollback package")
 	}
 	if cachedVersion == undo.Target {
 		if actual, err := binaryAppVersion(ctx, "/usr/bin/sing-man"); err != nil || actual != undo.Target {
-			return errors.New("committed APK and installed application disagree")
+			return errors.New("committed package and installed application disagree")
 		}
 	} else {
 		if cachedVersion != undo.Version {
-			return errors.New("rollback APK does not match the previous application")
+			return errors.New("rollback package does not match the previous application")
 		}
 		if err := applyApp(ctx, appCache, undo.Version, true); err != nil {
 			return fmt.Errorf("application rollback failed: %w", err)

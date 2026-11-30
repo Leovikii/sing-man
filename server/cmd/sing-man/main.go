@@ -23,12 +23,12 @@ import (
 
 	"github.com/Leovikii/sing-man/server/assets"
 	"github.com/Leovikii/sing-man/server/internal/manager"
-	"github.com/Leovikii/sing-man/server/internal/platform/openwrt"
+	"github.com/Leovikii/sing-man/server/internal/platform"
 	"github.com/Leovikii/sing-man/server/internal/server"
 	"github.com/Leovikii/sing-man/server/internal/store"
 )
 
-var version = "0.0.0-dev"
+var version = "0.1.0-alpha.1"
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -38,18 +38,20 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: sing-man version|setup|serve|worker|boot")
+		return errors.New("usage: sing-man version|setup|passwd|listen|serve|worker|boot")
 	}
 	if args[0] == "version" || args[0] == "--version" {
 		fmt.Println("Sing Man " + version)
 		return nil
 	}
-	if err := openwrt.Require(); err != nil {
+	if err := platform.Require(); err != nil {
 		return err
 	}
 	switch args[0] {
 	case "serve":
 		return serve()
+	case "health":
+		return manager.WaitApp(context.Background(), version)
 	case "worker":
 		return worker()
 	case "boot":
@@ -71,6 +73,14 @@ func run(args []string) error {
 		}
 		return requestAppUpdate()
 	case "setup":
+		if os.Geteuid() != 0 {
+			return errors.New("run setup as root")
+		}
+		lock, err := manager.Lock()
+		if err != nil {
+			return err
+		}
+		defer lock.Close()
 		account, err := user.Lookup("sing-man")
 		if err != nil {
 			return err
@@ -85,8 +95,10 @@ func run(args []string) error {
 		if err := options.Parse(args[1:]); err != nil {
 			return err
 		}
-		fmt.Fprintln(os.Stderr, "Enter the administrator password on standard input.")
-		password, err := io.ReadAll(io.LimitReader(os.Stdin, 1024))
+		if options.NArg() != 0 {
+			return errors.New("unexpected setup arguments")
+		}
+		password, err := readPassword()
 		if err != nil {
 			return err
 		}
@@ -94,10 +106,99 @@ func run(args []string) error {
 		if *names != "" {
 			extra = strings.Split(*names, ",")
 		}
-		return server.Setup(manager.ConfigDir, *bind, strings.TrimRight(string(password), "\r\n"), extra, gid)
+		return server.Setup(manager.ConfigDir, *bind, password, extra, gid)
+	case "passwd":
+		if len(args) != 1 {
+			return errors.New("usage: sing-man passwd (password on standard input)")
+		}
+		if os.Geteuid() != 0 {
+			return errors.New("run passwd as root")
+		}
+		password, err := readPassword()
+		if err != nil {
+			return err
+		}
+		return changeSite(func(site *server.Site) error { return site.ResetPassword(password) })
+	case "listen":
+		if os.Geteuid() != 0 {
+			return errors.New("run listen as root")
+		}
+		options := flag.NewFlagSet("listen", flag.ContinueOnError)
+		bind := options.String("bind", "", "management IP and HTTPS port")
+		names := options.String("names", "", "additional management names or IPs separated by commas")
+		if err := options.Parse(args[1:]); err != nil {
+			return err
+		}
+		if *bind == "" || options.NArg() != 0 {
+			return errors.New("usage: sing-man listen --bind <IP:port> [--names <names>]")
+		}
+		var extra []string
+		options.Visit(func(option *flag.Flag) {
+			if option.Name == "names" {
+				extra = strings.Split(*names, ",")
+			}
+		})
+		return changeSite(func(site *server.Site) error {
+			if err := site.SetListener(*bind, extra); err != nil {
+				return err
+			}
+			return site.CheckCertificate(filepath.Join(manager.ConfigDir, "https.crt"), filepath.Join(manager.ConfigDir, "https.key"))
+		})
 	default:
 		return errors.New("unknown Sing Man command")
 	}
+}
+
+func readPassword() (string, error) {
+	fmt.Fprintln(os.Stderr, "Read administrator password from standard input.")
+	data, err := io.ReadAll(io.LimitReader(os.Stdin, 1024))
+	return strings.TrimRight(string(data), "\r\n"), err
+}
+
+func changeSite(change func(*server.Site) error) error {
+	lock, err := manager.Lock()
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := manager.CheckMaintenance(); err != nil {
+		return err
+	}
+	file := filepath.Join(manager.ConfigDir, "host.json")
+	previous, err := os.ReadFile(file)
+	if err != nil {
+		return err
+	}
+	var site server.Site
+	if err := json.Unmarshal(previous, &site); err != nil {
+		return err
+	}
+	if err := change(&site); err != nil {
+		return err
+	}
+	data, err := json.Marshal(site)
+	if err != nil {
+		return err
+	}
+	if err := store.Replace(file, append(data, '\n')); err != nil {
+		return err
+	}
+	ctx := context.Background()
+	if err = platform.Service(ctx, "sing-man", "restart"); err == nil {
+		err = manager.WaitApp(ctx, version)
+	}
+	if err != nil {
+		if rollback := store.Replace(file, previous); rollback != nil {
+			return errors.Join(err, rollback)
+		}
+		restart := platform.Service(ctx, "sing-man", "restart")
+		if restart == nil {
+			restart = manager.WaitApp(ctx, version)
+		}
+		return errors.Join(err, restart)
+	}
+	fmt.Println("https://" + site.Bind + "/")
+	return nil
 }
 
 func workerClient() *http.Client {
@@ -111,25 +212,56 @@ func workerClient() *http.Client {
 }
 
 func requestAppUpdate() error {
-	response, err := workerClient().Post("http://worker/commands", "application/json", strings.NewReader(`{"kind":"installUpdate","target":"app"}`))
+	check, err := appUpdateCommand("checkUpdate")
 	if err != nil {
 		return err
 	}
-	defer response.Body.Close()
-	var result struct {
-		Notice *struct{ Message struct{ Text string } }
-	}
-	if response.StatusCode != http.StatusOK {
-		return errors.New("update request failed")
-	}
-	if err := json.NewDecoder(response.Body).Decode(&result); err != nil {
-		return err
-	}
-	if result.Notice != nil {
-		return errors.New(result.Notice.Message.Text)
+	switch check.State {
+	case "latest":
+		fmt.Println("Sing Man is up to date.")
+		return nil
+	case "available":
+		if _, err := appUpdateCommand("installUpdate"); err != nil {
+			return err
+		}
+	case "updating":
+	default:
+		if check.Error != "" {
+			return errors.New(check.Error)
+		}
+		return errors.New("application updates are unavailable")
 	}
 	fmt.Println("Application update requested. See the version row for the result.")
 	return nil
+}
+
+type appUpdateStatus struct{ State, Error string }
+
+func appUpdateCommand(kind string) (appUpdateStatus, error) {
+	var status appUpdateStatus
+	data, err := json.Marshal(map[string]string{"kind": kind, "target": "app"})
+	if err != nil {
+		return status, err
+	}
+	response, err := workerClient().Post("http://worker/commands", "application/json", strings.NewReader(string(data)))
+	if err != nil {
+		return status, err
+	}
+	defer response.Body.Close()
+	var result struct {
+		Notice  *struct{ Message struct{ Text string } }
+		Updates map[string]appUpdateStatus
+	}
+	if response.StatusCode != http.StatusOK {
+		return status, errors.New("update request failed")
+	}
+	if err := json.NewDecoder(response.Body).Decode(&result); err != nil {
+		return status, err
+	}
+	if result.Notice != nil {
+		return status, errors.New(result.Notice.Message.Text)
+	}
+	return result.Updates["app"], nil
 }
 
 func serve() error {
@@ -139,7 +271,7 @@ func serve() error {
 		return err
 	}
 	web := server.Web{
-		Site: site, Version: version, Files: assets.Frontend(),
+		Site: site, Version: version, Platform: platform.Label(), Files: assets.Frontend(),
 		Worker: workerClient(),
 	}
 	listener := http.Server{
@@ -160,10 +292,17 @@ func worker() error {
 	}
 	if _, err := os.Stat(manager.StateDir + "/app.pending"); err == nil {
 		if executable, err := os.Executable(); err == nil {
-			recovery := exec.Command(executable, "recover-app")
-			recovery.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-			if recovery.Start() == nil {
-				go recovery.Wait()
+			if platform.Debian() {
+				// Recovery can restart this worker and must run in its own unit.
+				if err := exec.Command("/usr/bin/systemd-run", "--quiet", "--collect", "--unit=sing-man-recover-app", executable, "recover-app").Run(); err != nil {
+					log.Printf("application recovery: %v", err)
+				}
+			} else {
+				recovery := exec.Command(executable, "recover-app")
+				recovery.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+				if recovery.Start() == nil {
+					go recovery.Wait()
+				}
 			}
 		}
 	}

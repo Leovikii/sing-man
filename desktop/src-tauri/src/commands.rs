@@ -35,7 +35,7 @@ const MAX_UPDATE_BYTES: u64 = 512 * 1024 * 1024;
 const HTTP_USER_AGENT: &str = "sing-box";
 const PROGRAM_REPOSITORY: &str = "https://github.com/Leovikii/sing-man";
 const PROGRAM_REPOSITORY_API: &str = "https://api.github.com/repos/Leovikii/sing-man";
-const DESKTOP_RELEASE_PREFIX: &str = "desktop-v";
+const PRODUCT_RELEASE_PREFIX: &str = "sing-man-v";
 
 #[derive(Debug, Serialize)]
 pub struct AppError {
@@ -1791,7 +1791,7 @@ pub async fn check_program_update(
         let release = listed_release(
             PROGRAM_REPOSITORY_API,
             snapshot.settings.pre_release,
-            Some(DESKTOP_RELEASE_PREFIX),
+            Some(PRODUCT_RELEASE_PREFIX),
         )
         .await?;
         let Some(release) = release else {
@@ -1800,7 +1800,7 @@ pub async fn check_program_update(
                 changelog: String::new(),
             });
         };
-        if release.tag_name.strip_prefix(DESKTOP_RELEASE_PREFIX)
+        if release.tag_name.strip_prefix(PRODUCT_RELEASE_PREFIX)
             == Some(app.package_info().version.to_string().as_str())
         {
             return Ok(ReleaseUpdateDto {
@@ -2109,7 +2109,7 @@ pub async fn update_program(
 ) -> Result<String, AppError> {
     ensure_program_updates_enabled(&app)?;
     let result = async {
-        let tag = format!("{DESKTOP_RELEASE_PREFIX}{}", expected_version.trim_start_matches('v'));
+        let tag = format!("{PRODUCT_RELEASE_PREFIX}{}", expected_version.trim_start_matches('v'));
         let updater = build_program_updater(&app, &tag)?;
         let (update, bytes) = tokio::select! {
             biased;
@@ -2801,7 +2801,7 @@ fn core_version_output(core_dir: &Path) -> io::Result<std::process::Output> {
 
 fn program_update_endpoint(tag: &str) -> Result<Url, AppError> {
     if tag
-        .strip_prefix(DESKTOP_RELEASE_PREFIX)
+        .strip_prefix(PRODUCT_RELEASE_PREFIX)
         .and_then(|version| semver::Version::parse(version).ok())
         .is_none()
     {
@@ -2977,7 +2977,7 @@ fn ensure_update_version(expected: &str, actual: &str) -> Result<(), AppError> {
 }
 
 fn program_changelog(release: &ReleaseInfo, version: &str) -> String {
-    if release.tag_name.strip_prefix(DESKTOP_RELEASE_PREFIX) == Some(version) {
+    if release.tag_name.strip_prefix(PRODUCT_RELEASE_PREFIX) == Some(version) {
         if let Some(body) = release
             .body
             .as_deref()
@@ -2986,7 +2986,7 @@ fn program_changelog(release: &ReleaseInfo, version: &str) -> String {
             return body.to_owned();
         }
     }
-    format!("Release notes are unavailable. [View release on GitHub]({PROGRAM_REPOSITORY}/releases/tag/{DESKTOP_RELEASE_PREFIX}{version})")
+    format!("Release notes are unavailable. [View release on GitHub]({PROGRAM_REPOSITORY}/releases/tag/{PRODUCT_RELEASE_PREFIX}{version})")
 }
 
 fn release_has_updater_metadata(release: &ReleaseInfo) -> bool {
@@ -3319,7 +3319,7 @@ mod tests {
         current_time_string, highest_release, http_client, install_staged_file,
         limit_log_lines, mirrored_url, program_update_endpoint, release_has_updater_metadata,
         requested_mode, restore_installed_file, select_release, staged_profile_path, window_theme,
-        AppPaths, DataSnapshot, Profile, ReleaseInfo, Theme, DESKTOP_RELEASE_PREFIX,
+        AppPaths, DataSnapshot, Profile, ReleaseInfo, Theme, PRODUCT_RELEASE_PREFIX,
         HTTP_USER_AGENT,
     };
     use super::{ensure_update_version, program_changelog};
@@ -3437,21 +3437,21 @@ mod tests {
     }
 
     #[test]
-    fn program_update_endpoints_only_use_desktop_tags() {
+    fn program_update_endpoints_only_use_product_tags() {
         assert_eq!(
-            program_update_endpoint("desktop-v3.0.1")
+            program_update_endpoint("sing-man-v3.0.1")
                 .expect("stable endpoint")
                 .as_str(),
-            "https://github.com/Leovikii/sing-man/releases/download/desktop-v3.0.1/latest.json"
+            "https://github.com/Leovikii/sing-man/releases/download/sing-man-v3.0.1/latest.json"
         );
         assert_eq!(
-            program_update_endpoint("desktop-v3.0.1-test.1")
+            program_update_endpoint("sing-man-v3.0.1-test.1")
                 .expect("pre-release endpoint")
                 .as_str(),
-            "https://github.com/Leovikii/sing-man/releases/download/desktop-v3.0.1-test.1/latest.json"
+            "https://github.com/Leovikii/sing-man/releases/download/sing-man-v3.0.1-test.1/latest.json"
         );
         assert!(program_update_endpoint("v3.0.1").is_err());
-        assert!(program_update_endpoint("desktop-v../other").is_err());
+        assert!(program_update_endpoint("sing-man-v../other").is_err());
     }
 
     #[test]
@@ -3460,14 +3460,14 @@ mod tests {
         let releases = json!([
             {"tag_name":"v9.0.0","assets":metadata},
             {"tag_name":"webui-v9.0.0","assets":metadata},
-            {"tag_name":"desktop-v9.0.0"},
-            {"tag_name":"desktop-v3.1.0-rc.1","prerelease":true,"assets":metadata},
-            {"tag_name":"desktop-v3.0.1","assets":metadata}
+            {"tag_name":"sing-man-v9.0.0"},
+            {"tag_name":"sing-man-v3.1.0-rc.1","prerelease":true,"assets":metadata},
+            {"tag_name":"sing-man-v3.0.1","assets":metadata}
         ]);
-        for (preview, expected) in [(false, "desktop-v3.0.1"), (true, "desktop-v3.1.0-rc.1")] {
+        for (preview, expected) in [(false, "sing-man-v3.0.1"), (true, "sing-man-v3.1.0-rc.1")] {
             let releases = serde_json::from_value(releases.clone()).unwrap();
             assert_eq!(
-                highest_release(releases, preview, Some(DESKTOP_RELEASE_PREFIX))
+                highest_release(releases, preview, Some(PRODUCT_RELEASE_PREFIX))
                     .unwrap()
                     .tag_name,
                 expected
@@ -3531,7 +3531,7 @@ mod tests {
     #[test]
     fn changelog_uses_matching_release_body_or_a_release_link() {
         let mut release: ReleaseInfo = serde_json::from_value(json!({
-            "tag_name": "desktop-v3.0.0-alpha.2", "body": "Edited release notes"
+            "tag_name": "sing-man-v3.0.0-alpha.2", "body": "Edited release notes"
         }))
         .unwrap();
         assert_eq!(
@@ -3539,7 +3539,7 @@ mod tests {
             "Edited release notes"
         );
         assert!(
-            program_changelog(&release, "3.0.0-alpha.3").contains("/tag/desktop-v3.0.0-alpha.3")
+            program_changelog(&release, "3.0.0-alpha.3").contains("/tag/sing-man-v3.0.0-alpha.3")
         );
         release.body = None;
         assert!(

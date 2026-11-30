@@ -4,4 +4,5 @@
 *.yml text eol=lf
 *.yaml text eol=lf
 *.md text eol=lf
+server/packaging/debian/* text eol=lf
 desktop/frontend/icon/source/*.svg -text whitespace=-blank-at-eol

@@ -3,6 +3,18 @@ import { defaultPreferences, type AppearancePreferences, type ColorScheme, type 
 import { useDisplayLanguage } from './LanguageProvider'
 export { defaultPreferences } from './types'
 
+export function useSystemDark() {
+  const [dark, setDark] = useState(() => matchMedia('(prefers-color-scheme: dark)').matches)
+  useEffect(() => {
+    const media = matchMedia('(prefers-color-scheme: dark)')
+    const apply = () => setDark(media.matches)
+    media.addEventListener('change', apply)
+    apply()
+    return () => media.removeEventListener('change', apply)
+  }, [])
+  return dark
+}
+
 export function useAppearance(store: PreferenceStore, systemLocale?: Locale, initial = defaultPreferences) {
   const [preferences, setPreferences] = useState(initial)
   const [ready, setReady] = useState(false)
@@ -10,7 +22,7 @@ export function useAppearance(store: PreferenceStore, systemLocale?: Locale, ini
   const desired = useRef(preferences)
   const saved = useRef(preferences)
   const writes = useRef(Promise.resolve())
-  const [systemDark, setSystemDark] = useState(() => matchMedia('(prefers-color-scheme: dark)').matches)
+  const systemDark = useSystemDark()
   const { themeMode: theme, colorScheme: scheme, language } = preferences
   const locale = useDisplayLanguage(language, systemLocale)
   const dark = theme === 'dark' || (theme === 'system' && systemDark)
@@ -27,19 +39,6 @@ export function useAppearance(store: PreferenceStore, systemLocale?: Locale, ini
     }).catch(() => { if (active) setError('Could not load appearance settings') })
     return () => { active = false }
   }, [store])
-
-  useEffect(() => {
-    const media = matchMedia('(prefers-color-scheme: dark)')
-    const apply = () => setSystemDark(media.matches)
-    media.addEventListener('change', apply)
-    apply()
-    return () => media.removeEventListener('change', apply)
-  }, [])
-
-  useEffect(() => {
-    document.documentElement.style.colorScheme = dark ? 'dark' : 'light'
-    document.documentElement.classList.toggle('dark', dark)
-  }, [dark])
 
   const save = (change: Partial<AppearancePreferences>) => {
     if (!ready) return

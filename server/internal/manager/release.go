@@ -2,9 +2,11 @@ package manager
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -19,13 +21,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Leovikii/sing-man/server/internal/platform/openwrt"
+	"github.com/Leovikii/sing-man/server/internal/platform"
 )
 
 const releaseRepository = "https://github.com/Leovikii/sing-man/releases/download/"
 const releaseAPI = "https://api.github.com/repos/Leovikii/sing-man/releases?per_page=100"
 const trustedReleaseKey = ConfigDir + "/release.pub"
-const maxReleaseAPK = 64 << 20
+const maxReleasePackage = 64 << 20
 
 var versionRE = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9]+([.-][a-zA-Z0-9]+)*)?$`)
 var archRE = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
@@ -185,7 +187,7 @@ func releaseBase(ctx context.Context, client *http.Client, current string) (stri
 	}
 	best := ""
 	for _, item := range releases {
-		version, ok := strings.CutPrefix(item.Tag, "webui-v")
+		version, ok := strings.CutPrefix(item.Tag, "sing-man-v")
 		if !ok || !validVersion(version) || item.Draft || (item.Prerelease && !strings.Contains(current, "-")) {
 			continue
 		}
@@ -196,33 +198,48 @@ func releaseBase(ctx context.Context, client *http.Client, current string) (stri
 	if best == "" {
 		return "", errors.New("no Sing Man server release is available")
 	}
-	return releaseRepository + "webui-v" + best + "/", nil
+	return releaseRepository + "sing-man-v" + best + "/", nil
 }
 
-func verifyManifest(ctx context.Context, file, signature, arch string) (release, error) {
-	if err := commandOK(ctx, "/usr/bin/usign", "-V", "-q", "-p", trustedReleaseKey, "-m", file, "-x", signature); err != nil {
-		return release{}, errors.New("release manifest signature verification failed")
+func signatureBytes(file string) ([]byte, error) {
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return nil, err
 	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) != 2 || !strings.HasPrefix(lines[0], "untrusted comment: ") {
+		return nil, errors.New("invalid release signature format")
+	}
+	return base64.StdEncoding.DecodeString(strings.TrimSpace(lines[1]))
+}
+
+func verifyManifest(_ context.Context, file, signature, arch string) (release, error) {
 	data, err := os.ReadFile(file)
 	if err != nil {
 		return release{}, err
 	}
+	key, keyErr := signatureBytes(trustedReleaseKey)
+	sig, sigErr := signatureBytes(signature)
+	if keyErr != nil || sigErr != nil || len(key) != 10+ed25519.PublicKeySize || len(sig) != 10+ed25519.SignatureSize ||
+		string(key[:2]) != "Ed" || string(key[:10]) != string(sig[:10]) || !ed25519.Verify(key[10:], data, sig[10:]) {
+		return release{}, errors.New("release manifest signature verification failed")
+	}
 	fields := strings.Fields(string(data))
 	if len(fields) != 5 || !validVersion(fields[0]) || fields[1] != arch ||
-		fields[2] != "sing-man-openwrt-"+arch+".apk" || len(fields[3]) != sha256.Size*2 {
-		return release{}, errors.New("release manifest does not match this OpenWrt target")
+		fields[2] != platform.Asset(arch) || len(fields[3]) != sha256.Size*2 {
+		return release{}, errors.New("release manifest does not match this platform and architecture")
 	}
 	size, err := strconv.ParseInt(fields[4], 10, 64)
-	if _, digestErr := hex.DecodeString(fields[3]); digestErr != nil || err != nil || size <= 0 || size > maxReleaseAPK {
-		return release{}, errors.New("invalid APK checksum or size")
+	if _, digestErr := hex.DecodeString(fields[3]); digestErr != nil || err != nil || size <= 0 || size > maxReleasePackage {
+		return release{}, errors.New("invalid package checksum or size")
 	}
 	return release{Version: fields[0], Arch: arch, Asset: fields[2], SHA256: strings.ToLower(fields[3]), Size: size}, nil
 }
 
 func fetchRelease(ctx context.Context, current, directory string) (release, error) {
-	arch, err := openwrt.Arch(ctx)
+	arch, err := platform.Arch(ctx)
 	if err != nil || !archRE.MatchString(arch) {
-		return release{}, errors.New("unknown OpenWrt APK architecture")
+		return release{}, errors.New("unknown package architecture")
 	}
 	client, err := releaseClient()
 	if err != nil {
@@ -232,7 +249,7 @@ func fetchRelease(ctx context.Context, current, directory string) (release, erro
 	if err != nil {
 		return release{}, err
 	}
-	asset := "sing-man-openwrt-" + arch + ".apk.manifest"
+	asset := platform.Asset(arch) + ".manifest"
 	name := filepath.Join(directory, "release.manifest")
 	if err := releaseDownload(ctx, client, base+asset, name, 4096); err != nil {
 		return release{}, err
@@ -242,7 +259,7 @@ func fetchRelease(ctx context.Context, current, directory string) (release, erro
 	}
 	record, err := verifyManifest(ctx, name, name+".sig", arch)
 	record.Base = base
-	if strings.HasPrefix(base, releaseRepository) && base != releaseRepository+"webui-v"+record.Version+"/" {
+	if strings.HasPrefix(base, releaseRepository) && base != releaseRepository+"sing-man-v"+record.Version+"/" {
 		return release{}, errors.New("unexpected signed release version")
 	}
 	if err == nil {
@@ -264,11 +281,11 @@ func (record release) download(ctx context.Context, name string) error {
 	}
 	info, err := os.Stat(name)
 	if err != nil || info.Size() != record.Size {
-		return errors.New("APK size mismatch")
+		return errors.New("package size mismatch")
 	}
 	actual, err := fileDigest(name)
 	if err != nil || hex.EncodeToString(actual) != record.SHA256 {
-		return errors.New("APK checksum mismatch")
+		return errors.New("package checksum mismatch")
 	}
 	return nil
 }

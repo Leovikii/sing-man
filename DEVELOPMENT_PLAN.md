@@ -6,13 +6,13 @@
 
 ## 结论与交付范围
 
-采用同仓库维护。`ui/` 是 `sing-ui` 的唯一维护位置，Desktop 和 WebUI 可在同一个 PR 中变更共享界面、宿主契约及适配器。第一阶段已迁移 WinBox 的 Windows 宿主并完成单 EXE 的界面交互评审。保留原实现的后端功能沿用 WinBox 基线，迁移改动按本轮回归结果验收。NSIS 安装和升级单独验收。服务端首发支持 OpenWrt 25.12，同期构建 Linux x64 通用二进制，为后续 Debian 服务接入提供相同的 Go 宿主。Linux 桌面另行接入。 [Windows 评审记录](desktop/README.md#评审版验证记录) · [服务端开发规范](docs/SERVER_DEVELOPMENT.md)
+采用同仓库维护。`ui/` 是 `sing-ui` 的唯一维护位置，Desktop 和 WebUI 可在同一个 PR 中变更共享界面、宿主契约及适配器。Windows 宿主沿用 WinBox 后端基线，单 EXE 评审与 NSIS 验收分别记录。服务器预览覆盖 OpenWrt 25.12 x86_64 与 Debian 13 amd64，两者共用 Go 宿主、安装脚本及 SSH 配置流程。Linux 桌面另行接入。 [Windows 评审记录](desktop/README.md#评审版验证记录) · [服务端开发规范](docs/SERVER_DEVELOPMENT.md)
 
 | 产品 | 首发范围 | 运行与交付方式 |
 | --- | --- | --- |
 | 脚本 | Debian/Ubuntu、OpenWrt APK | `shell/` 继续单独构建、测试和发布 `sm.sh` |
-| Desktop | Windows x64 | Tauri 2、WinBox Rust 宿主、WebView2。本阶段单 EXE，后续正式分发使用当前用户 NSIS |
-| WebUI | OpenWrt 25.12 APK，首发支持以实测固件和架构为准。同期产出 Linux x64 通用构建 | Go HTTP 宿主内置共享 UI。OpenWrt 通过 `procd` 托管，Debian 后续通过 `systemd` 接入 |
+| Desktop | Windows x64 | Tauri 2、WinBox Rust 宿主、WebView2。评审用单 EXE，预览发行使用当前用户 NSIS |
+| WebUI | OpenWrt 25.12 x86_64 APK、Debian 13 amd64 DEB，另产出 Linux x64 诊断归档 | Go HTTP 宿主内置共享 UI。OpenWrt 通过 `procd` 托管，Debian 通过 `systemd` 托管 |
 
 ## 品牌与发布标识
 
@@ -22,7 +22,8 @@
 | --- | --- |
 | 仓库、应用命令、包名 | `sing-man`，全小写，单词之间用连字符 |
 | Windows 可执行文件 | `sing-man.exe` |
-| Windows x64 单程序 Release 资产 | `sing-man-windows-x64.exe` |
+| Windows x64 单程序评审件 | `sing-man-windows-x64.exe` |
+| Windows x64 NSIS Release 资产 | `sing-man-windows-x64-setup.exe` |
 
 图形程序的 Release 资产名标明目标系统和架构。
 
@@ -47,7 +48,7 @@
 
 ### 共享前端开发规范
 
-设计、尺寸、文案和验收统一遵守前端设计规范。Tauri IPC 与 HTTP 承接同一宿主契约并复用可跨平台的后端逻辑。首发接入 Windows 与 OpenWrt，分别对接 Windows 原生能力与 `procd/ubus`、UCI。后续 Debian 可对接 `systemd` 和 `journalctl`。 [前端设计规范](docs/UI_DESIGN.md) · [前端宿主接入](docs/FRONTEND_HOST.md)
+设计、尺寸、文案和验收统一遵守前端设计规范。Tauri IPC 与 HTTP 承接同一宿主契约。Windows 对接原生能力，OpenWrt 对接 `procd/ubus` 和 UCI，Debian 对接 `systemd` 和 `journalctl`。 [前端设计规范](docs/UI_DESIGN.md) · [前端宿主接入](docs/FRONTEND_HOST.md)
 
 ### 统一界面与官方面板
 
@@ -103,7 +104,9 @@ WinBox 仓库计划发布最后一个过渡版本，负责识别旧安装、迁�
 
 ## 第二阶段 · OpenWrt WebUI
 
-通过同一 Go 服务端构建 OpenWrt APK 和 Linux x64 通用二进制。OpenWrt 首发提供一键安装、更新与卸载，以及面板安装和更新 sing-box、更新 Sing Man、服务与自启控制、配置管理和 Dashboard。正式放行前在虚拟机和参考路由器验证离线回滚、固件升级与重装。Linux 通用构建同期验收版本及内嵌前端，Debian 服务适配后续验收。实施按独立规范跟踪。 [服务端开发规范](docs/SERVER_DEVELOPMENT.md) · [开发顺序与验收](docs/SERVER_DEVELOPMENT.md#开发顺序与验收)
+通过同一 Go 服务端构建 OpenWrt APK、Debian DEB 和 Linux x64 诊断归档。服务端提供面板安装和更新 sing-box、更新 Sing Man、服务与自启控制、配置管理和 Dashboard。正式放行前在虚拟机和参考设备验证离线回滚、固件升级和重装。 [服务端开发规范](docs/SERVER_DEVELOPMENT.md) · [开发顺序与验收](docs/SERVER_DEVELOPMENT.md#开发顺序与验收)
+
+OpenWrt 与 Debian 共用 `install-sing-man.sh`，通过 SSH 引导设置面板管理地址、HTTPS 端口和管理员密码。首次初始化可选端口，后续变更和密码重置也通过 SSH 管理。 [面板初始化与 SSH 管理](docs/SERVER_DEVELOPMENT.md#面板初始化与-ssh-管理)
 
 ## CI、发布与回退
 
@@ -113,13 +116,27 @@ Commit 消息、PR 标题和正文遵循极简英文规范。 [开发规则](AGE
 | --- | --- |
 | `ui/` 或前端工作区依赖 | 锁文件安装、类型检查、共享测试、桌面和 WebUI 入口构建及宽窄布局回归。若影响宿主行为，复跑各自适配器测试 |
 | `desktop/` | Windows CI 构建前端和锁定依赖的 Rust 后端，执行 `cargo fmt`、`cargo test --locked`、Clippy 及 IPC 回归，产出未签名 x64 NSIS 测试件。发布候选另跑已安装 Windows 验收矩阵 |
-| `server/` | Go 单元和 API 测试、通用 Linux x64 构建与冒烟测试、目标架构 APK 构建。发布候选另跑 OpenWrt 虚拟机及参考设备验收。 [服务端发布规范](docs/SERVER_DEVELOPMENT.md#构建发布与开发约定) |
+| `server/` | Go 单元和 API 测试、通用 Linux x64 构建、APK 和 DEB 安装及冒烟测试。预览覆盖 OpenWrt 虚拟机和 Debian 13，参考路由器的实测用于确认 OpenWrt 正式支持范围。 [服务端发布规范](docs/SERVER_DEVELOPMENT.md#构建发布与开发约定) |
 | `shell/` 或 OpenWrt 共用规则 | 沿用 ShellCheck、脚本回归、Debian/Ubuntu 与 OpenWrt 自启测试；接入同机写锁、自启协调及版本选择的回归。脚本行为改动遵循现有 `SCRIPT_VERSION` 规则 |
 
-构建产物分三路验收和发布。每个候选包记录 Git 提交、产品版本、目标架构、依赖锁文件和 SHA-256，并附平台验收结果。产品发布按自身验收放行，Windows 可先于 OpenWrt 交付。
+每个候选包记录 Git 提交、产品版本、目标架构、依赖锁文件和 SHA-256，并附平台验收结果。Windows、OpenWrt 和 Debian 共用产品标签及对应源码，在同一预览发行版交付。`sm.sh` 继续使用独立的 `v*` 发布渠道。 [脚本发布工作流](.github/workflows/ci-release.yml) · [脚本自更新](shell/src/self.sh)
 
-- `sm.sh` 继续使用 `v*` 和仓库级 `/releases/latest`。Desktop 和 WebUI 分别用 `desktop-v*`、`webui-v*` 及独立下载入口，两者显式设置 `make_latest=false`。桌面更新按产品和 SemVer 选渠道，再从对应 tag 读取签名构件。脚本自更新回归覆盖混合 Release 列表及多页查询，确保图形版发布增多后仍能找到脚本正式版和预发布版。生成脚本发布说明时只选择脚本 tag。 [脚本发布工作流](.github/workflows/ci-release.yml) · [脚本自更新](shell/src/self.sh) · [GitHub Releases API](https://docs.github.com/en/rest/releases/releases)
-- `sing-man` 和 `sing-ui` 仓库提供 GPLv3 文本，WinBox 主体源码为 MIT。建议组合产物按 GPLv3 的分发要求准备对应源码和构建材料，并保留 WinBox、NSIS 模板、图标及第三方依赖的适用声明。发布前核对各文件适用条款、源码提供方式和升级签名渠道。 [GPLv3](https://www.gnu.org/licenses/gpl-3.0.html) · [WinBox MIT 许可](https://github.com/Leovikii/WinBox/blob/3af7d1e9f33b5a9a6e63416bb2cac9a830891ccf/LICENSE) · [sing-ui 第三方许可](https://github.com/Leovikii/sing-ui/tree/52686b8a8bfd371a487f23a9c97586ac4ca39904/LICENSES)
+`sing-man` 和 `sing-ui` 仓库提供 GPLv3 文本，WinBox 主体源码为 MIT。建议组合产物按 GPLv3 的分发要求准备对应源码和构建材料，并保留 WinBox、NSIS 模板、图标及第三方依赖的适用声明。发布前核对各文件适用条款、源码提供方式和升级签名渠道。 [GPLv3](https://www.gnu.org/licenses/gpl-3.0.html) · [WinBox MIT 许可](https://github.com/Leovikii/WinBox/blob/3af7d1e9f33b5a9a6e63416bb2cac9a830891ccf/LICENSE) · [sing-ui 第三方许可](https://github.com/Leovikii/sing-ui/tree/52686b8a8bfd371a487f23a9c97586ac4ca39904/LICENSES)
+
+### `0.1.0-alpha.1` 预览发行
+
+审查通过后，从同一份经审查的源码构建正式签名资产，再为对应提交创建 `sing-man-v0.1.0-alpha.1`。完整资产上传到 GitHub 草稿后核对签名、大小、SHA-256 和更新元数据，再以 `prerelease=true`、`make_latest=false` 公开发布。发布后检查下载与更新入口。 [GitHub Releases API](https://docs.github.com/en/rest/releases/releases#create-a-release)
+
+| 目标 | 发行资产 |
+| --- | --- |
+| Windows x64 | `sing-man-windows-x64-setup.exe`、`sing-man-windows-x64-setup.exe.sig`、`latest.json` |
+| OpenWrt 25.12.6 x86_64 | `sing-man-openwrt-x86_64.apk` 及其 `.manifest`、`.manifest.sig` |
+| Debian 13 amd64 | `sing-man-debian-amd64.deb` 及其 `.manifest`、`.manifest.sig` |
+| Linux x64 诊断 | `sing-man-linux-x64.tar.gz` 及其 `.manifest`、`.manifest.sig` |
+| 服务器安装 | `install-sing-man.sh` 和受信发布公钥 `release.pub` |
+
+- Windows 在 `desktop/` 用生产配置执行 `node frontend/node_modules/@tauri-apps/cli/tauri.js build --target x86_64-pc-windows-msvc -- --locked`。受控环境通过 `TAURI_SIGNING_PRIVATE_KEY` 提供与生产配置公钥匹配的签名密钥。`latest.json` 的 `version` 为 `0.1.0-alpha.1`。`platforms.windows-x86_64-nsis.url` 指向此标签下的 NSIS 安装器，`signature` 为对应 `.exe.sig` 的文件内容。 [Tauri updater](https://v2.tauri.app/plugin/updater/)
+- 服务器在 WSL Debian 用 `bash server/build.sh <发行目录> <OpenWrt SDK 路径> <正式 usign 私钥路径>` 构建。用 `release.pub` 对三份清单验签，逐份比对版本、架构、文件名、SHA-256 和大小。 [服务端构建与验签](server/README.md#build-and-verify)
 
 | 回退场景 | 恢复路径 |
 | --- | --- |

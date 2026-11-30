@@ -7,19 +7,25 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 
+	"github.com/Leovikii/sing-man/server/internal/platform"
 	"github.com/Leovikii/sing-man/server/internal/platform/openwrt"
 	"github.com/Leovikii/sing-man/server/internal/store"
 )
 
-const corePending = StateDir + "/core.pending"
+var corePending = StateDir + "/core.pending"
+var coreCache = StateDir + "/core-current.deb"
+var debVersion = regexp.MustCompile(`^[0-9][0-9A-Za-z.+:~\-]*$`)
+
 const defaultCoreConfig = `{"inbounds":[],"outbounds":[{"type":"direct","tag":"direct"}]}`
 
 type coreUndo struct {
-	Core      openwrt.Core
+	Core      platform.Core
 	State     State
 	Config    []byte
 	UCI       []byte
@@ -29,7 +35,7 @@ type coreUndo struct {
 }
 
 func commandOK(ctx context.Context, path string, args ...string) error {
-	_, err := openwrt.Run(ctx, path, args...)
+	_, err := platform.Run(ctx, path, args...)
 	return err
 }
 
@@ -37,7 +43,29 @@ func apk(ctx context.Context, args ...string) error {
 	return commandOK(ctx, "/usr/bin/apk", args...)
 }
 
-func coreChannel(ctx context.Context, core openwrt.Core, state State) string {
+func debInstall(ctx context.Context, file string, offline bool) error {
+	if offline {
+		// The verified rollback package is already local and its dependencies
+		// are still installed. APT's --no-download can reject local DEBs.
+		return commandOK(ctx, "/usr/bin/dpkg", "--force-confold", "--install", file)
+	}
+	return commandOK(ctx, "/usr/bin/apt-get", "-o", "Dpkg::Options::=--force-confold", "-y", "--no-install-recommends", "--allow-downgrades", "install", file)
+}
+
+func removePackage(ctx context.Context, name string) error {
+	if platform.Debian() {
+		return commandOK(ctx, "/usr/bin/dpkg", "--remove", name)
+	}
+	return apk(ctx, "del", name)
+}
+
+func coreChannel(ctx context.Context, core platform.Core, state State) string {
+	if platform.Debian() {
+		if core.Version == "" && !core.Package || core.Package && state.Adopted {
+			return "apt"
+		}
+		return ""
+	}
 	if core.Version == "" && core.Package {
 		return ""
 	}
@@ -60,13 +88,28 @@ func coreLatest(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	core, err := openwrt.Read(ctx)
+	core, err := platform.Read(ctx)
 	if err != nil {
 		return "", err
 	}
 	switch coreChannel(ctx, core, state) {
+	case "apt":
+		if fileExists("/etc/apt/sources.list.d/sing-man-sagernet.list") {
+			if err := commandOK(ctx, "/usr/bin/apt-get", "-o", "Dir::Etc::sourcelist=/etc/apt/sources.list.d/sing-man-sagernet.list", "-o", "Dir::Etc::sourceparts=-", "-o", "APT::Update::Error-Mode=any", "update"); err != nil {
+				return "", errors.New("sing-box APT release source unavailable")
+			}
+		}
+		data, err := platform.Run(ctx, "/usr/bin/apt-cache", "policy", "sing-box")
+		if err == nil {
+			for _, line := range strings.Split(string(data), "\n") {
+				if version, ok := strings.CutPrefix(strings.TrimSpace(line), "Candidate: "); ok && debVersion.MatchString(version) {
+					return version, nil
+				}
+			}
+		}
+		return "", errors.New("no sing-box candidate in the configured APT sources")
 	case "upstream":
-		data, err := openwrt.Run(ctx, openwrt.CoreWorker, "--openwrt-worker", "check")
+		data, err := platform.Run(ctx, openwrt.CoreWorker, "--openwrt-worker", "check")
 		if err != nil {
 			return "", errors.New("upstream release unavailable")
 		}
@@ -75,7 +118,7 @@ func coreLatest(ctx context.Context) (string, error) {
 		if err := apk(ctx, "update"); err != nil {
 			return "", errors.New("OpenWrt repositories unavailable")
 		}
-		data, err := openwrt.Run(ctx, "/usr/bin/apk", "search", "--exact", "sing-box")
+		data, err := platform.Run(ctx, "/usr/bin/apk", "search", "--exact", "sing-box")
 		if err != nil {
 			return "", err
 		}
@@ -89,9 +132,15 @@ func coreLatest(ctx context.Context) (string, error) {
 	return "", errors.New("no supported core update channel")
 }
 
-func coreCurrent(ctx context.Context, core openwrt.Core, channel string) string {
+func coreCurrent(ctx context.Context, core platform.Core, channel string) string {
+	if channel == "apt" && core.Package {
+		output, err := platform.Run(ctx, "/usr/bin/dpkg-query", "-W", "-f=${Version}", "sing-box")
+		if err == nil {
+			return strings.TrimSpace(string(output))
+		}
+	}
 	if channel == "repository" {
-		output, _ := openwrt.Run(ctx, "/usr/bin/apk", "list", "--installed", "sing-box")
+		output, _ := platform.Run(ctx, "/usr/bin/apk", "list", "--installed", "sing-box")
 		fields := strings.Fields(string(output))
 		if len(fields) > 0 {
 			if version, ok := strings.CutPrefix(fields[0], "sing-box-"); ok {
@@ -114,6 +163,28 @@ func diskSpace(path string, needed int64) error {
 }
 
 func fetchCore(ctx context.Context, channel, version, directory string) (string, error) {
+	if channel == "apt" {
+		if !debVersion.MatchString(version) {
+			return "", errors.New("invalid Debian core package version")
+		}
+		if err := os.Mkdir(directory, 0o700); err != nil {
+			return "", err
+		}
+		if cached, err := platform.Run(ctx, "/usr/bin/dpkg-deb", "--field", coreCache, "Version"); err == nil && strings.TrimSpace(string(cached)) == version {
+			file := filepath.Join(directory, "sing-box.deb")
+			return file, commandOK(ctx, "/bin/cp", "--", coreCache, file)
+		}
+		cmd := exec.CommandContext(ctx, "/usr/bin/apt-get", "download", "sing-box="+version)
+		cmd.Dir = directory
+		if err := cmd.Run(); err != nil {
+			return "", errors.New("exact sing-box package unavailable from APT")
+		}
+		packages, err := filepath.Glob(filepath.Join(directory, "*.deb"))
+		if err != nil || len(packages) != 1 {
+			return "", errors.New("invalid downloaded sing-box package")
+		}
+		return packages[0], nil
+	}
 	if !versionRE.MatchString(version) {
 		return "", errors.New("invalid core package version")
 	}
@@ -142,18 +213,25 @@ func coreBinary(ctx context.Context, channel, packagePath string) (string, error
 	if err := os.MkdirAll(extraction, 0o700); err != nil {
 		return "", err
 	}
-	args := []string{"extract", "--destination", extraction}
-	if channel == "upstream" {
-		args = append(args, "--allow-untrusted")
-	}
-	if err := apk(ctx, append(args, packagePath)...); err != nil {
-		return "", errors.New("could not extract core APK")
+	if err := extractPackage(ctx, packagePath, extraction, channel == "upstream"); err != nil {
+		return "", errors.New("could not extract core package")
 	}
 	binary := filepath.Join(extraction, "usr/bin/sing-box")
 	if !fileExists(binary) {
 		return "", errors.New("core APK is missing its executable")
 	}
 	return binary, nil
+}
+
+func extractPackage(ctx context.Context, path, directory string, allowUnsignedAPK bool) error {
+	if platform.Debian() {
+		return commandOK(ctx, "/usr/bin/dpkg-deb", "--extract", path, directory)
+	}
+	args := []string{"extract", "--destination", directory}
+	if allowUnsignedAPK {
+		args = append(args, "--allow-untrusted")
+	}
+	return apk(ctx, append(args, path)...)
 }
 
 func fileDigest(path string) ([]byte, error) {
@@ -174,7 +252,7 @@ func installCore(ctx context.Context, version string) (result error) {
 	if err != nil {
 		return err
 	}
-	core, err := openwrt.Read(ctx)
+	core, err := platform.Read(ctx)
 	if err != nil {
 		return err
 	}
@@ -202,8 +280,15 @@ func installCore(ctx context.Context, version string) (result error) {
 	if err != nil {
 		return err
 	}
-	actual, err := openwrt.Version(ctx, executable)
-	if err != nil || actual != strings.Split(version, "-r")[0] {
+	actual, err := platform.Version(ctx, executable)
+	expected := strings.Split(version, "-r")[0]
+	if channel == "apt" {
+		expected = version[strings.IndexByte(version, ':')+1:]
+		if revision := strings.LastIndexByte(expected, '-'); revision >= 0 {
+			expected = expected[:revision]
+		}
+	}
+	if err != nil || actual != expected {
 		return errors.New("candidate sing-box version does not match the release")
 	}
 	if err := os.MkdirAll(filepath.Dir(core.Config), 0o755); err != nil {
@@ -220,16 +305,18 @@ func installCore(ctx context.Context, version string) (result error) {
 			return err
 		}
 	}
-	if err := openwrt.Check(ctx, executable, active, core.WorkDir); err != nil {
+	if err := platform.Check(ctx, executable, active, core.WorkDir); err != nil {
 		return err
 	}
 	undo := coreUndo{Core: core, State: state, Config: config, Directory: directory}
-	undo.UCI, err = os.ReadFile(openwrt.UCI)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+	if !platform.Debian() {
+		undo.UCI, err = os.ReadFile(openwrt.UCI)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
 	}
 	if core.Version != "" {
-		undo.Delayed, err = openwrt.Enabled(ctx, openwrt.BootInit)
+		undo.Delayed, err = platform.CoreBootDelayed(ctx)
 		if err != nil {
 			return err
 		}
@@ -242,7 +329,7 @@ func installCore(ctx context.Context, version string) (result error) {
 			return err
 		}
 		oldDigest, oldErr := fileDigest(previous)
-		nowDigest, nowErr := fileDigest(openwrt.Binary)
+		nowDigest, nowErr := fileDigest(platform.Binary)
 		if err := errors.Join(oldErr, nowErr); err != nil || string(oldDigest) != string(nowDigest) {
 			return errors.New("previous APK does not match the installed core")
 		}
@@ -268,10 +355,15 @@ func installCore(ctx context.Context, version string) (result error) {
 	if channel == "upstream" {
 		args = append(args, "--allow-untrusted")
 	}
-	if err := apk(ctx, append(args, candidate)...); err != nil {
-		return errors.New("core APK could not be installed")
+	if platform.Debian() {
+		err = debInstall(ctx, candidate, false)
+	} else {
+		err = apk(ctx, append(args, candidate)...)
 	}
-	if version, err := openwrt.Version(ctx, openwrt.Binary); err != nil || version != actual {
+	if err != nil {
+		return fmt.Errorf("core package could not be installed: %w", err)
+	}
+	if version, err := platform.Version(ctx, platform.Binary); err != nil || version != actual {
 		return errors.New("installed core version does not match the candidate")
 	}
 	if undo.UCI != nil {
@@ -280,18 +372,18 @@ func installCore(ctx context.Context, version string) (result error) {
 		}
 	}
 	if core.Running {
-		if err := openwrt.Action(ctx, "restart"); err != nil {
+		if err := platform.Action(ctx, "restart"); err != nil {
 			return err
 		}
-		if err := openwrt.Wait(ctx, true); err != nil {
+		if err := platform.Wait(ctx, true); err != nil {
 			return err
 		}
 	} else {
-		if err := openwrt.Action(ctx, "stop"); err != nil {
+		if err := platform.Action(ctx, "stop"); err != nil {
 			return err
 		}
 	}
-	if err := openwrt.SetBoot(ctx, core.Boot || undo.Delayed, undo.Delayed); err != nil {
+	if err := platform.SetBoot(ctx, core.Boot || undo.Delayed, undo.Delayed); err != nil {
 		return err
 	}
 	state.Adopted, state.Managed = true, channel == "upstream"
@@ -299,13 +391,18 @@ func installCore(ctx context.Context, version string) (result error) {
 		if state.Boot == nil {
 			state.Delayed = true
 		} else if *state.Boot && state.Hash != "" {
-			if err := openwrt.SetBoot(ctx, true, state.Delayed); err != nil {
+			if err := platform.SetBoot(ctx, true, state.Delayed); err != nil {
 				return err
 			}
 		}
 	}
 	if err := saveState(state); err != nil {
 		return err
+	}
+	if platform.Debian() {
+		if err := os.Rename(candidate, coreCache); err != nil {
+			return err
+		}
 	}
 	return os.Remove(corePending)
 }
@@ -334,11 +431,16 @@ func recoverCore(ctx context.Context) error {
 		if undo.State.Managed {
 			args = append(args, "--allow-untrusted")
 		}
-		if err := apk(ctx, append(args, undo.Previous)...); err != nil {
-			return fmt.Errorf("restore previous APK: %w", err)
+		if platform.Debian() {
+			err = debInstall(ctx, undo.Previous, true)
+		} else {
+			err = apk(ctx, append(args, undo.Previous)...)
 		}
-	} else if openwrt.Installed(ctx, "sing-box") {
-		if err := apk(ctx, "del", "sing-box"); err != nil {
+		if err != nil {
+			return fmt.Errorf("restore previous core package: %w", err)
+		}
+	} else if platform.Installed(ctx, "sing-box") {
+		if err := removePackage(ctx, "sing-box"); err != nil {
 			return err
 		}
 	}
@@ -348,21 +450,23 @@ func recoverCore(ctx context.Context) error {
 	if err := restoreFile(undo.Core.Config, undo.Config); err != nil {
 		return err
 	}
-	if err := restoreFile(openwrt.UCI, undo.UCI); err != nil {
-		return err
+	if !platform.Debian() {
+		if err := restoreFile(openwrt.UCI, undo.UCI); err != nil {
+			return err
+		}
 	}
 	if undo.Previous != "" {
-		if err := openwrt.SetBoot(ctx, undo.Core.Boot || undo.Delayed, undo.Delayed); err != nil {
+		if err := platform.SetBoot(ctx, undo.Core.Boot || undo.Delayed, undo.Delayed); err != nil {
 			return err
 		}
 		if undo.Core.Running {
-			if err := openwrt.Action(ctx, "restart"); err != nil {
+			if err := platform.Action(ctx, "restart"); err != nil {
 				return err
 			}
-			if err := openwrt.Wait(ctx, true); err != nil {
+			if err := platform.Wait(ctx, true); err != nil {
 				return err
 			}
-		} else if err := openwrt.Action(ctx, "stop"); err != nil {
+		} else if err := platform.Action(ctx, "stop"); err != nil {
 			return err
 		}
 	}

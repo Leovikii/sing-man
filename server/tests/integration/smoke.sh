@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# != 3 ]]; then
-    echo 'Usage: smoke.sh <https-origin> <trusted-certificate> <expected-version> < password' >&2
+if [[ $# != 3 && $# != 4 ]]; then
+    echo 'Usage: smoke.sh <https-origin> <trusted-certificate> <expected-version> [OpenWrt|Debian] < password' >&2
     exit 2
 fi
 origin="$1"
 certificate="$2"
 version="$3"
+platform="${4:-OpenWrt}"
 umask 077
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
@@ -25,7 +26,7 @@ for ((attempt = 1; attempt <= 10; attempt++)); do
 done
 ((attempt <= 10))
 http "$origin/" | grep -q '<title>Sing Man</title>'
-http "$origin/api/v1/identity" | jq -e '.platform == "OpenWrt" and .authenticated == false'
+http "$origin/api/v1/identity" | jq -e --arg platform "$platform" '.platform == $platform and .authenticated == false'
 anonymous=$(curl -sS --max-time 10 --cacert "$certificate" -o /dev/null -w '%{http_code}' "$origin/api/v1/snapshot")
 [[ "$anonymous" == 401 ]]
 jq -Rs '{password: rtrimstr("\n")}' | http -c "$scratch/session" --data-binary @- "$origin/api/v1/login" |

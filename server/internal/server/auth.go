@@ -38,22 +38,23 @@ type Site struct {
 }
 
 func Setup(dir, bind, password string, names []string, gid int) error {
-	host, port, err := net.SplitHostPort(bind)
-	if err != nil || port == "" || len(password) < 12 || len(password) > 256 {
-		return errors.New("provide a bind IP and a password of 12–256 bytes")
+	if _, err := os.Lstat(filepath.Join(dir, "host.json")); !errors.Is(err, os.ErrNotExist) {
+		if err != nil {
+			return err
+		}
+		return errors.New("panel is already initialized")
 	}
-	address, err := netip.ParseAddr(host)
-	if err != nil || address.IsUnspecified() || address.IsMulticast() {
-		return errors.New("bind must name a specific management IP")
+	host, err := bindHost(bind)
+	if err != nil {
+		return err
 	}
-	number, err := strconv.Atoi(port)
-	if err != nil || number < 1 || number > 65535 {
-		return errors.New("invalid port")
+	if err := CheckListener(bind); err != nil {
+		return err
 	}
-	site := Site{Bind: bind, Names: append([]string{host}, names...), Salt: make([]byte, 32), SessionKey: make([]byte, 32)}
-	rand.Read(site.Salt)
-	rand.Read(site.SessionKey)
-	site.PasswordHash = passwordHash(password, site.Salt)
+	site := Site{Bind: bind, Names: managementNames(host, names)}
+	if err := site.ResetPassword(password); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return err
 	}
@@ -70,7 +71,7 @@ func Setup(dir, bind, password string, names []string, gid int) error {
 			return err
 		}
 	}
-	if _, err := tls.LoadX509KeyPair(certificate, key); err != nil {
+	if err := site.CheckCertificate(certificate, key); err != nil {
 		return err
 	}
 	for _, path := range []string{certificate, key} {
@@ -89,6 +90,89 @@ func Setup(dir, bind, password string, names []string, gid int) error {
 		return err
 	}
 	return os.Chmod(file, 0o640)
+}
+
+func bindHost(bind string) (string, error) {
+	host, port, err := net.SplitHostPort(bind)
+	if err != nil {
+		return "", errors.New("provide a management IP and HTTPS port")
+	}
+	address, err := netip.ParseAddr(host)
+	if err != nil || address.IsUnspecified() || address.IsMulticast() || address.Zone() != "" {
+		return "", errors.New("bind must name a specific management IP")
+	}
+	number, err := strconv.Atoi(port)
+	if err != nil || number < 1 || number > 65535 {
+		return "", errors.New("invalid port")
+	}
+	return host, nil
+}
+
+func CheckListener(bind string) error {
+	listener, err := net.Listen("tcp", bind)
+	if err != nil {
+		return err
+	}
+	return listener.Close()
+}
+
+func managementNames(host string, names []string) []string {
+	result := []string{host}
+	for _, name := range names {
+		name = strings.TrimSpace(name)
+		if name != "" && !slicesEqualFold(result, name) {
+			result = append(result, name)
+		}
+	}
+	return result
+}
+
+func (site *Site) SetListener(bind string, names []string) error {
+	host, err := bindHost(bind)
+	if err != nil {
+		return err
+	}
+	if bind != site.Bind {
+		if err := CheckListener(bind); err != nil {
+			return err
+		}
+	}
+	if names == nil && len(site.Names) > 0 {
+		names = site.Names[1:]
+	}
+	site.Bind, site.Names = bind, managementNames(host, names)
+	return nil
+}
+
+func (site Site) CheckCertificate(certFile, keyFile string) error {
+	pair, err := tls.LoadX509KeyPair(certFile, keyFile)
+	if err != nil {
+		return err
+	}
+	leaf, err := x509.ParseCertificate(pair.Certificate[0])
+	if err != nil {
+		return err
+	}
+	if now := time.Now(); now.Before(leaf.NotBefore) || now.After(leaf.NotAfter) {
+		return errors.New("management certificate is not currently valid")
+	}
+	for _, name := range site.Names {
+		if err := leaf.VerifyHostname(name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (site *Site) ResetPassword(password string) error {
+	if len(password) < 12 || len(password) > 256 {
+		return errors.New("password must be 12–256 bytes")
+	}
+	site.Salt, site.SessionKey = make([]byte, 32), make([]byte, 32)
+	rand.Read(site.Salt)
+	rand.Read(site.SessionKey)
+	site.PasswordHash = passwordHash(password, site.Salt)
+	return nil
 }
 
 func passwordHash(password string, salt []byte) []byte {

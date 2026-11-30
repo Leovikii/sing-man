@@ -779,13 +779,13 @@ Section Uninstall
     !insertmacro NSIS_HOOK_PREUNINSTALL
   !endif
 
-  ; Let WinBox stop its core and restore its proxy before data removal.
+  ; Let Sing Man stop its core and restore its proxy before data removal.
   ; Never force-kill the UI while leaving its elevated core or proxy behind.
   nsis_tauri_utils::FindProcessCurrentUser "${MAINBINARYNAME}.exe"
   Pop $R0
   ${If} $R0 = 0
     IfSilent +2
-    MessageBox MB_OK|MB_ICONEXCLAMATION "Exit WinBox from its tray menu before uninstalling. This stops the core and restores the system proxy."
+    MessageBox MB_OK|MB_ICONEXCLAMATION "Exit Sing Man from its tray menu before uninstalling. This stops the core and restores the system proxy."
     Abort
   ${EndIf}
 

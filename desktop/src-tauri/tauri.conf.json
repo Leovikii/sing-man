@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Sing Man",
-  "version": "3.0.1-test.22",
-  "identifier": "com.leovikii.winbox",
+  "version": "0.1.0-alpha.1",
+  "identifier": "com.leovikii.sing-man",
   "build": {
     "frontendDist": "../frontend/dist",
     "devUrl": "http://localhost:5173",
@@ -51,7 +51,7 @@
   "plugins": {
     "deep-link": {
       "desktop": {
-        "schemes": ["winbox-notification"]
+        "schemes": ["sing-man-notification"]
       }
     },
     "updater": {

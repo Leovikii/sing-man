@@ -13,7 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/Leovikii/sing-man/server/internal/platform/openwrt"
+	"github.com/Leovikii/sing-man/server/internal/platform"
 	"github.com/Leovikii/sing-man/server/internal/store"
 )
 
@@ -86,7 +86,7 @@ func saveProfileCache(id string, cache profileCache) error {
 	return store.WriteJSON(path, cache)
 }
 
-func (m Manager) manageProfile(ctx context.Context, state State, core openwrt.Core, input command) error {
+func (m Manager) manageProfile(ctx context.Context, state State, core platform.Core, input command) error {
 	current, index := state.profile(input.ID)
 	ready := state.Adopted && core.Package && core.Version != ""
 	switch input.Kind {

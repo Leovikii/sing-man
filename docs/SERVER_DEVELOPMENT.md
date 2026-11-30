@@ -2,7 +2,7 @@
 
 2026-11-29 · OpenWrt 首发设计与开发基线
 
-服务端是一个内嵌共享前端的 Go HTTP 程序。OpenWrt 由 `procd` 托管，管理员通过浏览器和 SSH 管理。后续 Debian 接入同一程序，通过 `systemd` 托管。Windows Desktop 继续通过 Tauri 接入 `ui/`。 [前端宿主契约](FRONTEND_HOST.md) · [共享界面规范](UI_DESIGN.md)
+服务端是一个内嵌共享前端的 Go HTTP 程序。OpenWrt 由 `procd` 托管，Debian 由 `systemd` 托管，两者共用安装脚本、浏览器界面和 SSH 管理命令。Windows Desktop 通过 Tauri 接入 `ui/`。 [前端宿主契约](FRONTEND_HOST.md) · [共享界面规范](UI_DESIGN.md)
 
 ## 交付范围与当前进度
 
@@ -12,17 +12,18 @@
 | OpenWrt 脚本 | 已实现 | `sm.sh` 已实现上游 APK、配置更新、原生启停、自启及回滚，并有 OpenWrt 测试。行为及用例作为服务端迁移基线。 [脚本实现](../shell/src/modules/sb_openwrt.sh) · [脚本测试](../shell/tests/openwrt.sh) |
 | OpenWrt WebUI | 测试版 | `0.1.0-test.14` 已通过签名更新部署到 OpenWrt 25.12.6 x86_64 QEMU。Edge 实测英文 `1040×720` 鼠标与中文 `320×520` 触控，验证了检查中和已是最新版切换时的按钮尺寸、版本行高度和再次检查。正式支持范围随后按参考路由器和固件验证。 [安装与构建](../server/README.md) |
 | Linux x64 通用构建 | 测试产物已构建 | `linux/amd64` 静态可执行文件在 Debian 运行版本命令，与 OpenWrt APK 内的可执行文件逐字节一致。 |
-| Debian 服务 | 后续 | 同期确定宿主接口、状态目录和二进制构建。Debian 接入时补 `systemd`、`journalctl`、安装流程和实机集成验收。 |
+| Debian 服务 | Alpha 评审 | 同一后端通过 DEB 和 systemd 部署，使用 APT 管理 sing-box 包并通过 journal 读取日志。首批评审目标为 Debian 13 amd64。 |
 
 WebUI 包含 sing-box 安装、检查更新和更新，Sing Man 自更新，启停、重启、自启及开机延迟，HTTPS 配置档案的新建、选择、编辑、删除、原文预览及更新，日志、外观、语言和 Dashboard。已识别的 Linux 模板可独立提供「代理所有端口」。OpenWrt 使用配置原有的 `inbounds`，按能力隐藏入站覆盖、关联模式控件和 Windows 专有设置。 [端口覆盖规则](../DEVELOPMENT_PLAN.md#不限端口覆盖)
 
 | 产物 | 内容与用途 |
 | --- | --- |
-| `sing-man-linux-x64.tar.gz` | Linux x86_64 通用归档。内含可执行文件 `sing-man`、许可与构建信息。可直接解压验收版本和内嵌资源，为 Debian 安装方式提供同一构建产物。 |
+| `sing-man-linux-x64.tar.gz` | Linux x86_64 诊断归档。内含可执行文件 `sing-man`、许可与构建信息，可直接解压验收版本。 |
 | `sing-man-openwrt-<apk-arch>.apk` | 同一版本 Go 程序，附 OpenWrt 服务脚本、权限和包元数据。x86_64 APK 优先复用通用构建的同一份 ELF，并在目标固件核对 SHA-256 与运行结果。其他架构按 OpenWrt SDK 目标和设备实测放行。sing-box 由页面独立安装，APK 的依赖只声明管理服务自身需要的组件。 |
-| `install-openwrt.sh` | 从 SSH 执行的 `ash` 安装入口，支持安装、更新、卸载和本地包恢复。 |
+| `sing-man-debian-amd64.deb` | 复用同一服务器 ELF，声明 Debian 依赖并安装 systemd 单元。 |
+| `install-sing-man.sh` | 从 SSH 执行的通用 `sh` 入口，识别平台和包架构，验签后用 APK 或 APT 安装。提供初始化、监听变更、密码重置、更新和卸载。 |
 
-OpenWrt 首发以 APK 安装作为正式支持路径。Linux 归档的初期承诺是可构建、可执行和可验收 HTTP 资源。正式的 Debian 服务控制与安装升级以 Debian 里程碑为准。两种分发物共享代码、版本、前端产物和发布清单。 [OpenWrt 25.12 发布公告](https://lists.openwrt.org/pipermail/openwrt-announce/2026-March/000081.html) · [Go embed](https://pkg.go.dev/embed)
+OpenWrt 使用 APK 安装，Debian 使用 DEB 安装，两种包与诊断归档共享代码、版本和前端产物。首个产品预览使用 `0.1.0-alpha.1`。 [OpenWrt 25.12 发布公告](https://lists.openwrt.org/pipermail/openwrt-announce/2026-March/000081.html) · [Go embed](https://pkg.go.dev/embed)
 
 ## 文件结构与依赖方向
 
@@ -43,10 +44,10 @@ server/
     update/                     发布选择、验签、下载、预检和更新事务
     platform/
       openwrt/                  procd、ubus、UCI、logread、APK 和设备探测
-      debian/                   后续加入 systemd、journalctl 和目标部署适配
+      platform.go              按系统分流，接入 Debian 的 systemd、APT 和 journalctl
   packaging/
     openwrt/                    SDK 包配方、init 脚本、保留清单、安装脚本和包测试
-    linux/                      x64 归档和冒烟测试，后续加入 Debian 服务文件
+    debian/                     systemd 单元和 Debian 包维护脚本
   tests/integration/            虚拟机、真实服务及升级恢复测试入口
 .github/workflows/server.yml      服务端构建、回归与发布
 ```
@@ -67,7 +68,19 @@ server/
 | `/var/lock/sm-manager.lock` | 与现有 `sm.sh` 协作的写锁。程序从系统命令获取真实状态。 |
 | 原有 `/etc/config/sing-box` 和 UCI 指向的配置、工作目录 | 核心原生状态。按接管范围变更。尊重已验证的自定义绝对路径与工作目录。 |
 
-目录由平台注入。Debian 后续以 `/etc/sing-man`、`/var/lib/sing-man`、`/run/sing-man` 为起点。写入前校验路径归属，避免跟随可被低权限用户修改的目录或链接。配置及状态使用同文件系统临时文件、`fsync` 和原子改名写入。状态格式含 `schemaVersion`。先写可回滚的变更记录，再执行外部副作用。升级期间保留上一版本可读的数据，必要时随应用一起恢复快照。
+Debian 使用 `/etc/sing-man` 保存配置，`/var/lib/sing-man` 保存持久状态，`/run/sing-man` 保存运行时文件。写入前校验路径归属，避免跟随可被低权限用户修改的目录或链接。配置及状态使用同文件系统临时文件、`fsync` 和原子改名写入。状态格式含 `schemaVersion`。先写可回滚的变更记录，再执行外部副作用。升级期间保留上一版本可读的数据，必要时随应用一起恢复快照。
+
+## 面板初始化与 SSH 管理
+
+OpenWrt 和 Debian 共用本节规范。面板管理地址、HTTPS 端口和管理员密码均通过 SSH 配置。统一安装脚本负责引导初始化和提供后续管理入口，调用 `sing-man` CLI 完成校验及写入，再通过各自的服务管理器应用配置。初始化完成后，浏览器提供登录入口。
+
+- **初次安装。** OpenWrt 安装脚本读取 LAN 接口的地址供管理员确认，Debian 安装脚本让管理员明确选择管理网地址。监听具体的管理网 IPv4 或 IPv6 地址，默认端口为 `8443`，初始化时可指定其他端口。通过主机的防火墙将面板访问限制在管理网。没有可用的管理地址时，提示通过 SSH 完成配置。初始化完成前，管理服务保持关闭或仅监听回环。启动成功后打印完整的 HTTPS 访问地址。
+- **凭据和 HTTPS。** 首次安装由管理员在 SSH 中设置密码，交互输入关闭回显并二次确认。无人值守安装从标准输入读取密码。持久化时保存加盐哈希，避免将密码写入命令行参数、日志或终端输出。证书覆盖实际访问的管理 IP 或域名，可沿用管理员提供的受信证书。反代部署显式配置受信代理和外部地址。
+- **安装后管理。** 通过 SSH 变更管理地址和端口或重置密码。变更地址或端口前校验地址、端口占用和证书覆盖范围，应用后通过 HTTPS 健康检查确认，失败时恢复原配置和访问地址。密码重置独立于初始化，更新密码哈希和会话密钥，使旧会话失效。应用配置时仅重载或重启面板服务，保持 sing-box 的运行状态。常规升级沿用已有管理配置。
+
+统一安装脚本通过 `setup` 引导未初始化的安装，`passwd` 重置密码，`listen --bind <管理地址>:<端口>` 变更监听地址。交互初始化也可直接在 `install` 时完成。无人值守使用 `--bind` 与 `--password-stdin`。换管理 IP 或域名时须先准备覆盖新地址的证书。 [安装步骤](../server/README.md#install)
+
+首次安装启用 Sing Man 管理服务开机启动，服务在完成面板初始化后才提供 HTTPS。OpenWrt 使用两个 `procd` 服务分别托管面板和工作进程。Debian 的 `sing-man.service` 通过 systemd 启动工作进程。面板和 sing-box 各自管理启停及自启策略。 [手动启停与开机启动](../server/README.md#manage-the-panel-service)
 
 ## HTTP、共享界面与访问权限
 
@@ -83,7 +96,7 @@ server/
 
 把 Windows 现有的版本行操作和更新状态收进 `ui/`，复用版本行、应用升级确认、进度和错误反馈。Tauri 与 HTTP 各自映射能力。应用版本在初始化时独立读取。内核版本缺失时提供安装入口。配置页、应用设置和日志保持共享排列，内核及应用操作各自报告状态。设备端写命令还要校验能力。 [版本行规范](UI_DESIGN.md#服务状态与更新) · [Windows 更新入口](../desktop/frontend/src/components/SettingsPage.tsx)
 
-- 初次访问由 SSH `sing-man setup` 配置管理员及 TLS，按用户指定管理网地址监听。初始化前管理接口仅监听回环或保持关闭。支持管理员配置受信证书。HTTP 服务只读取自身所需凭据，更新签名公钥和设备写入数据由特权侧管理。配置原文、日志、命令和任务结果要求认证。会话 Cookie 使用 `Secure`、`HttpOnly` 和 `SameSite`，写请求校验同源及 CSRF，验证 `Host`，限制登录和请求体。反代部署显式配置受信代理与外部地址。
+- HTTP 服务只读取自身所需凭据，更新签名公钥和设备写入数据由特权侧管理。配置原文、日志、命令和任务结果要求认证。会话 Cookie 使用 `Secure`、`HttpOnly` 和 `SameSite`，写请求校验同源及 CSRF，验证 `Host`，限制登录和请求体。
 - Dashboard 按生效配置优先选原生面板，其次选已配置的 Clash 面板。内嵌同源代理只面向已确认属于当前核心的回环端点和受信面板资源，限制路由和方法，且管理 API 与核心 API 分离。验证资源路径、实时连接及 HTTPS 下的恢复行为。外部或不可安全内嵌的面板走已验证的浏览器入口。核心停止、重启或面板下载失败时，管理界面仍提供配置和更新。 [官方 Dashboard 配置](https://sing-box.sagernet.org/configuration/service/api/#dashboard)
 - 订阅下载允许 HTTPS，禁止 URL 内嵌账号密码，逐跳校验重定向、地址和大小。默认拒绝访问回环、链路本地和内网地址，私有订阅由管理员明确授权目标。响应、错误和日志对订阅令牌、密钥和请求头脱敏。原生命令使用固定可执行文件和独立参数，设置退出超时。
 
@@ -105,13 +118,13 @@ server/
 
 | 命令或入口 | 设备行为 |
 | --- | --- |
-| `sh install-openwrt.sh install` | 检查 root、固件、`apk --print-arch`、依赖和空间。验证发布清单与资产，安装匹配 APK，再提供 SSH 初始化指引。已有配置和核心先探测。 |
-| `sh install-openwrt.sh update` | 调用 `sing-man update app` 提交同一设备任务。程序无法运行时走 SSH 恢复入口，持写锁安装指定的 `--file <已发布的本地 APK>`，离线同时提供签名清单。 |
+| `sh install-sing-man.sh install` | 检查 root、宿主及包架构。验证发布清单与资产，安装匹配的 APK 或 DEB。已有配置和核心先探测。首次安装按 SSH 管理规范引导初始化。 |
+| `sh install-sing-man.sh update` | 调用 `sing-man update app` 提交同一设备任务。程序无法运行时通过 SSH 安装指定的 `--file <已发布的本地包>`，离线同时提供签名清单。 |
 | 面板「更新应用」 | 提交相同任务。界面重连后通过任务 ID 读取最终状态。 |
-| `sh install-openwrt.sh uninstall` | 停止管理服务，撤销本应用的调度和 WebUI 包，保留原有内核、配置和共享依赖。另提供显式 `--purge` 清理 Sing Man 数据。 |
+| `sh install-sing-man.sh uninstall` | 停止管理服务，撤销本应用的调度和 WebUI 包，保留原有内核、配置和共享依赖。另提供显式 `--purge` 清理 Sing Man 数据。 |
 
-1. 先确认平台、安装方式、版本、网络和可用空间，下载并验证新包及可重装的上一版 APK，持久记录目标安装、恢复材料和当前版本。下载时保持原服务运行。
-2. 由独立于 HTTP 服务的更新进程持锁安装，将日志和阶段写到磁盘。应用 init 脚本和包维护脚本只处理处于其生命周期内的服务和文件。验证升级安装过程不会结束更新进程。APK 模式通过 APK 安装新版。通用二进制将来由对应安装适配器在同文件系统暂存并原子切换，复用同一检查和任务接口。
+1. 先确认平台、安装方式、版本、网络和可用空间，验签并下载新包，校验本地保留的上一个 APK 或 DEB 可用于回退。持久记录目标版本、恢复材料和当前版本。下载时保持原服务运行。
+2. 由独立于 HTTP 服务的更新进程持锁安装，将日志和阶段写到磁盘。OpenWrt 通过 APK 安装和回退。Debian 通过 APT 安装新版，通过本地 `dpkg` 离线回退。包的维护脚本只处理处于其生命周期内的服务和文件。Linux x64 归档用于诊断。
 3. 重启管理进程，用本机健康检查确认目标版本、关键读路径和静态资源。`serve` 与 `worker` 交换协议版本，监督单元在旧进程完成交接后运行新 worker，再检查读写通道。浏览器从旧资源恢复时刷新 HTML，带内容散列的静态资源可缓存。就绪超时用本机旧包及数据快照回退。启动时恢复未完成任务，回滚受阻时保留材料并提示 SSH 恢复步骤。
 
 ### 安装和更新 sing-box
@@ -137,7 +150,7 @@ SagerNet 路径沿用现有脚本的精确名称 `sing-box_<版本>_openwrt_<apk
 
 1. 从根工作区锁文件安装依赖，先构建浏览器入口生成 `server/assets/dist`，并将 `ui/preferences.defaults.json` 作为 Go 的默认值输入。然后由 Go 内嵌产物并构建目标架构的 `sing-man`。Linux x64 优先使用 `GOOS=linux GOARCH=amd64 GOAMD64=v1 CGO_ENABLED=0`。以实际产物校验 ELF、资源、`sing-man version`、构建版本和工作区提交。
 2. 锁定 Go、Node、pnpm 和目标 OpenWrt SDK。先用虚拟机的 `x86_64` 验证 SDK 打包、独立升级任务、包文件替换和卸载，再增加参考路由器架构。维护每个目标的 firmware、APK arch、Go arch、包 ABI 和已验证内核渠道对照。设置版本和包修订号的映射，并通过 APK 排序测试确认同版本修订和回退。
-3. 延续 `webui-v*` 发布标签和独立清单，设置 `make_latest=false`。清单记录应用版本、系统、架构、安装方式、包版本、摘要、大小及签名。更新器按当前安装方式选资产。构建任务和签名任务分离，发布私钥只在受控发布环境可用。安装脚本随版本发布，由已受信的发布公钥验证清单。若 OpenWrt 产物另签原生 APK 签名，按 SDK 规则生成并用指定公钥验证。新公钥随已受信版本或独立可信渠道分发。 [仓库发布渠道约定](../DEVELOPMENT_PLAN.md#ci发布与回退)
+3. Windows 和两个服务器宿主使用同一 `sing-man-v*` 发布标签，产品预览设置 `make_latest=false`。服务器清单记录应用版本、架构、资产名、SHA-256 和大小，签名随资产发布。安装脚本随版本发布，先用已受信的发布公钥验签，再调用原生包管理器。正式签名私钥只在受控发布环境使用。 [仓库发布渠道约定](../DEVELOPMENT_PLAN.md#ci发布与回退)
 4. 生成嵌入资源后运行 `go test ./...`、`go vet ./...`、前端类型检查和适配器测试。OpenWrt 根文件系统容器用于包与 CLI 冒烟。真实 `procd`、重启、固件升级和管理网访问用虚拟机与参考设备。CI 固定依赖和构建版本，保留签名资产及对应源码。`ui/` 或锁文件变更复跑浏览器和 Windows 构建与回归。`shell/` 变更沿用现有版本和测试规则。提交和 PR 文案使用极简英文。 [仓库开发规则](../AGENTS.md) · [服务端 CI](../.github/workflows/server.yml) · [现有脚本 CI](../.github/workflows/ci-release.yml)
 
 ## 开发顺序与验收
@@ -148,10 +161,17 @@ SagerNet 路径沿用现有脚本的精确名称 `sing-box_<版本>_openwrt_<apk
 | 2. OpenWrt 真实服务 | QEMU 测试版通过 | 使用真实 `procd` 和 `ubus` 验证无核心、启停、重启、日志和延迟自启。脚本回归覆盖 UCI、自启和锁。 |
 | 3. 配置和共享界面 | QEMU 测试版通过 | HTTPS 下载、预览、配置校验失败、端口冲突时回滚以及模板端口控制。Edge 在 1040 和 390 px 验证实际页面及官方 Dashboard，桌面回归通过。 |
 | 4. 内核和应用更新 | QEMU 测试版通过 | 测试真实 SagerNet 1.14.6 首装、从 1.14.5 升级及运行状态保留。签名测试源验证应用更新和启动失败时的旧 APK 回滚。 |
-| 5. 正式首发验收 | 后续 | 在参考路由器实测固件和 APK 架构、文件占用、闪存与 `/tmp` 峰值、空闲内存、首屏和断流时间。验证真实跨版本固件升级、重装和卸载。 |
-| 6. Debian 服务 | 后续 | 补 `systemd`/`journalctl`、数据路径和安装适配器。复用 Linux x64 归档和 HTTP/CLI 契约，独立验收权限、配置升级、开机启动和回滚。按实际 Debian 版本发布支持矩阵。 |
+| 5. 正式首发验收 | 后续 | 在参考路由器实测固件和 APK 架构、文件占用、闪存与 `/tmp` 峰值、空闲内存、首屏和断流时间。验证首次安装自选端口、SSH 密码重置、监听变更回滚，以及真实跨版本固件升级、重装和卸载。 |
+| 6. Debian 服务 | Alpha 评审 | 使用 DEB、`systemd` 和 `journalctl`。按同一 SSH 规范验收初始化、自选端口、改址、密码重置和回滚，另验服务权限、配置升级和开机启动。按实际 Debian 版本发布支持矩阵。 |
 
 优先在里程碑 1 验证 x86_64 通用 ELF 能在目标 OpenWrt 运行，以及 APK 升级能让独立更新进程存活。若发现平台 ABI 差异，保留同一源码和构建参数来源，按 SDK 目标出单独 ELF，并在发布矩阵记录差异。每个里程碑合并前更新状态、关联提交、构建版本和验证记录。OpenWrt 实机记录是标记架构正式支持的依据。
+
+### 0.1.0-alpha.1 审查记录
+
+- WSL Debian 13 验证了签名 DEB 安装、systemd 服务和 worker 启停、自选 HTTPS 端口、修改端口、密码重置令旧会话失效、从签名 APT 源安装 sing-box 1.14.6、内核启停和自启设置。卸载保留了内核和面板配置，重装后沿用原 HTTPS 地址及密码。
+- WSL 中的 OpenWrt 25.12.6 x86_64 QEMU 验证了统一脚本验签安装 APK、HTTPS 登录和 API 冒烟检查。两个服务器都通过了签名测试源从 Alpha.1 更新至实验版的测试。Debian 另验证了已验证的候选包无法启动时，使用已有 DEB 离线回滚并恢复 HTTPS。两个测试环境均回到 Alpha.1。
+- Edge 加载 Dark Reader 4.9.135 后访问两个服务端登录页，验证系统切到深色或在深色下刷新时，扩展的动态主题均未覆盖面板配色。WSL 复核了 APK、DEB 与诊断归档的测试签名和清单，并确认三者内嵌同一服务端可执行文件。
+- WSL 通过 Go 测试与 `go vet`、生产前端构建、12 项前端测试、ShellCheck 和 46 项 shell 回归。本地评审包使用测试签名。正式签名与首个 GitHub 预览发行版在审查后办理。
 
 ### 0.1.0-test.7 验收记录
 

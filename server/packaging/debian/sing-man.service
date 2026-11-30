@@ -1,0 +1,15 @@
+[Unit]
+Description=Sing Man management WebUI
+Wants=network-online.target sing-man-worker.service
+After=network-online.target sing-man-worker.service
+ConditionPathExists=/etc/sing-man/host.json
+
+[Service]
+User=sing-man
+ExecStart=/usr/bin/sing-man serve
+Restart=on-failure
+RestartSec=3s
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target
