@@ -88,7 +88,7 @@ bash shell/tests/autostart.sh
 sudo bash shell/tests/autostart.sh --systemd
 ```
 
-Pushes to `dev` build short-lived Actions test artifacts. PRs to `main` run the required checks. The script's `SCRIPT_VERSION` matches the product version in `VERSION`, starting at `0.1.0-alpha.1`. [CI and release plan](DEVELOPMENT_PLAN.md#ci发布与回退)
+PRs to `main` run the required checks and publish short-lived test artifacts when the script is built. The script's `SCRIPT_VERSION` matches the product version in `VERSION`, starting at `0.1.0-alpha.1`. [CI and release plan](DEVELOPMENT_PLAN.md#ci发布与回退)
 
 ## Requirements
 

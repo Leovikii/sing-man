@@ -124,8 +124,8 @@ Commit 消息、PR 标题和正文遵循极简英文规范。 [开发规则](AGE
 
 ### 开发与合并
 
-1. 推送到 `dev` 后跑受影响的构建和回归。`shell/` 或相关构建配置变化时，运行 `bash shell/build.sh`，并把生成的 `shell/sm.sh` 作为短期 Actions Artifact 供设备测试。OpenWrt APK 继续从同一提交构建并封装内部 `sm.sh`。
-2. `ci.yml` 对每个指向 `main` 的 PR 启动，基于 PR 的合并结果验证受影响的任务。共享 UI、依赖锁文件、产品版本或发布配置变化触发完整矩阵。沿用仓库分支规则要求的 `Main branch gate` 汇总检查。规则要求分支使用最新 `main` 并通过检查后合并。同一 PR 有新提交时取消旧跑次。启用 merge queue 时同步接入 `merge_group`。 [WinBox CI/CD](https://github.com/Leovikii/WinBox/blob/3af7d1e9f33b5a9a6e63416bb2cac9a830891ccf/.github/workflows/build-and-release.yml) · [GitHub 必需检查](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/collaborating-on-repositories-with-code-quality-features/troubleshooting-required-status-checks)
+1. `ci.yml` 仅由指向 `main` 的 PR 触发，基于 PR 的合并结果验证受影响的任务。共享 UI、依赖锁文件、产品版本或发布配置变化触发完整矩阵。沿用仓库分支规则要求的 `Main branch gate` 汇总检查。规则要求分支使用最新 `main` 并通过检查后合并。同一 PR 有新提交时取消旧跑次。 [WinBox CI/CD](https://github.com/Leovikii/WinBox/blob/3af7d1e9f33b5a9a6e63416bb2cac9a830891ccf/.github/workflows/build-and-release.yml) · [GitHub 必需检查](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/collaborating-on-repositories-with-code-quality-features/troubleshooting-required-status-checks)
+2. PR 涉及 `shell/` 或相关构建配置时，运行 `bash shell/build.sh`，并把生成的 `shell/sm.sh` 作为短期 Actions Artifact 供设备测试。OpenWrt APK 从同一提交构建并封装内部 `sm.sh`。
 3. 用同一次工作流的构建产物完成后续测试。同一 runner 上的前端产物供浏览器测试和打包复用。缓存 pnpm store、Go 依赖和编译结果、Rust 依赖和编译结果，以及按版本和 SHA-256 固定的 OpenWrt SDK。构建任务按平台并行。PR 验证使用未签名的 Windows 评审包及临时服务器验签密钥。
 
 ### 产品版本与脚本交付

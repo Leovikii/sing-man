@@ -3,25 +3,12 @@ name: CI
 on:
   pull_request:
     branches: [main]
-  push:
-    branches: [dev]
-    paths:
-      - '.github/**'
-      - 'desktop/**'
-      - 'server/**'
-      - 'shell/**'
-      - 'ui/**'
-      - 'VERSION'
-      - 'package.json'
-      - 'pnpm-*.yaml'
-      - '.gitattributes'
-      - 'LICENSE'
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
@@ -39,17 +26,14 @@ jobs:
       - id: scope
         name: Validate versions and select checks
         env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
-          base="$BASE"
-          if [[ "$base" == 0000000000000000000000000000000000000000 ]]; then
-            base=HEAD^
-          elif ! git cat-file -e "$base^{commit}" 2>/dev/null; then
-            git fetch --no-tags --depth=1 origin "$base"
+          if ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            git fetch --no-tags --depth=1 origin "$BASE"
           fi
-          bash .github/scripts/check-versions.sh "$base"
-          changed() { ! git diff --quiet "$base" HEAD -- "$@"; }
+          bash .github/scripts/check-versions.sh "$BASE"
+          changed() { ! git diff --quiet "$BASE" HEAD -- "$@"; }
           shared=false
           if changed .github .gitattributes VERSION LICENSE package.json pnpm-lock.yaml pnpm-workspace.yaml ui; then
             shared=true
@@ -183,7 +167,7 @@ jobs:
 
   shell-compatibility:
     needs: changes
-    if: needs.changes.outputs.shell == 'true' && github.event_name == 'pull_request'
+    if: needs.changes.outputs.shell == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
@@ -214,8 +198,8 @@ jobs:
           "
 
   main-gate:
-    name: ${{ github.event_name == 'pull_request' && 'Main branch gate' || 'Development gate' }}
-    if: always() && github.event_name == 'pull_request'
+    name: Main branch gate
+    if: always()
     needs: [changes, windows-tests, windows-package, server, shell, shell-compatibility]
     runs-on: ubuntu-24.04
     steps:
