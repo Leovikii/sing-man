@@ -64,7 +64,7 @@ jobs:
             echo "$scope=$run" >> "$GITHUB_OUTPUT"
           done
 
-  windows:
+  windows-tests:
     needs: changes
     if: needs.changes.outputs.windows == 'true'
     runs-on: windows-2025
@@ -93,6 +93,18 @@ jobs:
           cargo fmt --check
           cargo test --locked
           cargo clippy --locked --all-targets -- -D warnings
+
+  windows-package:
+    needs: changes
+    if: needs.changes.outputs.windows == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/windows-tools
+      - run: pnpm build:desktop
       - name: Build unsigned NSIS installer
         run: .github/scripts/bundle-windows.ps1 -Unsigned
       - name: Check Windows install and uninstall
@@ -204,13 +216,14 @@ jobs:
   main-gate:
     name: Main branch gate
     if: always() && github.event_name == 'pull_request'
-    needs: [changes, windows, server, shell, shell-compatibility]
+    needs: [changes, windows-tests, windows-package, server, shell, shell-compatibility]
     runs-on: ubuntu-24.04
     steps:
       - name: Require all selected checks
         env:
           CHANGES: ${{ needs.changes.result }}
-          WINDOWS: ${{ needs.windows.result }}
+          WINDOWS_TESTS: ${{ needs.windows-tests.result }}
+          WINDOWS_PACKAGE: ${{ needs.windows-package.result }}
           SERVER: ${{ needs.server.result }}
           SHELL: ${{ needs.shell.result }}
           COMPATIBILITY: ${{ needs.shell-compatibility.result }}
@@ -227,7 +240,8 @@ jobs:
             fi
           }
           [[ "$CHANGES" == success ]]
-          check "$EXPECT_WINDOWS" "$WINDOWS"
+          check "$EXPECT_WINDOWS" "$WINDOWS_TESTS"
+          check "$EXPECT_WINDOWS" "$WINDOWS_PACKAGE"
           check "$EXPECT_SERVER" "$SERVER"
           check "$EXPECT_SHELL" "$SHELL"
           check "$EXPECT_SHELL" "$COMPATIBILITY"

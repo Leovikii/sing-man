@@ -20,6 +20,16 @@ try {
     }
     $command = (Get-Item -LiteralPath $commandKey).GetValue('')
     if ($command -ne ('"{0}" "%1"' -f $app)) { throw 'Unexpected notification protocol command.' }
+    # Installation launches the app. On this fresh runner it has no profile or core.
+    $deadline = [DateTime]::UtcNow.AddSeconds(20)
+    do {
+        $installedProcess = @(Get-Process -Name sing-man -ErrorAction SilentlyContinue | Where-Object Path -EQ $app)
+        if ($installedProcess.Count) { break }
+        Start-Sleep -Milliseconds 250
+    } while ([DateTime]::UtcNow -lt $deadline)
+    if ($installedProcess.Count -ne 1) { throw 'Expected the installed application to launch once.' }
+    $installedProcess[0] | Stop-Process
+    if (!$installedProcess[0].WaitForExit(10000)) { throw 'The installed application did not exit.' }
 } finally {
     if (Test-Path -LiteralPath $uninstaller) {
         $process = Start-Process -FilePath $uninstaller -ArgumentList '/S' -PassThru -WindowStyle Hidden
@@ -32,4 +42,4 @@ for ($attempt = 0; $attempt -lt 30; $attempt++) {
     if (!(Test-Path -LiteralPath $app) -and !(Test-Path -LiteralPath $protocol)) { exit 0 }
     Start-Sleep -Seconds 1
 }
-throw 'Uninstall left the application or notification protocol registered.'
+throw "Uninstall left application=$(Test-Path -LiteralPath $app), protocol=$(Test-Path -LiteralPath $protocol)."
