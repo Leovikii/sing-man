@@ -1,0 +1,23 @@
+{
+  "name": "sing-man-server",
+  "private": true,
+  "version": "0.1.0-alpha.1",
+  "type": "module",
+  "scripts": {
+    "check": "tsc --noEmit",
+    "build": "pnpm check && vite build"
+  },
+  "dependencies": {
+    "@fluentui/react-components": "9.74.7",
+    "react": "19.3.0",
+    "react-dom": "19.3.0",
+    "sing-ui": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.1.1",
+    "typescript": "5.9.3",
+    "vite": "8.3.0"
+  }
+}

@@ -1,0 +1,75 @@
+import { Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, DialogTrigger } from '@fluentui/react-components'
+import { Button } from './Button'
+import { Dismiss16Regular } from '@fluentui/react-icons'
+import { useLayoutEffect, useRef, type ReactNode } from 'react'
+import { useVisualViewport } from './useVisualViewport'
+
+interface ProductDialogProps {
+  open: boolean
+  title?: string
+  onOpenChange: (open: boolean) => void
+  children: ReactNode
+  footer?: ReactNode
+  width?: 'md' | 'lg'
+  className?: string
+  busy?: boolean
+  closeLabel?: string
+  lang?: string
+  returnFocusTo?: HTMLElement | null
+}
+
+export function ProductDialog({ open, title, onOpenChange, children, footer, width = 'md', className = '', busy = false, closeLabel = 'Close', lang, returnFocusTo }: ProductDialogProps) {
+  const restoreFocusRef = useRef<HTMLElement | null>(null)
+  const wasOpenRef = useRef(false)
+  const surfaceRef = useVisualViewport(open)
+
+  useLayoutEffect(() => {
+    if (open) {
+      if (!wasOpenRef.current) {
+        const activeElement = document.activeElement
+        restoreFocusRef.current = returnFocusTo ?? (activeElement instanceof HTMLElement && activeElement !== document.body ? activeElement : null)
+      }
+      wasOpenRef.current = true
+      return
+    }
+
+    wasOpenRef.current = false
+  }, [open, returnFocusTo])
+
+  return (
+    <Dialog surfaceMotion={{
+      duration: 250, exitDuration: 167, outScale: .95,
+      easing: 'cubic-bezier(0,0,0,1)', exitEasing: 'cubic-bezier(1,0,1,1)',
+      onMotionFinish: (_, data) => {
+        const surface = surfaceRef.current
+        if (data.direction === 'enter' && open && surface && !surface.contains(document.activeElement)) {
+          surface.focus({ preventScroll: true })
+        }
+        if (data.direction === 'exit' && !open) {
+          const target = restoreFocusRef.current
+          restoreFocusRef.current = null
+          if (target?.isConnected && !target.closest('[inert]')) target.focus({ preventScroll: true })
+        }
+      },
+    }} open={open} onOpenChange={(_, data) => { if (!busy) onOpenChange(data.open) }} modalType="modal">
+      <DialogSurface ref={surfaceRef} lang={lang} backdropMotion={{ duration: 83, exitDuration: 83 }} className={`product-dialog product-dialog-${width} ${className}`}>
+        <DialogBody className="product-dialog-body">
+          <div className="product-dialog-header">
+            <DialogTitle
+              className="product-dialog-title"
+              action={{ className: 'product-dialog-title-action', children: (
+                <DialogTrigger action="close">
+                  <Button disabled={busy} appearance="subtle" className="ui-icon-button" icon={<Dismiss16Regular />} aria-label={closeLabel} />
+                </DialogTrigger>
+              ) }}
+            >
+              <span className="product-dialog-title-text" title={title}>{title}</span>
+            </DialogTitle>
+          </div>
+          <DialogContent className="product-dialog-content">{children}</DialogContent>
+          {footer ? <DialogActions className="product-dialog-footer">{footer}</DialogActions> : null}
+        </DialogBody>
+      </DialogSurface>
+    </Dialog>
+  )
+}

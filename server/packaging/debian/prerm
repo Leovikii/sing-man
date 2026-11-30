@@ -1,0 +1,10 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = remove ] || [ "$1" = deconfigure ]; then
+    if [ -d /run/systemd/system ]; then
+        /usr/bin/sing-man relinquish
+        systemctl disable --now sing-man.service sing-man-core-boot.service
+        systemctl stop sing-man-worker.service
+    fi
+fi

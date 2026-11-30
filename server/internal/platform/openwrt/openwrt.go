@@ -1,0 +1,236 @@
+package openwrt
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const Binary = "/usr/bin/sing-box"
+const Init = "/etc/init.d/sing-box"
+const UCI = "/etc/config/sing-box"
+const BootInit = "/etc/init.d/sing-man-core-boot"
+const LockFile = "/var/lock/sm-manager.lock"
+const CoreWorker = "/usr/libexec/sing-man/sm.sh"
+
+type Core struct {
+	Version string
+	Package bool
+	Running bool
+	PID     int
+	Config  string
+	WorkDir string
+	Boot    bool
+}
+
+func Run(ctx context.Context, name string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, 35*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, name, args...)
+	return cmd.Output()
+}
+
+func do(ctx context.Context, name string, args ...string) error {
+	_, err := Run(ctx, name, args...)
+	return err
+}
+
+func Installed(ctx context.Context, name string) bool {
+	return do(ctx, "/usr/bin/apk", "info", "--exists", name) == nil
+}
+
+func Arch(ctx context.Context) (string, error) {
+	output, err := Run(ctx, "/usr/bin/apk", "--print-arch")
+	return strings.TrimSpace(string(output)), err
+}
+
+func Version(ctx context.Context, binary string) (string, error) {
+	data, err := Run(ctx, binary, "version")
+	if err != nil {
+		return "", err
+	}
+	fields := strings.Fields(strings.SplitN(string(data), "\n", 2)[0])
+	if len(fields) < 3 || fields[0] != "sing-box" || fields[1] != "version" {
+		return "", errors.New("invalid sing-box version output")
+	}
+	return fields[2], nil
+}
+
+func Get(ctx context.Context, key string) string {
+	value, _ := Run(ctx, "/sbin/uci", "-q", "get", "sing-box.main."+key)
+	return strings.TrimSpace(string(value))
+}
+
+func ConfigPaths(ctx context.Context) (config, workdir string, err error) {
+	config = Get(ctx, "conffile")
+	if config == "" {
+		config = "/etc/sing-box/config.json"
+	}
+	workdir = Get(ctx, "workdir")
+	if workdir == "" {
+		workdir = "/usr/share/sing-box"
+	}
+	for _, path := range []string{config, workdir} {
+		if !filepath.IsAbs(path) || filepath.Clean(path) != path || path == "/" {
+			return "", "", errors.New("invalid sing-box configuration path")
+		}
+	}
+	return config, workdir, nil
+}
+
+func Enabled(ctx context.Context, script string) (bool, error) {
+	err := do(ctx, script, "enabled")
+	var failure *exec.ExitError
+	if errors.As(err, &failure) && failure.ExitCode() == 1 {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func allowsStart(ctx context.Context) bool {
+	switch Get(ctx, "enabled") {
+	case "1", "on", "true", "yes", "enabled":
+		return true
+	}
+	return false
+}
+
+func Action(ctx context.Context, action string) error {
+	switch action {
+	case "start", "restart", "enable", "stop", "disable":
+		return do(ctx, CoreWorker, "--openwrt-worker", "service", action)
+	default:
+		return errors.New("invalid service action")
+	}
+}
+
+func Status(ctx context.Context) (int, error) {
+	data, err := Run(ctx, "/bin/ubus", "call", "service", "list", `{"name":"sing-box"}`)
+	if err != nil {
+		return 0, err
+	}
+	var services map[string]struct {
+		Instances map[string]struct {
+			Running bool `json:"running"`
+			Pid     int  `json:"pid"`
+		} `json:"instances"`
+	}
+	if err := json.Unmarshal(data, &services); err != nil || services == nil {
+		return 0, errors.New("invalid procd status")
+	}
+	for _, instance := range services["sing-box"].Instances {
+		if instance.Running {
+			if instance.Pid < 1 {
+				return 0, errors.New("running sing-box has no process ID")
+			}
+			return instance.Pid, nil
+		}
+	}
+	return 0, nil
+}
+
+func Read(ctx context.Context) (core Core, err error) {
+	core.Config, core.WorkDir, err = ConfigPaths(ctx)
+	if err != nil {
+		return core, err
+	}
+	core.Package = Installed(ctx, "sing-box")
+	if _, err := os.Stat(Binary); errors.Is(err, os.ErrNotExist) {
+		return core, nil
+	} else if err != nil {
+		return core, err
+	}
+	core.Version, err = Version(ctx, Binary)
+	if err != nil {
+		return core, err
+	}
+	core.PID, err = Status(ctx)
+	core.Running = core.PID != 0
+	if err != nil {
+		return core, err
+	}
+	core.Boot, err = Enabled(ctx, Init)
+	core.Boot = core.Boot && allowsStart(ctx)
+	return core, err
+}
+
+func Wait(ctx context.Context, running bool) error {
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	previous := 0
+	ticker := time.NewTicker(750 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		pid, err := Status(ctx)
+		if err != nil {
+			return err
+		}
+		if running && pid != 0 && pid == previous || !running && pid == 0 {
+			return nil
+		}
+		previous = pid
+		select {
+		case <-ticker.C:
+		case <-ctx.Done():
+			return errors.New("sing-box did not reach the requested state")
+		}
+	}
+}
+
+func Check(ctx context.Context, binary, config, workdir string) error {
+	if _, err := Run(ctx, binary, "check", "-c", config, "-D", workdir); err != nil {
+		return errors.New("sing-box configuration check failed")
+	}
+	return nil
+}
+
+func SetBoot(ctx context.Context, enabled, delayed bool) error {
+	if enabled && delayed {
+		if err := Action(ctx, "disable"); err != nil {
+			return err
+		}
+		return do(ctx, BootInit, "enable")
+	}
+	if err := do(ctx, BootInit, "disable"); err != nil {
+		return err
+	}
+	if enabled {
+		return Action(ctx, "enable")
+	}
+	return Action(ctx, "disable")
+}
+
+func Logs(ctx context.Context) []string {
+	data, err := Run(ctx, "/sbin/logread", "-e", "sing-box", "-l", "120")
+	if err != nil {
+		return nil
+	}
+	if len(data) > 48<<10 {
+		data = data[len(data)-(48<<10):]
+	}
+	return strings.Split(strings.TrimSpace(string(data)), "\n")
+}
+
+func ProcPath(pid int, name string) string {
+	return filepath.Join("/proc", strconv.Itoa(pid), name)
+}
+
+func Require() error {
+	data, err := os.ReadFile("/etc/os-release")
+	if err != nil || !(strings.Contains(string(data), "\nID=\"openwrt\"\n") || strings.Contains(string(data), "\nID=openwrt\n")) {
+		return errors.New("this operation requires an OpenWrt host")
+	}
+	for _, path := range []string{"/usr/bin/apk", "/bin/ubus", "/sbin/uci"} {
+		if _, err := os.Stat(path); err != nil {
+			return fmt.Errorf("required OpenWrt command unavailable: %s", path)
+		}
+	}
+	return nil
+}

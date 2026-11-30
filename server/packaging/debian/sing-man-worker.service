@@ -1,0 +1,11 @@
+[Unit]
+Description=Sing Man privileged worker
+StopWhenUnneeded=yes
+
+[Service]
+ExecStart=/usr/bin/sing-man worker
+Restart=on-failure
+RestartSec=3s
+RuntimeDirectory=sing-man
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes

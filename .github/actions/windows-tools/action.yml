@@ -1,0 +1,22 @@
+name: Set up Windows tools
+description: Install the workspace toolchain and restore Rust compilation and Tauri tools
+runs:
+  using: composite
+  steps:
+    - uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
+      with:
+        runtime: node@24.22.3
+        cache: true
+        require-lockfile: true
+    - name: Set up Rust MSVC
+      shell: pwsh
+      run: |
+        rustup toolchain install 1.97.0 --profile minimal --component rustfmt --component clippy
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        'RUSTUP_TOOLCHAIN=1.97.0-x86_64-pc-windows-msvc' >> $env:GITHUB_ENV
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        workspaces: desktop/src-tauri -> target
+        cache-bin: false
+        cache-on-failure: true
+        cache-directories: ~/AppData/Local/tauri

@@ -1,0 +1,16 @@
+.server-sign-in {
+  display: grid;
+  place-items: center;
+  min-block-size: 100dvh;
+  padding: var(--ui-page-gutter);
+  background: var(--colorNeutralBackground2);
+}
+
+.server-sign-in > .settings-card { inline-size: min(100%, 360px); }
+
+.server-sign-in-form {
+  display: grid;
+  gap: var(--ui-section-gap);
+}
+
+.server-sign-in-form button { justify-self: end; }

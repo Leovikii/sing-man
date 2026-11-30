@@ -1,0 +1,51 @@
+.winbox-titlebar {
+  position: relative;
+  z-index: 10;
+  display: flex;
+  flex: 0 0 var(--ui-titlebar-height);
+  align-items: stretch;
+  justify-content: space-between;
+  padding-inline-start: 16px;
+}
+.winbox-title {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  min-inline-size: 0;
+  gap: var(--ui-gap);
+  color: var(--colorNeutralForeground1);
+  font-size: var(--ui-caption-size);
+  line-height: var(--ui-caption-line);
+}
+.window-brand-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.winbox-logo { flex: none; inline-size: var(--ui-icon); block-size: var(--ui-icon); }
+.winbox-window-actions { display: flex; flex: none; align-items: stretch; }
+.window-caption-controls { display: flex; align-self: stretch; border-inline-start: 1px solid var(--colorNeutralStroke2); }
+button.window-caption-button.window-caption-button {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 46px;
+  min-width: 46px;
+  block-size: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  color: var(--colorNeutralForeground1);
+}
+button.window-caption-button:focus-visible { outline: 2px solid var(--colorStrokeFocus2); outline-offset: -3px; }
+button.window-caption-close:hover { background: var(--colorPaletteRedBackground3); color: var(--colorNeutralForegroundStaticInverted); }
+button.window-caption-close:active { background: var(--colorPaletteDarkRedBackground2); color: var(--colorNeutralForegroundStaticInverted); }
+.winbox-titlebar[data-window-inactive] .winbox-title,
+.winbox-titlebar[data-window-inactive] button.window-caption-button:not(:hover):not(:focus-visible) { color: var(--colorNeutralForeground3); }
+@media (width <= 640px) {
+  .winbox-titlebar { padding-inline-start: 8px; }
+  .winbox-title { gap: var(--ui-gap-compact); }
+}
+@media (width <= 400px) {
+  .window-brand-title { position: absolute; inline-size: 1px; block-size: 1px; clip-path: inset(50%); }
+}
+@media (forced-colors: active) {
+  button.window-caption-button:focus-visible { outline-color: ButtonText; }
+  button.window-caption-close:is(:hover, :active) { background: Highlight; color: HighlightText; forced-color-adjust: none; }
+}

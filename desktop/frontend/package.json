@@ -1,0 +1,31 @@
+{
+  "name": "sing-man-desktop",
+  "private": true,
+  "version": "0.1.0-alpha.1",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --strictPort",
+    "check": "tsc --noEmit",
+    "test": "node --test tests/*.test.mjs",
+    "build": "pnpm check && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@fluentui/react-components": "9.74.7",
+    "@fluentui/react-icons": "2.0.341",
+    "@tauri-apps/api": "2.11.1",
+    "overlayscrollbars": "2.16.0",
+    "overlayscrollbars-react": "0.5.6",
+    "react": "19.3.0",
+    "react-dom": "19.3.0",
+    "sing-ui": "workspace:*"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.11.4",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.1.1",
+    "typescript": "5.9.3",
+    "vite": "8.3.0"
+  }
+}

@@ -1,0 +1,71 @@
+@import "overlayscrollbars/overlayscrollbars.css";
+@import "sing-ui/styles.css";
+
+html, body, #app { width: 100%; height: 100%; margin: 0; }
+body { overflow: hidden; background: transparent; user-select: none; }
+input, textarea, .selectable { user-select: text; }
+
+.editor-reset-confirm { flex: 0 0 auto; }
+.editor-reset-actions { margin-block-start: 8px; }
+.setting-inline { display: flex; align-items: center; gap: var(--ui-gap); }
+
+button.danger-icon-button:hover:not(:disabled) { color: var(--colorPaletteRedForeground1); background: var(--colorPaletteRedBackground1); }
+
+.winbox-scroll-area { position: relative; width: 100%; max-width: 100%; min-width: 0; }
+.winbox-scroll-area > .os-viewport, .winbox-scroll-area > .os-content { min-width: 0; max-width: 100%; }
+.os-theme-dark { --os-handle-bg: rgba(255,255,255,.3); --os-handle-bg-hover: rgba(255,255,255,.4); --os-handle-bg-active: rgba(255,255,255,.5); }
+.os-theme-light { --os-handle-bg: rgba(0,0,0,.3); --os-handle-bg-hover: rgba(0,0,0,.4); --os-handle-bg-active: rgba(0,0,0,.5); }
+.os-scrollbar { --os-size: 14px; --os-padding-perpendicular: 3px; --os-padding-axis: 3px; --os-track-bg: transparent; --os-track-bg-hover: transparent; --os-track-bg-active: transparent; --os-handle-border-radius: 10px; transition: opacity .3s ease, visibility .3s ease; }
+.os-scrollbar-vertical .os-scrollbar-handle { width: 3px; min-width: 3px; margin-left: auto; transition: width .15s cubic-bezier(0,0,0,1), background-color .2s ease; }
+.os-scrollbar-horizontal .os-scrollbar-handle { height: 3px; min-height: 3px; margin-top: auto; transition: height .15s cubic-bezier(0,0,0,1), background-color .2s ease; }
+.os-scrollbar-vertical:hover .os-scrollbar-handle, .os-scrollbar-vertical.os-scrollbar-interacting .os-scrollbar-handle { width: 8px; }
+.os-scrollbar-horizontal:hover .os-scrollbar-handle, .os-scrollbar-horizontal.os-scrollbar-interacting .os-scrollbar-handle { height: 8px; }
+
+.dialog-actions-stretch, .dialog-actions-right { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--ui-gap); width: 100%; min-width: 0; }
+.dialog-actions-stretch > button { flex: 1; min-width: max-content; }
+.dialog-actions-right > button { min-width: 72px; }
+.product-message-bar { width: 100%; }
+
+
+.uwp-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; width: 100%; min-width: 0; row-gap: 8px; padding-bottom: 12px; border-bottom: 1px solid var(--colorNeutralStroke2); }
+.uwp-header > .dialog-actions-right { width: auto; flex: 0 1 auto; }
+.uwp-header .dialog-actions-right > button { min-width: 56px; }
+
+.uwp-list { width: 100%; max-width: 100%; max-height: 256px; }
+.uwp-row { display: flex; align-items: center; width: 100%; min-height: 44px; padding: 4px 8px; border: 0; border-radius: 4px; background: transparent; color: inherit; text-align: left; transition: background-color 167ms cubic-bezier(0, 0, 0, 1); }
+.uwp-row:hover, .uwp-row:focus-visible { background: var(--colorSubtleBackgroundHover); }
+.uwp-checkbox { width: 100%; min-width: 0; }
+.uwp-checkbox-label { width: 100%; min-width: 0; }
+.uwp-checkbox .uwp-copy { padding: 2px 0; }
+.uwp-copy { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+.uwp-copy strong, .uwp-header strong { font-size: 14px; line-height: 20px; font-weight: 600; }
+.uwp-copy strong, .uwp-copy small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.uwp-copy small { color: var(--colorNeutralForeground2); font-size: 12px; }
+.loading-panel, .empty-panel { display: flex; align-items: center; justify-content: center; min-height: 160px; gap: 10px; color: var(--colorNeutralForeground3); }
+.empty-panel { flex-direction: column; }
+
+.editor-dialog.editor-dialog { height: min(70vh, 720px); }
+.editor-dialog .product-dialog-body.product-dialog-body { height: 100%; }
+.editor-dialog .editor-panel { min-block-size: 72px; }
+.editor-tabs { align-self: flex-start; flex-shrink: 0; }
+.editor-panel { display: flex; flex: 1 1 auto; min-height: 0; width: 100%; }
+.mirror-dialog .editor-panel { flex: 0 0 96px; }
+.editor-textarea.editor-textarea { flex: 1 1 auto; min-height: 0; width: 100%; font: 12px/1.5 "Cascadia Mono", "Cascadia Code", Consolas, monospace; }
+
+
+@keyframes winbox-spin { to { transform: rotate(360deg); } }
+
+@media (forced-colors: active) {
+  html[data-ui-ready] { background: Canvas !important; }
+}
+
+/* Content must remain usable when text scaling exceeds the original compact layout. */
+.editor-input.editor-input { min-height: 0; max-height: none; font-family: var(--fontFamilyMonospace); font-size: 12px; line-height: 18px; }
+
+.mirror-controls { gap: 0; }
+.mirror-edit { width: 0; overflow: hidden; opacity: 0; transition: width 250ms cubic-bezier(.55,.55,0,1), opacity 167ms linear; }
+.mirror-edit-open { width: calc(var(--ui-control) + var(--ui-gap-compact)); opacity: 1; }
+
+/* Official Octicons brand mark; inherit Fluent button state colors. */
+
+.winbox-admin-status { display: inline-flex; color: var(--colorNeutralForeground3); }

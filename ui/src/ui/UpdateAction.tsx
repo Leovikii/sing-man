@@ -1,0 +1,135 @@
+import { ProgressBar, Spinner } from '@fluentui/react-components'
+import { CheckmarkCircle16Regular } from '@fluentui/react-icons'
+import { Button } from './Button'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useLanguage } from './LanguageProvider'
+import { ProductDialog } from './ProductDialog'
+import { renderChangelog } from './changelog'
+
+export type UpdateState = 'idle' | 'checking' | 'available' | 'updating' | 'success' | 'latest' | 'checkError' | 'installError'
+
+export function UpdateProgress({ kind, progress }: { kind: 'program' | 'kernel'; progress: number }) {
+  const { t } = useLanguage()
+  return <div className="progress-action"><span role="status">{progress === 100 ? t('Installing…') : `${progress}%`}</span>
+    <ProgressBar aria-label={t(kind === 'program' ? 'Application download' : 'Kernel download')} className="progress-action-bar"
+      value={progress === 100 ? undefined : progress / 100} />
+  </div>
+}
+
+export function useUpdatePrompt(version: string | undefined, blocked: boolean) {
+  const [open, setOpen] = useState(false)
+  const prompted = useRef(new Set<string>())
+  const show = () => {
+    if (version) prompted.current.add(version)
+    setOpen(true)
+  }
+  useEffect(() => {
+    if (!version || blocked || open || prompted.current.has(version)) return
+    const showWhenClear = () => {
+      if (document.hidden || prompted.current.has(version) || document.querySelector('[role="dialog"]:not([inert])')) return
+      prompted.current.add(version)
+      setOpen(true)
+    }
+    const observer = new MutationObserver(showWhenClear)
+    observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['inert', 'aria-modal'] })
+    document.addEventListener('visibilitychange', showWhenClear)
+    showWhenClear()
+    return () => {
+      observer.disconnect()
+      document.removeEventListener('visibilitychange', showWhenClear)
+    }
+  }, [version, blocked, open])
+  return { open, setOpen, show }
+}
+
+export function AppUpdateDialog({ open, onOpenChange, version, nextVersion, notes, disabled, onUpdate, onOpenLink }: {
+  open: boolean
+  onOpenChange(open: boolean): void
+  version: string
+  nextVersion?: string
+  notes?: string
+  disabled?: boolean
+  onUpdate(): void
+  onOpenLink?(url: string): void
+}) {
+  const { t } = useLanguage()
+  const changelog = useMemo(() => notes?.trim() ? renderChangelog(notes) : '', [notes])
+  return <ProductDialog open={open} onOpenChange={onOpenChange} title={t('Update Sing Man')} closeLabel={t('Close')}
+    footer={<div className="update-dialog-actions">
+      <Button appearance="primary" disabled={disabled} onClick={onUpdate}>{t('Update now')}</Button>
+      <Button appearance="secondary" onClick={() => onOpenChange(false)}>{t('Later')}</Button>
+    </div>}>
+    <p>{version} → {nextVersion}</p>
+    <p>{t('Sing Man will restart after the update.')}</p>
+    {changelog ? <div key={nextVersion} className="update-release-notes" tabIndex={0}>
+      <div className="markdown-body" dangerouslySetInnerHTML={{ __html: changelog }} onClick={event => {
+        const link = (event.target as Element).closest('a')
+        if (!link) return
+        event.preventDefault()
+        if (onOpenLink) onOpenLink(link.href)
+        else window.open(link.href, '_blank', 'noopener,noreferrer')
+      }} />
+    </div> : <p>{t('Release notes unavailable')}</p>}
+  </ProductDialog>
+}
+
+type VersionUpdate = {
+  kind: 'program' | 'kernel'
+  state: UpdateState
+  progress: number
+  onCheck: () => void
+  onUpdate: () => void
+  onRetry: () => void
+  remoteVersion: string
+  running?: boolean
+  disabled?: boolean
+  restartOnSuccess?: boolean
+}
+
+export type VersionInfo = { version: string | null; update?: VersionUpdate; error?: string; unavailableReason?: string }
+
+export function VersionRow({ label, version, update, error, unavailableReason }: VersionInfo & { label: string }) {
+  const { t } = useLanguage()
+  const statusId = useId()
+  const state = update?.state
+  const program = update?.kind === 'program'
+  const missingKernel = update?.kind === 'kernel' && !version
+  const available = state === 'available'
+  const remoteVersion = available ? update?.remoteVersion : undefined
+  const checking = state === 'checking'
+  const latest = state === 'latest' && !missingKernel
+  const working = checking || (state === 'success' && (update?.restartOnSuccess ?? program))
+  const failure = state === 'checkError' || state === 'installError'
+  const status = working ? t(checking ? 'Checking…' : 'Restarting…')
+    : failure ? t(state === 'checkError' ? 'Update check failed' : 'Update failed')
+      : available ? t('Update available')
+        : state === 'success' ? t('Updated')
+          : latest ? t('Latest') : unavailableReason ?? ''
+  const actionLabel = working || latest ? status : failure ? t('Retry')
+    : remoteVersion ? t(missingKernel ? 'Download {version}' : program ? 'View update {version}' : 'Update to {version}').replace('{version}', () => remoteVersion)
+      : missingKernel ? t('Download') : available ? t(program ? 'View update' : 'Update') : t('Check for updates')
+  const action = state === 'installError' ? update?.onRetry
+    : state !== 'checkError' && (available || missingKernel) ? update?.onUpdate : update?.onCheck
+  const checkButton = checking || latest || (!missingKernel && !available && !working && !failure)
+  const checkAgain = latest ? t('Check again') : undefined
+  const warnRestart = update?.kind === 'kernel' && update.running && (available || state === 'installError')
+  return <div className="setting-row version-row">
+    <div className="version-details" id={statusId}>
+      <div className="version-summary"><span className="setting-label">{label}</span><span>{version ?? '—'}</span></div>
+      <span role="status" className={!status || working || latest || remoteVersion ? 'version-announcement' : failure ? 'version-error' : undefined}>
+        {status}{remoteVersion && ` · ${remoteVersion}`}
+      </span>
+      {checkAgain && <span id={`${statusId}-check`} hidden>{checkAgain}</span>}
+      {error && <span>{error}</span>}
+      {warnRestart && <span>{t('Updating restarts sing-box.')}</span>}
+    </div>
+    {update && <div className="version-action">
+      {state === 'updating' ? <UpdateProgress kind={update.kind} progress={update.progress} />
+        : <Button className={checkButton ? 'update-check-button' : undefined}
+          aria-describedby={checkAgain ? `${statusId} ${statusId}-check` : statusId} title={checkAgain}
+          disabled={update.disabled && !working} disabledFocusable={working} aria-busy={working || undefined}
+          icon={working ? <Spinner size="tiny" aria-hidden="true" /> : latest ? <CheckmarkCircle16Regular aria-hidden="true" /> : undefined}
+          onClick={action}>{actionLabel}</Button>}
+    </div>}
+  </div>
+}

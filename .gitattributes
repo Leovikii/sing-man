@@ -1,4 +1,10 @@
 *.sh text eol=lf
+*.init text eol=lf
+*.go text eol=lf
 *.yml text eol=lf
 *.yaml text eol=lf
 *.md text eol=lf
+/VERSION text eol=lf
+server/packaging/debian/* text eol=lf
+server/packaging/release.pub text eol=lf
+desktop/frontend/icon/source/*.svg -text whitespace=-blank-at-eol

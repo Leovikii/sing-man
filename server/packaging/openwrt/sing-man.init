@@ -1,0 +1,17 @@
+#!/bin/sh /etc/rc.common
+
+START=96
+STOP=10
+USE_PROCD=1
+
+start_service() {
+    [ -s /etc/sing-man/host.json ] || return 0
+    procd_open_instance
+    procd_set_param command /usr/bin/sing-man serve
+    procd_set_param user sing-man
+    procd_set_param respawn 3600 3 5
+    procd_set_param no_new_privs 1
+    procd_set_param stdout 1
+    procd_set_param stderr 1
+    procd_close_instance
+}

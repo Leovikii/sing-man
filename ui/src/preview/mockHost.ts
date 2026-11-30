@@ -1,0 +1,129 @@
+import manifest from '../../package.json' with { type: 'json' }
+import { configAddress, HostError, type FrontendHost, type HostProfile, type HostSnapshot } from '../ui/host.ts'
+import { defaultPreferences, type AppearancePreferences, type SettingsModel } from '../ui/types.ts'
+import { previewConfiguration, profiles } from './configurations.ts'
+import { createPreview, finishOperation, type ConfigurationFixture, type Scenario } from './model.ts'
+
+function wait(milliseconds: number, signal: AbortSignal) {
+  if (signal.aborted) return Promise.reject(signal.reason)
+  return new Promise<void>((resolve, reject) => {
+    const abort = () => { clearTimeout(timer); reject(signal.reason) }
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', abort)
+      resolve()
+    }, milliseconds)
+    signal.addEventListener('abort', abort, { once: true })
+  })
+}
+
+export function createMockHost(configuration: ConfigurationFixture, scenario: Scenario): FrontendHost {
+  const openwrt = configuration === 'openwrt'
+  let availableProfiles: HostProfile[] = profiles.map(name => ({ id: name, name, address: `https://example.net/${name.toLowerCase()}.json` }))
+  let model = createPreview(configuration, scenario)
+  let settings: SettingsModel = openwrt ? { autostart: true, startupDelay: true } : {}
+  let appearance = defaultPreferences
+  let overrideInbounds = !openwrt
+  let runningWithOverride = overrideInbounds
+  const updatedAt = scenario === 'config-missing' ? null : new Date(Date.now() - 120 * 60_000).toISOString()
+  const profileDownloaded = new Map(availableProfiles.map(({ id }) => [id, updatedAt]))
+  const allPorts = new Map<string, boolean>()
+
+  const activateProfile = (id: string) => {
+    const available = Boolean(profileDownloaded.get(id))
+    if (!available && model.status === 'running') throw new HostError('configurationInvalid')
+    const status = available ? (model.status === 'configMissing' ? 'stopped' : model.status) : 'configMissing'
+    const mode = openwrt ? allPorts.get(id) ? 'all' : 'config' : model.mode
+    model = { ...model, profile: id, status, mode }
+  }
+
+  const snapshot = (): HostSnapshot => ({
+    status: model.status, mode: model.mode, coreVersion: model.coreVersion,
+    portOverride: openwrt && profileDownloaded.get(model.profile) ? model.mode === 'all' : undefined,
+    activeProfileId: model.profile || null, profiles: availableProfiles, settings,
+    inboundOverride: { editable: !openwrt, enabled: overrideInbounds, restartRequired: model.status === 'running' && runningWithOverride !== overrideInbounds },
+    updatedAt: profileDownloaded.get(model.profile) ?? null,
+    dashboard: { state: 'browserOnly' }, canManageProfiles: true,
+    logs: model.logs.map(({ time, level, message }) => ({ time, level, message: { key: message } })),
+    notice: model.notice ? { message: { key: model.notice.message }, intent: model.notice.intent } : undefined,
+  })
+
+  return {
+    platform: openwrt ? 'OpenWrt' : 'Windows', appVersion: manifest.version,
+    preferences: {
+      async read() {
+        try {
+          const saved = localStorage.getItem('sing-man.preview.preferences')
+          if (saved) appearance = JSON.parse(saved) as AppearancePreferences
+        } catch { /* The simulator can also retain preferences in memory. */ }
+        return appearance
+      },
+      async save(preferences) {
+        appearance = preferences
+        try { localStorage.setItem('sing-man.preview.preferences', JSON.stringify(preferences)) } catch { /* Keep the simulated state. */ }
+      },
+    },
+    modeControl: openwrt ? undefined : { label: 'Mode', options: ['proxy', 'tun', 'mixed'], requiresInboundOverride: true },
+    async read(signal) {
+      await wait(90, signal)
+      return snapshot()
+    },
+    async execute(command, signal) {
+      await wait(command.kind === 'mode' && !openwrt && model.status !== 'running' ? 250 : 650, signal)
+      model = { ...model, notice: null }
+      if (command.kind === 'selectProfile') {
+        if (!availableProfiles.some(profile => profile.id === command.id)) throw new HostError('configurationInvalid')
+        activateProfile(command.id)
+      } else if (command.kind === 'saveProfile') {
+        const address = configAddress(command.address)
+        const name = command.name.trim()
+        if (!address || !name) throw new HostError('configurationInvalid')
+        if (command.id === null) {
+          const id = command.requestId ?? crypto.randomUUID()
+          const existing = availableProfiles.find(profile => profile.id === id)
+          if (existing) {
+            if (existing.name === name && existing.address === address.href) return snapshot()
+            throw new HostError('configurationInvalid')
+          }
+          availableProfiles = [...availableProfiles, { id, name, address: address.href }]
+          profileDownloaded.set(id, openwrt ? new Date().toISOString() : null)
+          if (!model.profile) activateProfile(id)
+        } else {
+          if (!availableProfiles.some(item => item.id === command.id)) throw new HostError('configurationInvalid')
+          availableProfiles = availableProfiles.map(item => item.id === command.id ? { ...item, name, address: address.href } : item)
+        }
+      } else if (command.kind === 'removeProfile') {
+        if (!availableProfiles.some(item => item.id === command.id)) throw new HostError('configurationInvalid')
+        if (command.id === model.profile && model.status === 'running') throw new HostError('operationFailed')
+        availableProfiles = availableProfiles.filter(item => item.id !== command.id)
+        profileDownloaded.delete(command.id)
+        allPorts.delete(command.id)
+        if (command.id === model.profile) activateProfile('')
+      } else if (command.kind === 'saveSettings') {
+        settings = { ...command.settings }
+      } else if (command.kind === 'setInboundOverride') {
+        if (openwrt) throw new HostError('operationFailed')
+        overrideInbounds = command.enabled
+      } else if (command.kind === 'saveSource' || command.kind === 'adoptCore' || command.kind === 'checkUpdate' || command.kind === 'installUpdate') {
+        throw new HostError('operationFailed')
+      } else {
+        if (command.kind === 'mode' && !openwrt && !overrideInbounds) throw new HostError('operationFailed')
+        const time = new Date().toLocaleTimeString('en-GB')
+        model = finishOperation(model, command, time)
+        if (model.status === 'running' && (command.kind === 'start' || command.kind === 'restart')) runningWithOverride = overrideInbounds
+        if (command.kind === 'mode' && openwrt) allPorts.set(model.profile, model.mode === 'all')
+        if (command.kind === 'update' && model.notice?.intent !== 'error') {
+          profileDownloaded.set(model.profile, new Date().toISOString())
+          if (model.status === 'configMissing') model = { ...model, status: 'stopped' }
+        }
+      }
+      return snapshot()
+    },
+    async readConfiguration(profileId, signal) {
+      await wait(130, signal)
+      if (!profileId || !profileDownloaded.get(profileId)) return null
+      const profile = availableProfiles.find(item => item.id === profileId)
+      if (!profile) return null
+      return { ...previewConfiguration(configuration, profileId), filename: `${profile.name.toLowerCase()}.json` }
+    },
+  }
+}

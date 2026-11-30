@@ -81,7 +81,7 @@ test_paths() {
     PLATFORM="openwrt"
     runtime::set_platform_paths
     [[ "$STATE_DIR" == /etc/sm && "$INSTALL_PATH" == /usr/bin/sm.sh &&
-       "$CONFIG_URL_FILE" == /etc/sm/default_url && "$UPDATE_CHANNEL_FILE" == /etc/sm/update_channel ]]
+       "$CONFIG_URL_FILE" == /etc/sm/default_url ]]
 }
 
 test_dependencies() {
@@ -131,6 +131,9 @@ test_procd() {
     chmod +x "$SB_INIT_FILE"
     svc::start sing-box && svc::stop sing-box && svc::restart sing-box && svc::enable sing-box && svc::disable sing-box || return 1
     [[ "$(cat "$TEST_CALLS")" == $'start\nstop\nrestart\nenable\ndisable' ]] || return 1
+    sb::openwrt_worker service restart || return 1
+    if sb::openwrt_worker service reboot; then return 1; fi
+    [[ "$(tail -n 1 "$TEST_CALLS")" == restart ]] || return 1
     timeout() { shift; "$@"; }
     ubus() { printf '%s\n' '{"sing-box":{"instances":{"main":{"running":true}}}}'; }
     svc::is_active sing-box || return 1
