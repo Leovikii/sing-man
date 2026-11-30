@@ -79,6 +79,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           pnpm test
           pnpm build:desktop
+          pnpm --filter sing-ui build
       - name: Check production UI in Edge
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
