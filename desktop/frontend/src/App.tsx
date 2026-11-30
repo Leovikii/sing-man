@@ -18,7 +18,7 @@ import { WindowCaptionButtons } from 'sing-ui/chrome'
 import { brandButtonStyle } from 'sing-ui/theme'
 import { desktopServiceStatus } from './state/serviceStatus'
 
-const modes = [{ value: 'proxy', label: 'Proxy' }, { value: 'tun', label: 'TUN' }, { value: 'mixed', label: 'Mixed' }]
+const modes = ['proxy', 'tun', 'mixed'] as const
 const modeValue = (tun: boolean, proxy: boolean) => tun ? (proxy ? 'mixed' : 'tun') : 'proxy'
 
 export default function App() {
@@ -147,6 +147,7 @@ export default function App() {
   const powerBusy = app.isProcessing || app.isSavingProfiles || app.savingInboundOverride || portOverride.busy || recoveringProxy || kernelUpdating
     || app.programUpdateState === 'updating' || (Boolean(app.pendingMode) && (status.issue === 'permissionRequired' || status.issue === 'recoveryFailed'))
   const serviceBusy = powerBusy || Boolean(app.pendingMode)
+  const settingsRunning = app.pendingMode?.wasRunning ?? app.running
   const installLocked = app.isChangingUpdateChannel || app.programUpdateState === 'updating'
   const start = () => void app.handleServiceToggle().then(serviceResult).catch(reportBackendError)
   const recoverProxy = async () => {
@@ -173,7 +174,7 @@ export default function App() {
     }
   }
   const action = statusAction()
-  const restartNotice = app.running && (app.restartRequired || app.inboundOverride.restartRequired) && <ServiceStatusNotice title="Restart to apply changes" intent="info"
+  const restartNotice = settingsRunning && (app.restartRequired || app.inboundOverride.restartRequired) && <ServiceStatusNotice title="Restart to apply changes" intent="info"
     action={<Button disabled={serviceBusy} onClick={() => void app.handleRestartCore()}>{t('Restart')}</Button>} />
   const issueNeedsNotice = status.state === 'unavailable' || status.issue && !status.operation
     && ['permissionRequired', 'recoveryFailed', 'coreExited', 'startupFailed', 'startFailed', 'networkTimeout', 'networkUnverified'].includes(status.issue)
@@ -210,10 +211,10 @@ export default function App() {
       } : undefined}
       settingsContent={tab => {
         switch (tab) {
-          case 'profiles': return <DesktopConfiguration profiles={profiles} profileId={activeProfile} profileUpdate={profileUpdate} running={app.running} busy={serviceBusy}
+          case 'profiles': return <DesktopConfiguration profiles={profiles} profileId={activeProfile} profileUpdate={profileUpdate} running={settingsRunning} busy={serviceBusy}
             onOpen={configuration.open} portOverride={portOverride} />
           case 'logs': return <AppLogs />
-          case 'app': return <SettingsPage showUwpModal={showUwpModal && app.permissionDialog !== 'uwp'}
+          case 'app': return <SettingsPage running={settingsRunning} showUwpModal={showUwpModal && app.permissionDialog !== 'uwp'}
             onOpenUwp={() => { setShowUwpModal(true); void app.loadUwpApps() }}
             onCloseUwp={() => setShowUwpModal(false)} onOpenChangelog={updatePrompt.show} />
         }
@@ -235,7 +236,7 @@ export default function App() {
           <Button appearance="secondary" disabled={app.authorizing} onClick={() => app.setPermissionDialog(null)}>{t("Cancel")}</Button>
         </div>}
       >
-        <span>{t(app.permissionDialog === 'uwp' ? 'Restart as administrator to edit UWP exemptions' : 'TUN and Mixed require administrator access')}</span>
+        <span>{t(app.permissionDialog === 'uwp' ? 'Restart as administrator to edit UWP exemptions' : 'TUN and Dual require administrator access')}</span>
       </ProductDialog>
 
       <ProductDialog

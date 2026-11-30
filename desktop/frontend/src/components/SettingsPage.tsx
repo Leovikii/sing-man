@@ -28,6 +28,7 @@ import { SettingsRow as SettingRow, SettingsSwitch } from 'sing-ui/settings'
 import { useLanguage } from 'sing-ui/language'
 
 interface SettingsPageProps {
+  running: boolean
   showUwpModal: boolean
   onOpenUwp: () => void
   onCloseUwp: () => void
@@ -188,7 +189,7 @@ export function EditorDialogs() {
           blocks busy selections; aria-disabled preserves focus and selection. */}
       {!isMirror ? <TabList aria-label={t("Inbound type")} selectedValue={app.editingType} onTabSelect={(_, data) => {
         if (!app.showResetConfirm) void app.switchEditorTab(data.value as 'tun' | 'mixed')
-      }} className="editor-tabs"><Tab id="inbound-tab-tun" aria-controls="inbound-panel" aria-disabled={app.editorBusy || app.showResetConfirm} value="tun">TUN</Tab><Tab id="inbound-tab-mixed" aria-controls="inbound-panel" aria-disabled={app.editorBusy || app.showResetConfirm} value="mixed">{t("Mixed")}</Tab></TabList> : null}
+      }} className="editor-tabs"><Tab id="inbound-tab-tun" aria-controls="inbound-panel" aria-disabled={app.editorBusy || app.showResetConfirm} value="tun">{t("TUN inbound")}</Tab><Tab id="inbound-tab-mixed" aria-controls="inbound-panel" aria-disabled={app.editorBusy || app.showResetConfirm} value="mixed">{t("Mixed inbound")}</Tab></TabList> : null}
       <PageMotion key={app.editingType} visible appear={switchingTab}>
         <div className="editor-panel" role={isMirror ? undefined : 'tabpanel'} id={isMirror ? undefined : 'inbound-panel'} aria-labelledby={isMirror ? undefined : `inbound-tab-${app.editingType}`} aria-busy={app.editorBusy}>
           <Textarea disabled={app.editorBusy} textarea={{ className: 'editor-input' }} aria-label={t(isMirror ? 'Mirror URL' : 'Configuration JSON')} className="editor-textarea" value={app.editorContent} onChange={(_, data) => app.setEditorContent(data.value)} resize="none" spellCheck={false} />
@@ -198,7 +199,7 @@ export function EditorDialogs() {
   )
 }
 
-export default function SettingsPage({ showUwpModal, onOpenUwp, onCloseUwp, onOpenChangelog }: SettingsPageProps) {
+export default function SettingsPage({ running, showUwpModal, onOpenUwp, onCloseUwp, onOpenChangelog }: SettingsPageProps) {
   const app = useApp()
   const { language, onLanguage, t } = useLanguage()
   const proxySwitch = useId()
@@ -216,7 +217,7 @@ export default function SettingsPage({ showUwpModal, onOpenUwp, onCloseUwp, onOp
         coreVersion={{ version: app.coreExists ? app.localVer : null, update: {
           kind: 'kernel', state: app.updateState, progress: app.downloadProgress, remoteVersion: app.remoteVer,
           onCheck: () => void app.checkUpdate(), onUpdate: () => void app.performUpdate(), onRetry: () => void app.performUpdate(),
-          running: app.running, disabled: app.isChangingUpdateChannel || app.programUpdateState === 'updating',
+          running, disabled: app.isChangingUpdateChannel || app.programUpdateState === 'updating',
         } }}
         onOpenRepository={url => void Backend.BrowserOpenURL(url).catch(error => app.setErrorAlert(error instanceof Error ? error.message : String(error)))}
         aboutExtra={<>
@@ -234,7 +235,7 @@ export default function SettingsPage({ showUwpModal, onOpenUwp, onCloseUwp, onOp
           <SettingRow label={t("UWP loopback")}><Button appearance="secondary" size="small" className="winbox-secondary-button winbox-small-button setting-action-button" icon={<Edit16Regular />} onClick={onOpenUwp}>{t("Edit")}</Button></SettingRow>
           <StartupSetting />
           <SettingRow label={<span className="setting-inline">{t("Auto connect")}<IconButton appearance="transparent" icon={<QuestionCircle16Regular />}
-            label={t("About auto connect")} description={t("TUN and Mixed need approval")} /></span>}><SelectSetting label={t("Auto connect")} value={app.autoConnectState} options={autoConnectModes} onChange={(value) => void app.handleAutoConnectChange(value)} /></SettingRow>
+            label={t("About auto connect")} description={t("TUN and Dual need approval")} /></span>}><SelectSetting label={t("Auto connect")} value={app.autoConnectState} options={autoConnectModes} onChange={(value) => void app.handleAutoConnectChange(value)} /></SettingRow>
           <SettingRow label={t("On close action")}><SelectSetting label={t("On close action")} value={app.closeBehavior} options={closeModes} onChange={(value) => void app.handleCloseBehaviorChange(value)} /></SettingRow>
         </>}
         appearance={{ theme: app.themeMode, scheme: app.colorScheme, language,

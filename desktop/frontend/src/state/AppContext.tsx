@@ -22,6 +22,7 @@ import type { UpdateState } from 'sing-ui/update-action'
 export type EditingType = 'tun' | 'mixed' | 'mirror'
 type LifecycleRevision = Record<'core' | 'startup' | 'permission' | 'failure' | 'proxy' | 'inbound', number>
 type ConnectionMode = { tunMode: boolean; sysProxy: boolean }
+type PendingConnectionMode = ConnectionMode & { wasRunning: boolean }
 const fixedInboundOverride: InboundOverrideState = { enabled: true, editable: false }
 
 interface AppContextValue {
@@ -50,7 +51,7 @@ interface AppContextValue {
   tunMode: boolean
   sysProxy: boolean
   isProcessing: boolean
-  pendingMode: ConnectionMode | undefined
+  pendingMode: PendingConnectionMode | undefined
   showErrorAlert: boolean
   errorAlertMessage: string
   autoConnectState: string
@@ -183,7 +184,7 @@ export function AppProvider({ children, appearance }: { children: ReactNode; app
     setMode(mode)
   }, [])
   const [localProcessing, setIsProcessing] = useState(false)
-  const [pendingMode, setPendingMode] = useState<ConnectionMode>()
+  const [pendingMode, setPendingMode] = useState<PendingConnectionMode>()
   const modeSaveInFlight = useRef<Promise<ConnectionMode | undefined> | 'applying' | null>(null)
   const serviceToggleInFlight = useRef(false)
   const [coreBusy, setCoreBusy] = useState(false)
@@ -532,11 +533,11 @@ export function AppProvider({ children, appearance }: { children: ReactNode; app
       return { error: 'kernel-missing' }
     }
     modeSaveInFlight.current = 'applying'
-    setPendingMode(target)
+    setPendingMode({ ...target, wasRunning: running })
     if (running) setIsProcessing(true)
+    const revision = modeRevision.current
     try {
       if (!running) {
-        const revision = modeRevision.current
         const saving = persistMode(target.tunMode, target.sysProxy).then(saved => {
           if (!saved || revision !== modeRevision.current) return
           modeRevision.current++
@@ -550,7 +551,10 @@ export function AppProvider({ children, appearance }: { children: ReactNode; app
       setLocalOperation('restarting')
       const result = await Backend.ApplyState(target.tunMode, target.sysProxy)
       if (result === 'permission-required') { setPermissionPending(true); setPermissionDialog('connect'); return }
-      if (!['Success', 'Stopped', 'Already stopped'].includes(result)) {
+      if (result === 'Success' && revision === modeRevision.current) {
+        modeRevision.current++
+        confirmMode(target)
+      } else if (!['Success', 'Stopped', 'Already stopped'].includes(result)) {
         confirmMode(previous)
         if (result !== 'config-missing') setErrorAlert(cleanLog(result))
       }

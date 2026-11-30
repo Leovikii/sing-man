@@ -15,6 +15,8 @@ import { WindowTitleBar } from './WindowTitleBar'
 import { useVisualViewport } from './useVisualViewport'
 import type { DashboardStatus } from './host'
 import { serviceStatusContent, type ServiceStatus } from './serviceStatus'
+import { uiText } from './text'
+import type { Mode } from './types'
 
 export { ConfigurationContent } from './ConfigurationContent'
 export { serviceStatusContent, serviceStatusLabel } from './serviceStatus'
@@ -110,14 +112,14 @@ export interface ServiceControlsProps {
   canManageProfiles?: boolean
   source?: string
   profileUpdate: ProfileUpdate
-  modes: readonly { value: string; label: string }[]
+  modes: readonly Mode[]
   mode: string
   modeLabel?: string
   portOverride?: ConfigPortOverrideProps
   onToggle(): void
   onRestart(): void
   onProfile(id: string): void
-  onMode(mode: string): void
+  onMode(mode: Mode): void
   onSettings(view: SettingsTab): void
   onConfiguration(action: ConfigurationAction, trigger: HTMLElement | null): void
   onVisibilityChange?(open: boolean): void
@@ -151,7 +153,8 @@ const QuickProfileCard = memo(function QuickProfileCard({ id, running, busy, pro
 })
 
 export function ServiceControls({ running, busy, powerBusy = busy, pendingMode, status, profiles, profileId, canManageProfiles = true, source, profileUpdate, modes, mode, modeLabel, portOverride, onToggle, onRestart, onProfile, onMode, onSettings, onConfiguration, onVisibilityChange, updateAvailable, error, permissionPending }: ServiceControlsProps) {
-  const { t } = useLanguage()
+  const { t, locale } = useLanguage()
+  const { modeLabels, modeNames, portLabels } = uiText[locale]
   const titleId = useId()
   const statusId = useId()
   const [narrow, setNarrow] = useState(() => window.matchMedia('(max-width: 640px)').matches)
@@ -203,12 +206,17 @@ export function ServiceControls({ running, busy, powerBusy = busy, pendingMode, 
     }
   }, [busy, modePending, visible])
   const shownMode = pendingMode ?? mode
-  const selectedMode = modes.findIndex(option => option.value === shownMode)
+  const selectedMode = modes.findIndex(value => value === shownMode)
   const hasModes = modes.length > 0
   const portControl = portOverride && (typeof portOverride.enabled === 'boolean' || portOverride.error) ? portOverride : undefined
-  const modeOptions = useMemo(() => modes.map(option => <Radio key={option.value} className="service-mode" value={option.value}
-    input={{ className: 'service-mode-input' }} label={{ className: 'service-mode-label', children: t(option.label) }}
-    indicator={{ className: 'service-mode-indicator' }} />), [modes, t])
+  const modeOptions = useMemo(() => {
+    const labels = { ...modeLabels, ...portLabels }
+    const names: Partial<Record<Mode, string>> = modeNames
+    return modes.map(value => <Radio key={value} className="service-mode" value={value}
+      input={{ className: 'service-mode-input', 'aria-label': value === 'mixed' ? `${labels[value]} (${modeNames.mixed})` : names[value] }}
+      label={{ className: 'service-mode-label', children: labels[value] }}
+      indicator={{ className: 'service-mode-indicator' }} />)
+  }, [modes, modeLabels, modeNames, portLabels])
   const goTo = useEventCallback((view: SettingsTab) => { setOpen(false); onSettings(view) })
   const openConfiguration = useEventCallback((action: ConfigurationAction) => {
     pendingConfiguration.current = action
@@ -263,9 +271,10 @@ export function ServiceControls({ running, busy, powerBusy = busy, pendingMode, 
               if (quickChangePending && (event.key.startsWith('Arrow') || event.key === ' ')) event.preventDefault()
             }}
             onChange={(_, data) => {
-              if (busy) return
+              const nextMode = modes.find(value => value === data.value)
+              if (busy || !nextMode) return
               restoreModeFocus.current = Boolean(body.current?.contains(document.activeElement))
-              onMode(data.value)
+              onMode(nextMode)
             }}>
             {modeOptions}
           </RadioGroup>

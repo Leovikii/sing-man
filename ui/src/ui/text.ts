@@ -5,7 +5,8 @@ const en = {
   openConfigFile: 'Open local file', configReadError: 'Could not read the file.',
   configMissing: 'No downloaded configuration.', loadingConfig: 'Loading configuration…', retry: 'Retry',
   portLabels: { config: 'From config', common: 'Common ports', all: 'All ports' },
-  modeLabels: { proxy: 'Proxy', tun: 'TUN', mixed: 'Mixed' },
+  modeLabels: { proxy: 'Proxy', tun: 'TUN', mixed: 'Dual' },
+  modeNames: { proxy: 'System proxy', tun: 'Virtual network adapter (TUN)', mixed: 'System proxy + TUN' },
   messages: {
     configLoaded: 'Remote configuration loaded.', configValid: 'Configuration validated.', configuredPorts: 'Using ports from configuration.',
     networkWaiting: 'Smart Detect: Waiting for network connection...', networkReady: 'Smart Detect: Network is ready.', activeHome: 'Active profile: Home',
@@ -24,7 +25,8 @@ const zh: typeof en = {
   openConfigFile: '打开本地文件', configReadError: '无法读取文件。',
   configMissing: '尚未下载配置。', loadingConfig: '正在读取配置…', retry: '重试',
   portLabels: { config: '按配置', common: '常用端口', all: '全部端口' },
-  modeLabels: { proxy: '代理', tun: 'TUN', mixed: '混合' },
+  modeLabels: { proxy: '系统代理', tun: '虚拟网卡', mixed: '组合模式' },
+  modeNames: { proxy: '系统代理', tun: '虚拟网卡', mixed: '系统代理＋虚拟网卡' },
   messages: {
     configLoaded: '已加载远程配置。', configValid: '配置校验通过。', configuredPorts: '分流端口按配置生效。',
     networkWaiting: '智能检测：正在等待网络连接…', networkReady: '智能检测：网络已就绪。', activeHome: '当前配置档案：Home',

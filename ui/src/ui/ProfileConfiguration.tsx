@@ -234,12 +234,13 @@ export function ConfigurationCard({ profiles, profileId, source, profileUpdate, 
   </SettingsCard>
 }
 
-export function ConfigurationPage({ overrides, notice, ...card }: ComponentProps<typeof ConfigurationCard> & {
+export function ConfigurationPage({ overrides, notice, inert, ...card }: ComponentProps<typeof ConfigurationCard> & {
   overrides?: ReactNode
   notice?: ReactNode
+  inert?: boolean
 }) {
   const { t } = useLanguage()
-  return <div className="service-settings-page">
+  return <div className="service-settings-page" inert={inert}>
     <ConfigurationCard {...card} />
     {notice}
     {overrides && <SettingsCard title={t('Config override')} icon={<Code16Regular aria-hidden="true" />}>{overrides}</SettingsCard>}

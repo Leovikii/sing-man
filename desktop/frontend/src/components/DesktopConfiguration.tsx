@@ -9,10 +9,12 @@ import { DesktopOverrides } from './SettingsPage'
 
 export function DesktopConfiguration({ portOverride, ...card }: Omit<ComponentProps<typeof ConfigurationPage>, 'onSelect'> & { portOverride: ConfigPortOverrideProps }) {
   const app = useApp()
-  return <ConfigurationPage {...card} onSelect={app.switchProfile} overrides={<>
+  const changingMode = app.pendingMode !== undefined
+  const busy = card.busy && !changingMode
+  return <ConfigurationPage {...card} busy={busy} inert={changingMode} onSelect={app.switchProfile} overrides={<>
     <ConfigPortOverride {...portOverride}
-      disabled={portOverride.disabled || app.isProcessing || Boolean(app.pendingMode) || app.isSavingProfiles || app.savingInboundOverride} />
-    <DesktopOverrides busy={card.busy} />
+      disabled={portOverride.disabled || (!changingMode && (app.isProcessing || app.isSavingProfiles || app.savingInboundOverride))} />
+    <DesktopOverrides busy={busy} />
   </>} />
 }
 

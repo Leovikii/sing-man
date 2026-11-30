@@ -46,11 +46,10 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
   }
   const windowControls = client.windowControls
   const reportWindowError = () => setNotice({ intent: 'error', message: { key: 'operationFailed' } })
-  const modeLabels = { ...text.modeLabels, ...text.portLabels }
   const { inboundOverride } = snapshot
   const offeredMode = snapshot.modeControl ?? client.modeControl
   const modeControl = !offeredMode?.requiresInboundOverride || inboundOverride?.enabled ? offeredMode : undefined
-  const modes = modeControl?.options.map(value => ({ value, label: modeLabels[value] })) ?? []
+  const modes = modeControl?.options ?? []
   const showInboundSettings = inboundOverride && (inboundOverride.editable || (inboundOverride.enabled && client.openInboundEditor))
   const { autostart, startupDelay } = snapshot.settings
   const saveSettings = (settings: typeof snapshot.settings) => void execute({ kind: 'saveSettings', settings: { ...snapshot.settings, ...settings } })
@@ -112,7 +111,7 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
       onToggle: () => void execute({ kind: status === 'running' ? 'stop' : 'start' }),
       onRestart: () => void execute({ kind: 'restart' }),
       onProfile: id => void execute({ kind: 'selectProfile', id }),
-      onMode: value => { const mode = modes.find(option => option.value === value); if (mode) void execute({ kind: 'mode', value: mode.value }) },
+      onMode: value => void execute({ kind: 'mode', value }),
       onConfiguration: configuration.open, onVisibilityChange: setServiceControlsOpen,
       updateAvailable: Boolean(availableAppVersion), error: notice?.intent === 'error' ? hostMessage(notice.message, text) : undefined,
     }}

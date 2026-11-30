@@ -298,6 +298,22 @@ const fixture = (scenario, dashboardUrl, systemLanguage = 'en') => {
           state.startupStatus = null
           await emit('startup-status', null)
         }
+        if (command === 'apply_state' && window.desktopTest.pauseModeApply) {
+          state.coreBusy = true
+          await emit('core-busy', true)
+          await emit('core-restarting')
+          state.running = false
+          await emit('status', false)
+          await new Promise(resolve => { window.desktopTest.finishModeApply = resolve })
+          state.running = true
+          state.tunMode = target.targetTun
+          state.sysProxy = target.targetProxy
+          await emit('status', true)
+          state.coreBusy = false
+          await emit('core-busy', false)
+          window.desktopTest.emitModeSync = () => emit('state-sync', { tunMode: state.tunMode, sysProxy: state.sysProxy })
+          return 'Success'
+        }
         if (state.running && target.targetTun && target.targetProxy) {
           await new Promise(resolve => setTimeout(resolve, 150))
           await emit('state-sync', { tunMode: false, sysProxy: true })
@@ -571,6 +587,8 @@ try {
       await ports.and(page.locator(':not(:checked)')).waitFor()
       await page.getByRole('heading', { name: 'Config override' }).locator('xpath=ancestor::section[1]').getByRole('button', { name: 'Edit' }).click()
       const editor = page.getByRole('dialog', { name: 'Edit inbound' })
+      await editor.getByRole('tab', { name: 'TUN inbound', exact: true }).waitFor()
+      await editor.getByRole('tab', { name: 'Mixed inbound', exact: true }).waitFor()
       const inbound = editor.getByRole('textbox', { name: 'Configuration JSON' })
       await inbound.and(page.locator(':enabled')).waitFor()
       await editor.getByRole('button', { name: 'Reset', exact: true }).click()
@@ -598,10 +616,12 @@ try {
       await panel.getByRole('button', { name: 'Overview' }).waitFor()
       const dashboardFrame = await page.locator('iframe').elementHandle()
       await button('Service controls').click()
-      await sheet.getByText('Mixed', { exact: true }).click()
+      await sheet.getByText('Dual', { exact: true }).click()
       await sheet.locator('[aria-busy="true"][data-selected="2"]').waitFor()
+      assert(await sheet.getByRole('radio', { name: 'Dual (System proxy + TUN)', exact: true }).isChecked())
+      assert.equal(await sheet.getByText('System proxy + TUN', { exact: true }).count(), 0)
       await sheet.getByText('Error: Mode change failed', { exact: true }).waitFor()
-      assert(await sheet.getByRole('radio', { name: 'Proxy', exact: true }).isChecked())
+      assert(await sheet.getByRole('radio', { name: 'System proxy', exact: true }).isChecked())
       assert(await dashboardFrame.evaluate(frame => frame.isConnected), 'a mode change keeps the dashboard iframe mounted')
       assert(!(await quickPorts.isChecked()), 'the quick controls receive changes made in settings')
       await profileCard.evaluate(node => {
@@ -657,12 +677,12 @@ try {
         observer.observe(node, { attributes: true, childList: true, subtree: true })
       })
       const surface = await sheet.elementHandle()
-      await modeGroup.getByRole('radio', { name: 'Proxy' }).press('ArrowRight')
+      await modeGroup.getByRole('radio', { name: 'System proxy', exact: true }).press('ArrowRight')
       await modeGroup.and(page.locator('[aria-busy="true"][data-selected="1"]')).waitFor()
       await page.keyboard.press('ArrowRight')
       await page.waitForFunction(() => window.desktopTest.state.tunMode)
       await modeGroup.and(page.locator('[data-selected="1"]:not([aria-busy="true"])')).waitFor()
-      assert(await modeGroup.getByRole('radio', { name: 'TUN' }).isChecked())
+      assert(await modeGroup.getByRole('radio', { name: 'Virtual network adapter (TUN)', exact: true }).isChecked())
       assert(await surface.evaluate(node => node.isConnected))
       assert.equal(await page.evaluate(() => window.quickProfileChanges), 0, 'mode switches leave profile controls untouched')
       assert.equal(await page.evaluate(() => window.desktopTest.calls.filter(call => call === 'save_mode').length), 1)
@@ -691,6 +711,7 @@ try {
       await page.keyboard.press('Escape')
       await toggle.click()
       const permission = page.getByRole('dialog', { name: 'Administrator permission' })
+      await permission.getByText('TUN and Dual require administrator access').waitFor()
       await permission.getByRole('button', { name: 'Cancel' }).click()
       await permission.waitFor({ state: 'hidden' })
       await button('Close').click()
@@ -793,7 +814,7 @@ try {
       window.desktopTest.state.elevated = true
     }, launch === 'failed save')
     await modePage.getByRole('button', { name: 'Service controls', exact: true }).click()
-    await modeGroup.getByRole('radio', { name: 'Proxy' }).press('ArrowRight')
+    await modeGroup.getByRole('radio', { name: 'System proxy', exact: true }).press('ArrowRight')
     const saving = modeGroup.and(modePage.locator('[aria-busy="true"][data-selected="1"]'))
     await saving.waitFor()
     assert.notEqual(await saving.evaluate(node => getComputedStyle(node, '::before').boxShadow), 'none')
@@ -821,6 +842,59 @@ try {
     await modePage.close()
   }
   console.log('PASS desktop immediate mode feedback, queued start from both controls and rollback after failed save')
+  for (const running of [false, true]) {
+    const modePage = await openScenario('ready', { width: 1040, height: 720 })
+    const gear = modePage.getByRole('button', { name: 'Service controls', exact: true })
+    const sheet = modePage.getByRole('dialog', { name: 'Service controls', exact: true })
+    const power = modePage.getByRole('switch', { name: 'sing-box service' })
+    await modePage.getByRole('heading', { name: 'Ready to start' }).waitFor()
+    if (running) {
+      await power.click()
+      await power.and(modePage.locator(':checked')).waitFor()
+    }
+    await gear.click()
+    await sheet.getByRole('button', { name: 'Settings', exact: true }).click()
+    await modePage.getByRole('tab', { name: 'Configuration', exact: true }).click()
+    const panel = modePage.getByRole('tabpanel', { name: 'Configuration', exact: true })
+    await panel.getByRole('switch', { name: 'Proxy all ports' }).waitFor()
+    await gear.click()
+    const modes = sheet.getByRole('radiogroup', { name: 'Mode', exact: true })
+    await modes.getByRole('radio', { name: 'System proxy', exact: true }).waitFor()
+    const watched = await panel.evaluateHandle(panel => {
+      const nodes = [...panel.querySelectorAll('.settings-heading, .setting-switch label, .setting-switch input, [role="combobox"], button')]
+      const read = () => nodes.map(node => {
+        const { color, backgroundColor } = getComputedStyle(node)
+        const { x, y, width, height } = node.getBoundingClientRect()
+        return [node.isConnected, node.textContent, node.getAttribute('disabled'), node.getAttribute('aria-disabled'), color, backgroundColor, x, y, width, height]
+      })
+      return { before: read(), read }
+    })
+    const assertStable = async () => {
+      const { before, after } = await watched.evaluate(({ before, read }) => ({ before, after: read() }))
+      assert.deepEqual(after, before, 'Settings controls retain their appearance and layout')
+    }
+    await modePage.evaluate(running => {
+      window.desktopTest.pauseModeApply = running
+      window.desktopTest.pauseModeSave = !running
+    }, running)
+    await modes.getByText('TUN', { exact: true }).click()
+    const finish = running ? 'finishModeApply' : 'finishModeSave'
+    await modePage.waitForFunction(finish => typeof window.desktopTest[finish] === 'function', finish)
+    if (running) await modePage.waitForFunction(() => !window.desktopTest.state.running)
+    await assertStable()
+    assert(await panel.locator('[data-add-profile]').evaluate(button => {
+      button.focus()
+      return button !== document.activeElement
+    }), 'Configuration controls are blocked while the mode changes')
+    await modePage.evaluate(finish => window.desktopTest[finish](), finish)
+    await modes.and(modePage.locator(':not([aria-busy="true"])')).waitFor()
+    assert(await modes.getByRole('radio', { name: 'Virtual network adapter (TUN)', exact: true }).isChecked())
+    if (running) await modePage.evaluate(() => window.desktopTest.emitModeSync())
+    await assertStable()
+    await watched.dispose()
+    await modePage.close()
+  }
+  console.log('PASS settings layout and control appearance during stopped and running mode changes')
   const statusPage = await openScenario('status')
   const statusButton = name => statusPage.getByRole('button', { name, exact: true })
   const heading = name => statusPage.getByRole('heading', { name, exact: true })
@@ -1083,6 +1157,23 @@ try {
   await chineseGear.tap()
   const chineseSheet = chinese.getByRole('dialog', { name: '服务控制' })
   await expectServiceDimensions(chineseSheet, 44, 320)
+  const chineseModeRow = chineseSheet.locator('.service-mode-row')
+  const chineseLabels = chineseModeRow.locator('.service-mode-label')
+  assert.deepEqual(await chineseLabels.allTextContents(), ['系统代理', '虚拟网卡', '组合模式'])
+  const chineseSegments = await chineseLabels.evaluateAll(labels => labels.map(label => {
+    const text = document.createRange()
+    text.selectNodeContents(label)
+    return { lines: text.getClientRects().length, width: label.getBoundingClientRect().width }
+  }))
+  assert(chineseSegments.every(segment => segment.lines === 1 && Math.abs(segment.width - chineseSegments[0].width) < 1),
+    `equal-width Chinese labels fit on one line: ${JSON.stringify(chineseSegments)}`)
+  assert.equal(await chineseModeRow.locator('[title], [role="tooltip"], [aria-describedby]').count(), 0)
+  await chineseModeRow.getByText('组合模式', { exact: true }).tap()
+  const chineseDual = chineseModeRow.getByRole('radio', { name: '组合模式 (系统代理＋虚拟网卡)', exact: true })
+  await chineseDual.and(chinese.locator(':checked')).waitFor()
+  await chineseModeRow.locator('[data-selected="2"]:not([aria-busy])').waitFor()
+  assert.equal(await chineseModeRow.getByText('系统代理＋虚拟网卡', { exact: true }).count(), 0)
+  assert(await chinese.evaluate(() => window.desktopTest.state.tunMode && window.desktopTest.state.sysProxy))
   const open = chineseSheet.getByRole('button', { name: '设置', exact: true })
   const close = chineseSheet.getByRole('button', { name: '关闭服务控制' })
   const [openBox, closeBox] = await Promise.all([open.boundingBox(), close.boundingBox()])
@@ -1102,6 +1193,12 @@ try {
   await open.click()
   const chineseConfiguration = chinese.getByRole('tabpanel', { name: '配置', exact: true })
   await chineseConfiguration.getByRole('switch', { name: '代理所有端口' }).waitFor()
+  await chineseConfiguration.getByRole('heading', { name: '配置覆盖' }).locator('xpath=ancestor::section[1]').getByRole('button', { name: '编辑' }).click()
+  const chineseEditor = chinese.getByRole('dialog', { name: '编辑入站配置' })
+  await chineseEditor.getByRole('tab', { name: 'TUN 入站', exact: true }).waitFor()
+  await chineseEditor.getByRole('tab', { name: 'Mixed 入站', exact: true }).waitFor()
+  await chineseEditor.getByRole('button', { name: '取消', exact: true }).click()
+  await chineseEditor.waitFor({ state: 'hidden' })
   const logLevel = chineseConfiguration.getByRole('combobox', { name: '日志级别' })
   const logOptions = chinese.getByRole('listbox')
   await logLevel.click()
