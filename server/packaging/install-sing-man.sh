@@ -1,6 +1,12 @@
 #!/bin/sh
 set -eu
 umask 077
+INSTALLER_VERSION='1.0.0'
+
+if [ "$#" -eq 1 ] && [ "$1" = --version ]; then
+    printf '%s\n' "$INSTALLER_VERSION"
+    exit 0
+fi
 
 die() { printf '%s\n' "$*" >&2; exit 1; }
 download() {

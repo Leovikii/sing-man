@@ -71,29 +71,6 @@ test_semver_ordering() {
     ! version::is_valid "3.2.8-beta.01"
 }
 
-test_update_channel_persistence() {
-    local state_root current
-    state_root=$(mktemp -d) || return 1
-    UPDATE_CHANNEL_FILE="$state_root/state/update_channel"
-    SCRIPT_VERSION="3.2.7"
-    RED=""; GREEN=""; YELLOW=""; BLUE=""; PLAIN=""
-    # shellcheck source=../src/lib/version.sh
-    source "$ROOT_DIR/shell/src/lib/version.sh"
-    # shellcheck source=../src/self.sh
-    source "$ROOT_DIR/shell/src/self.sh"
-
-    current=$(self::get_update_channel) || { rm -rf -- "$state_root"; return 1; }
-    [[ "$current" == "stable" ]] || { rm -rf -- "$state_root"; return 1; }
-    self::set_update_channel preview || { rm -rf -- "$state_root"; return 1; }
-    current=$(self::get_update_channel) || { rm -rf -- "$state_root"; return 1; }
-    [[ "$current" == "preview" ]] || { rm -rf -- "$state_root"; return 1; }
-    rm -f -- "$UPDATE_CHANNEL_FILE"
-    SCRIPT_VERSION="3.2.8-rc.1"
-    current=$(self::get_update_channel)
-    rm -rf -- "$state_root"
-    [[ "$current" == "preview" ]]
-}
-
 test_installed_deps_skip_apt() {
     _DEPS_CHECKED=0
     apt_called=0
@@ -371,7 +348,6 @@ test_ufw_deletes_unique_dual_stack_pair() {
 run_test "secure temporary directory" test_secure_tmp_dir
 run_test "single instance lock" test_single_instance_lock
 run_test "SemVer validation and ordering" test_semver_ordering
-run_test "update channel persistence" test_update_channel_persistence
 run_test "installed dependencies skip apt" test_installed_deps_skip_apt
 run_test "apt uses lock and network timeouts" test_apt_timeout_options
 run_test "systemctl uses timeout and environment detection" test_systemctl_timeout_and_detection

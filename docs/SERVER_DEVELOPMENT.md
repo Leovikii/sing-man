@@ -21,7 +21,7 @@ WebUI 包含 sing-box 安装、检查更新和更新，Sing Man 自更新，启�
 | `sing-man-linux-x64.tar.gz` | Linux x86_64 诊断归档。内含可执行文件 `sing-man`、许可与构建信息，可直接解压验收版本。 |
 | `sing-man-openwrt-<apk-arch>.apk` | 同一版本 Go 程序，附 OpenWrt 服务脚本、权限和包元数据。x86_64 APK 优先复用通用构建的同一份 ELF，并在目标固件核对 SHA-256 与运行结果。其他架构按 OpenWrt SDK 目标和设备实测放行。sing-box 由页面独立安装，APK 的依赖只声明管理服务自身需要的组件。 |
 | `sing-man-debian-amd64.deb` | 复用同一服务器 ELF，声明 Debian 依赖并安装 systemd 单元。 |
-| `install-sing-man.sh` | 从 SSH 执行的通用 `sh` 入口，识别平台和包架构，验签后用 APK 或 APT 安装。提供初始化、监听变更、密码重置、更新和卸载。 |
+| `install-sing-man.sh` | 从产品 tag 下的 `server/packaging/` 获取的通用 `sh` 入口。识别平台和包架构，验签后用 APK 或 APT 安装。提供初始化、监听变更、密码重置、更新和卸载。 |
 
 OpenWrt 使用 APK 安装，Debian 使用 DEB 安装，两种包与诊断归档共享代码、版本和前端产物。首个产品预览使用 `0.1.0-alpha.1`。 [OpenWrt 25.12 发布公告](https://lists.openwrt.org/pipermail/openwrt-announce/2026-March/000081.html) · [Go embed](https://pkg.go.dev/embed)
 
@@ -32,7 +32,7 @@ OpenWrt 使用 APK 安装，Debian 使用 DEB 安装，两种包与诊断归档�
 ```text
 ui/                             共享 React 组件、主题、文案、宿主契约
 desktop/                        Windows 桌面宿主和 Tauri 适配器
-shell/                          已发布的 sm.sh 和行为回归
+shell/                          sm.sh 源码、构建和行为回归
 server/
   go.mod                        Linux 服务端 Go 模块
   cmd/sing-man/                 serve、worker、version、setup、update 等命令分发
@@ -46,10 +46,13 @@ server/
       openwrt/                  procd、ubus、UCI、logread、APK 和设备探测
       platform.go              按系统分流，接入 Debian 的 systemd、APT 和 journalctl
   packaging/
-    openwrt/                    SDK 包配方、init 脚本、保留清单、安装脚本和包测试
+    install-sing-man.sh         OpenWrt 与 Debian 共用的 SSH 安装和维护入口
+    release.pub                 服务器发布公钥
+    openwrt/                    SDK 包配方、init 脚本和固件升级保留清单
     debian/                     systemd 单元和 Debian 包维护脚本
   tests/integration/            虚拟机、真实服务及升级恢复测试入口
-.github/workflows/server.yml      服务端构建、回归与发布
+.github/workflows/ci.yml         服务端及其他宿主的 PR 验证
+.github/workflows/release.yml    合并后的产品发布
 ```
 
 - `server/frontend` 通过 `workspace:*` 消费 `sing-ui`，正式入口注入同一个 HTTP `FrontendHost`。平台能力来自后端快照。外观和语言读取共享默认值，前端同源加载并适配视口。 [共享契约](../ui/src/ui/host.ts) · [共享偏好](../ui/preferences.defaults.json)
@@ -150,8 +153,8 @@ SagerNet 路径沿用现有脚本的精确名称 `sing-box_<版本>_openwrt_<apk
 
 1. 从根工作区锁文件安装依赖，先构建浏览器入口生成 `server/assets/dist`，并将 `ui/preferences.defaults.json` 作为 Go 的默认值输入。然后由 Go 内嵌产物并构建目标架构的 `sing-man`。Linux x64 优先使用 `GOOS=linux GOARCH=amd64 GOAMD64=v1 CGO_ENABLED=0`。以实际产物校验 ELF、资源、`sing-man version`、构建版本和工作区提交。
 2. 锁定 Go、Node、pnpm 和目标 OpenWrt SDK。先用虚拟机的 `x86_64` 验证 SDK 打包、独立升级任务、包文件替换和卸载，再增加参考路由器架构。维护每个目标的 firmware、APK arch、Go arch、包 ABI 和已验证内核渠道对照。设置版本和包修订号的映射，并通过 APK 排序测试确认同版本修订和回退。
-3. Windows 和两个服务器宿主使用同一 `sing-man-v*` 发布标签，产品预览设置 `make_latest=false`。服务器清单记录应用版本、架构、资产名、SHA-256 和大小，签名随资产发布。安装脚本随版本发布，先用已受信的发布公钥验签，再调用原生包管理器。正式签名私钥只在受控发布环境使用。 [仓库发布渠道约定](../DEVELOPMENT_PLAN.md#ci发布与回退)
-4. 生成嵌入资源后运行 `go test ./...`、`go vet ./...`、前端类型检查和适配器测试。OpenWrt 根文件系统容器用于包与 CLI 冒烟。真实 `procd`、重启、固件升级和管理网访问用虚拟机与参考设备。CI 固定依赖和构建版本，保留签名资产及对应源码。`ui/` 或锁文件变更复跑浏览器和 Windows 构建与回归。`shell/` 变更沿用现有版本和测试规则。提交和 PR 文案使用极简英文。 [仓库开发规则](../AGENTS.md) · [服务端 CI](../.github/workflows/server.yml) · [现有脚本 CI](../.github/workflows/ci-release.yml)
+3. Windows 和两个服务器宿主使用同一 `sing-man-v*` 发布标签，产品预览设置 `make_latest=false`。服务器打包后用一套 `usign` 密钥签署三个外部清单。清单记录应用版本、架构、资产名、SHA-256 和大小，签名随资产发布。安装脚本和公钥链接固定到同一 tag 的源码。安装先验签并核对包，再调用原生包管理器。生产私钥仅供合并后的签名任务使用。 [仓库发布约定](../DEVELOPMENT_PLAN.md#ci发布与回退) · [发布密钥设置](RELEASE.md)
+4. 生成嵌入资源后运行 `go test ./...`、`go vet ./...`、前端类型检查和适配器测试。OpenWrt 根文件系统容器用于包与 CLI 冒烟。真实 `procd`、重启、固件升级和管理网访问用虚拟机与参考设备。CI 固定依赖和构建版本，并用临时密钥验证签名路径。`ui/` 或锁文件变更复跑浏览器和 Windows 构建与回归。`shell/` 变更验证 OpenWrt APK 内部的运维入口。提交和 PR 文案使用极简英文。 [仓库开发规则](../AGENTS.md) · [CI 和发布设计](../DEVELOPMENT_PLAN.md#ci发布与回退)
 
 ## 开发顺序与验收
 

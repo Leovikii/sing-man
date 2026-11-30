@@ -3,16 +3,14 @@
 # ==============================================================================
 
 SCRIPT_NAME="sm.sh"
-SCRIPT_VERSION="3.3.3"
+SCRIPT_VERSION="0.1.0-alpha.1"
 PLATFORM=""
 INSTALL_PATH="/usr/local/bin/$SCRIPT_NAME"
-SCRIPT_UPDATE_URL="https://api.github.com/repos/Leovikii/sing-man/releases"
 SAGERNET_GPG_FINGERPRINT="2C317FBD5D886B4E89BAE8DA6D9152172A2B2F0C"
 
 STATE_DIR="/var/lib/sm"
 CONFIG_URL_FILE="$STATE_DIR/default_url"
 CONFIG_DATE_FILE="$STATE_DIR/config_last_update"
-UPDATE_CHANNEL_FILE="$STATE_DIR/update_channel"
 SB_CONFIG_DIR="/etc/sing-box"
 SB_CONFIG_FILE="$SB_CONFIG_DIR/config.json"
 SB_RELEASE_URL="https://api.github.com/repos/SagerNet/sing-box/releases/latest"
@@ -45,7 +43,6 @@ runtime::set_platform_paths() {
     fi
     CONFIG_URL_FILE="$STATE_DIR/default_url"
     CONFIG_DATE_FILE="$STATE_DIR/config_last_update"
-    UPDATE_CHANNEL_FILE="$STATE_DIR/update_channel"
 }
 
 runtime::init_tmp() {

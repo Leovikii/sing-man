@@ -4,7 +4,15 @@ The `0.1.0-alpha.1` preview targets OpenWrt 25.12.6 x86_64 and Debian 13 amd64. 
 
 ## Install
 
-Copy `install-sing-man.sh`, the APK or DEB for your host, its `.manifest` and `.manifest.sig`, and the trusted release public key to the server. From that directory, run the installer over SSH as root. Debian requires `openssl` for initial verification.
+Once the preview is published, use the `install-sing-man.sh` and `release.pub` source links in the matching GitHub Release. Both files come from that product tag under `server/packaging/`. Check the public key against the fingerprint in the release notes. Copy both files to the server. Then run the installer over SSH as root. Debian requires `openssl` for verification. [Sing Man Releases](https://github.com/Leovikii/sing-man/releases)
+
+For a version-pinned network install, the installer downloads the matching package and signed manifest.
+
+```sh
+sh install-sing-man.sh install --version 0.1.0-alpha.1 --key release.pub
+```
+
+For offline package delivery, copy the APK or DEB for your host and its `.manifest` and `.manifest.sig` from the same Release to the directory holding the script and key. Run the installer there.
 
 ```sh
 sh install-sing-man.sh install --key release.pub
@@ -42,12 +50,14 @@ On Debian, the panel unit starts the worker as a dependency. Enabling or disabli
 
 ## Build and verify
 
-From the repository root, install the pinned pnpm workspace dependencies on Linux. Use the SDK matching the target OpenWrt firmware and a private usign key kept outside the repository.
+From the repository root, install the pinned pnpm workspace dependencies on Linux. Use the SDK matching the target OpenWrt firmware. For local signing tests, use a dedicated test key kept outside the repository. [Release key setup](../docs/RELEASE.md#2-debian-和-openwrt-的发布清单密钥)
 
 ```sh
 pnpm install --frozen-lockfile
-bash server/build.sh output/0.1.0-alpha.1 /path/to/sdk /path/to/release.sec
+bash server/build.sh output/0.1.0-alpha.1 /path/to/sdk
+go -C server test ./...
 go -C server vet ./...
+bash server/sign-release.sh output/0.1.0-alpha.1 /path/to/sdk/staging_dir/host/bin/usign /path/to/test.sec /path/to/test.pub
 ```
 
-The build uses `server/VERSION` and creates the OpenWrt APK, Debian DEB and Linux x64 diagnostic archive from the same executable. To verify a running host, pass the HTTPS origin, certificate, expected version and platform (`OpenWrt` or `Debian`) to `server/tests/integration/smoke.sh`, with the password on standard input. [Service design](../docs/SERVER_DEVELOPMENT.md) · [Shared UI rules](../docs/UI_DESIGN.md)
+The build uses the root `VERSION` and creates the OpenWrt APK, Debian DEB and Linux x64 diagnostic archive from the same executable. To verify a running host, pass the HTTPS origin, certificate, expected version and platform (`OpenWrt` or `Debian`) to `server/tests/integration/smoke.sh`, with the password on standard input. [Service design](../docs/SERVER_DEVELOPMENT.md) · [Shared UI rules](../docs/UI_DESIGN.md)

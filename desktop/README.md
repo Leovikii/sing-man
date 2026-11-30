@@ -44,7 +44,7 @@ cargo test --manifest-path desktop/src-tauri/Cargo.toml --locked real_native_api
 cargo test --manifest-path desktop/src-tauri/Cargo.toml --locked real_core_profile_deletion_protects_only_the_live_selection -- --ignored
 ```
 
-正式验收覆盖 Sing Man 的全新安装、已安装通知协议、同产品升级和 updater 签名。旧 WinBox 的兼容代码和迁移测试归原仓库的最后一个过渡版本，该版本的更新地址直接指向本仓库的 Windows 更新渠道。 [WinBox 过渡发布](../DEVELOPMENT_PLAN.md#winbox-过渡发布)
+正式验收覆盖 Sing Man 全新安装、通知协议注册、Sing Man 版本间升级、更新包验签和配置保留。PR 提供未签名的 NSIS 评审件，首发流程沿用 WinBox 的 Tauri Updater 签名方式。旧 WinBox 安装与数据迁移由 WinBox 仓库负责。 [Windows 签名设置](../docs/RELEASE.md) · [WinBox 过渡发布](../DEVELOPMENT_PLAN.md#winbox-过渡发布)
 
 ### WinBox 迁移核查
 

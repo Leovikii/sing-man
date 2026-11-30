@@ -28,7 +28,7 @@ import (
 	"github.com/Leovikii/sing-man/server/internal/store"
 )
 
-var version = "0.1.0-alpha.1"
+var version = "dev"
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {

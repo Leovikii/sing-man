@@ -81,7 +81,7 @@ test_paths() {
     PLATFORM="openwrt"
     runtime::set_platform_paths
     [[ "$STATE_DIR" == /etc/sm && "$INSTALL_PATH" == /usr/bin/sm.sh &&
-       "$CONFIG_URL_FILE" == /etc/sm/default_url && "$UPDATE_CHANNEL_FILE" == /etc/sm/update_channel ]]
+       "$CONFIG_URL_FILE" == /etc/sm/default_url ]]
 }
 
 test_dependencies() {
