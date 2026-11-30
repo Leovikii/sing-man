@@ -1,4 +1,4 @@
-import { Button } from '@fluentui/react-components'
+import { Button } from './Button'
 import { useEffect, useRef } from 'react'
 import { useLanguage } from './LanguageProvider'
 

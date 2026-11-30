@@ -1,9 +1,10 @@
 import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type CSSProperties, type ReactNode } from 'react'
 import {
-  Button, Dialog, DialogBody, DialogContent, DialogSurface, DialogTitle, DialogTrigger,
+  Dialog, DialogBody, DialogContent, DialogSurface, DialogTitle, DialogTrigger,
   MessageBar, MessageBarBody, Popover, PopoverSurface, PopoverTrigger,
   Radio, RadioGroup, Spinner, Switch, Tab, TabList, Toast, ToastBody, Toaster, ToastTitle, Tooltip, useEventCallback, useToastController,
 } from '@fluentui/react-components'
+import { Button } from './Button'
 import { Add16Regular, ArrowClockwise16Regular, ArrowLeft16Regular, Delete16Regular, Dismiss16Regular, DocumentSettings16Regular, Edit16Regular, Settings16Regular } from '@fluentui/react-icons'
 import './service-shell.css'
 import { SettingsSwitch } from './SettingsLayout'

@@ -1,5 +1,5 @@
 import { useCallback, useState } from 'react'
-import { Button } from '@fluentui/react-components'
+import { Button } from './Button'
 import { hostMessage, type FrontendHost, type HostCommand } from './host'
 import { ConfigPortOverride, ServiceDashboard, ServiceWindow, ServiceStatusNotice, serviceStatusContent, serviceStatusLabel, type ServiceIssue, type ServiceStatus, type SettingsTab } from './ServiceShell'
 import { ConfigurationPage, ConfigurationDialog, formatConfigurationDate, useConfigurationDialog } from './ProfileConfiguration'
@@ -12,7 +12,7 @@ import { WindowCaptionButtons } from './WindowTitleBar'
 import { useLanguage } from './LanguageProvider'
 import type { useAppearance } from './useAppearance'
 import type { Status } from './types'
-import { AppUpdateDialog, UpdateProgress, useUpdatePrompt, VersionRow } from './UpdateAction'
+import { AppUpdateDialog, UpdateProgress, useUpdatePrompt, type VersionInfo } from './UpdateAction'
 import type { UpdateTarget } from './host'
 
 type AppearancePreferences = Pick<ReturnType<typeof useAppearance>, 'theme' | 'scheme' | 'language' | 'locale' | 'onTheme' | 'onScheme' | 'onLanguage' | 'ready' | 'error'>
@@ -62,16 +62,18 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
     enabled: snapshot.portOverride, disabled: status === 'unavailable' || installing || Boolean(pending && pending.kind !== 'mode'),
     busy: pending?.kind === 'mode', error: '', onChange: (enabled: boolean) => void execute({ kind: 'mode', value: enabled ? 'all' : 'config' }),
   }
-  const versionRow = (target: UpdateTarget, version: string | null) => {
+  const versionInfo = (target: UpdateTarget, version: string | null): VersionInfo => {
     const update = snapshot.updates?.[target]
     const install = () => void execute({ kind: 'installUpdate', target })
-    return <VersionRow version={version} error={update?.error} update={update && {
+    return { version, error: update?.error,
+      unavailableReason: target === 'app' && !update && status !== 'loading' && status !== 'unavailable' ? t('Program updates require a release public key.') : undefined,
+      update: update && {
       kind: target === 'app' ? 'program' : 'kernel',
       state: pending?.kind === 'checkUpdate' && pending.target === target ? 'checking' : update.state,
       progress: update.progress ?? 0, remoteVersion: update.version ?? '', onUpdate: target === 'app' ? updatePrompt.show : install,
-      onRetry: install, onCheck: () => void execute({ kind: 'checkUpdate', target }), coreExists: Boolean(version),
+      onRetry: install, onCheck: () => void execute({ kind: 'checkUpdate', target }),
       running: status === 'running', disabled: busy || installing, restartOnSuccess: false,
-    }} />
+    } }
   }
   const logLines = snapshot.logs.map(log => [
     log.time ? '[' + log.time + '] ' : '',
@@ -123,8 +125,8 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
         onOpen={() => void execute({ kind: 'dashboard' })} />}
     tab={settings} onTab={setSettings}
     settingsNotice={statusNotice}
-    settingsContent={tab => tab === 'app' ? <ApplicationSettings platform={client.platform} appVersion={versionRow('app', snapshot.appVersion ?? client.appVersion)}
-          coreVersion={versionRow('core', snapshot.coreVersion)}
+    settingsContent={tab => tab === 'app' ? <ApplicationSettings platform={client.platform} appVersion={versionInfo('app', snapshot.appVersion ?? client.appVersion)}
+          coreVersion={versionInfo('core', snapshot.coreVersion)}
           appearance={{ theme, scheme, language, onTheme, onScheme, onLanguage, disabled: !ready, error }}
           general={snapshot.canAdoptCore ? <Button disabled={busy} onClick={() => void execute({ kind: 'adoptCore' })}>{t('Manage existing sing-box')}</Button>
             : autostart !== undefined && <StartupSettings enabled={autostart} disabled={busy} onChange={autostart => saveSettings({ autostart })}

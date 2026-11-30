@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Button, Checkbox, Spinner, Tooltip } from '@fluentui/react-components'
+import { Checkbox, Spinner, Tooltip } from '@fluentui/react-components'
+import { Button } from 'sing-ui/button'
 import { Shield16Regular } from '@fluentui/react-icons'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import * as Backend from './api/backend'

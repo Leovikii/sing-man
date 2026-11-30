@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
-import { Button, Field, Input, Spinner } from '@fluentui/react-components'
+import { Field, Input, Spinner } from '@fluentui/react-components'
+import { Button } from 'sing-ui/button'
 import { SettingsCard } from 'sing-ui/settings'
 import { translate, useDisplayLanguage } from 'sing-ui/language'
 import { FrontendApp } from 'sing-ui'

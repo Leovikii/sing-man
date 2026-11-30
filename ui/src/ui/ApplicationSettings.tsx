@@ -1,14 +1,15 @@
 import type { ComponentProps, ReactNode } from 'react'
-import { Button } from '@fluentui/react-components'
+import { Button } from './Button'
 import { AppearanceSettings } from './AppearanceSettings'
 import { useLanguage } from './LanguageProvider'
 import { ExpandMotion } from './motion'
 import { SettingsLayout, SettingsSwitch } from './SettingsLayout'
+import type { VersionInfo } from './UpdateAction'
 
 export function ApplicationSettings({ appearance, onOpenRepository, ...settings }: {
   platform: string
-  appVersion: ReactNode
-  coreVersion: ReactNode
+  appVersion: VersionInfo
+  coreVersion: VersionInfo
   general?: ReactNode
   onOpenRepository?(url: string): void
   aboutExtra?: ReactNode

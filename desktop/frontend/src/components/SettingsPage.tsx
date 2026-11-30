@@ -1,6 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import {
-  Button,
   Checkbox,
   MessageBar,
   MessageBarBody,
@@ -12,6 +11,7 @@ import {
   Switch,
   Tooltip,
 } from '@fluentui/react-components'
+import { Button } from 'sing-ui/button'
 import {
   Edit16Regular,
   QuestionCircle16Regular,
@@ -19,7 +19,6 @@ import {
 } from '@fluentui/react-icons'
 import * as Backend from '../api/backend'
 import { useApp } from '../state/AppContext'
-import { VersionRow } from 'sing-ui/update-action'
 import { ProductDialog } from 'sing-ui/dialog'
 import { ScrollArea } from './ScrollArea'
 import { ExpandMotion, PageMotion } from 'sing-ui/motion'
@@ -208,16 +207,18 @@ export default function SettingsPage({ showUwpModal, onOpenUwp, onCloseUwp, onOp
 
   return <>
       <ApplicationSettings platform="Windows"
-        appVersion={<VersionRow version={app.programLocalVer} update={app.programUpdatesEnabled ? {
+        appVersion={{ version: app.programLocalVer,
+          unavailableReason: app.initialized && !app.programUpdatesEnabled ? t('Update this build manually.') : undefined,
+          update: app.programUpdatesEnabled ? {
           kind: 'program', state: app.programUpdateState, progress: app.programDownloadProgress, remoteVersion: app.programRemoteVer,
           onCheck: () => void app.checkProgramUpdate(), onUpdate: onOpenChangelog, onRetry: () => void app.performProgramUpdate(),
           disabled: app.isChangingUpdateChannel || app.updateState === 'updating',
-        } : undefined} />}
-        coreVersion={<VersionRow version={app.coreExists ? app.localVer : null} update={{
+        } : undefined }}
+        coreVersion={{ version: app.coreExists ? app.localVer : null, update: {
           kind: 'kernel', state: app.updateState, progress: app.downloadProgress, remoteVersion: app.remoteVer,
           onCheck: () => void app.checkUpdate(), onUpdate: () => void app.performUpdate(), onRetry: () => void app.performUpdate(),
-          coreExists: app.coreExists, running: app.running, disabled: app.isChangingUpdateChannel || app.programUpdateState === 'updating',
-        }} />}
+          running: app.running, disabled: app.isChangingUpdateChannel || app.programUpdateState === 'updating',
+        } }}
         onOpenRepository={url => void Backend.BrowserOpenURL(url).catch(error => app.setErrorAlert(error instanceof Error ? error.message : String(error)))}
         aboutExtra={<>
           <SettingsSwitch label={t("Pre-release updates")} checked={app.preRelease} disabled={channelLocked} onChange={() => void app.handlePreReleaseToggle()} />

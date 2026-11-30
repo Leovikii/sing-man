@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import { Button } from '@fluentui/react-components'
+import { Button } from 'sing-ui/button'
 import type { DashboardStatus } from 'sing-ui'
 import { ServiceDashboard, type ServiceStatus } from 'sing-ui/service-shell'
 import { useLanguage } from 'sing-ui/language'

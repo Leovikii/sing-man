@@ -74,13 +74,6 @@ button.danger-icon-button:hover:not(:disabled) { color: var(--colorPaletteRedFor
 .mirror-edit { width: 0; overflow: hidden; opacity: 0; transition: width 250ms cubic-bezier(.55,.55,0,1), opacity 167ms linear; }
 .mirror-edit-open { width: calc(var(--ui-control) + var(--ui-gap-compact)); opacity: 1; }
 
-/* Fluent elevation tokens on public roots; keyboard focus keeps its own shadow. */
-:is(button.winbox-secondary-button, button.winbox-primary-button, button.winbox-danger-button):not(:disabled):not(:focus) { box-shadow: var(--shadow2); }
-:is(button.winbox-secondary-button, button.winbox-primary-button, button.winbox-danger-button):active:not(:disabled):not(:focus) { box-shadow: none; }
-@media (forced-colors: active) {
-  :is(button.winbox-secondary-button, button.winbox-primary-button, button.winbox-danger-button):not(:focus) { box-shadow: none; }
-}
-
 /* Official Octicons brand mark; inherit Fluent button state colors. */
 
 .winbox-admin-status { display: inline-flex; color: var(--colorNeutralForeground3); }

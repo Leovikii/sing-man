@@ -1,4 +1,4 @@
-import { Button } from '@fluentui/react-components'
+import { Button } from './Button'
 import { FolderOpen16Regular } from '@fluentui/react-icons'
 import { useEffect, useRef, useState } from 'react'
 import { HostError, type FrontendHost } from './host'

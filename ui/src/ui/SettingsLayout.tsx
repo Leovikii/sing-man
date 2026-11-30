@@ -1,6 +1,7 @@
 import { Option, Switch, type OptionProps, type SwitchProps } from '@fluentui/react-components'
 import { Color16Regular, Info16Regular, Settings16Regular } from '@fluentui/react-icons'
 import type { ReactNode } from 'react'
+import { VersionRow, type VersionInfo } from './UpdateAction'
 
 export function SettingsRow({ label, htmlFor, children }: { label: ReactNode; htmlFor?: string; children: ReactNode }) {
   return <div className="setting-row">
@@ -29,8 +30,8 @@ export function SettingsCard({ title, icon, action, children }: { title: string;
 export function SettingsLayout({ labels, platform, appVersion, coreVersion, general, appearance, aboutAction, aboutExtra, children, className = 'settings-page' }: {
   labels: { about: string; platform: string; appVersion: string; core: string; general: string; appearance: string }
   platform: string
-  appVersion: ReactNode
-  coreVersion: ReactNode
+  appVersion: VersionInfo
+  coreVersion: VersionInfo
   general?: ReactNode
   appearance: ReactNode
   aboutAction?: ReactNode
@@ -41,8 +42,8 @@ export function SettingsLayout({ labels, platform, appVersion, coreVersion, gene
   return <div className={`${className} settings-stack`}>
     <SettingsCard title={labels.about} icon={<Info16Regular aria-hidden="true" />} action={aboutAction}>
       <SettingsRow label={labels.platform}>{platform}</SettingsRow>
-      <SettingsRow label={labels.appVersion}>{appVersion}</SettingsRow>
-      <SettingsRow label={labels.core}>{coreVersion}</SettingsRow>
+      <VersionRow label={labels.appVersion} {...appVersion} />
+      <VersionRow label={labels.core} {...coreVersion} />
       {aboutExtra}
     </SettingsCard>
     {general && <SettingsCard title={labels.general} icon={<Settings16Regular aria-hidden="true" />}>{general}</SettingsCard>}

@@ -25,8 +25,6 @@ export function createAppearanceTheme(scheme: ColorScheme, dark: boolean, native
   const pressed = dark ? tint(accent, '#202020', .18) : ramp[50]
   const background = dark ? accent : ramp[70]
   const selected = dark ? tint(accent, '#202020', .10) : tint(ramp[70], ramp[60], .55)
-  const stroke = dark ? '#909090' : '#7c7c7c'
-  const strokeActive = dark ? '#a0a0a0' : '#6e6e6e'
   const micaCard = dark ? '#3a3a3a4c' : '#ffffff80'
   const semantic = (color: string) => dark ? color : brandRamp(color)[60]
 
@@ -53,10 +51,6 @@ export function createAppearanceTheme(scheme: ColorScheme, dark: boolean, native
       colorCompoundBrandStrokeHover: hover,
       colorCompoundBrandStrokePressed: pressed,
       colorNeutralBackgroundAlpha2: nativeMica ? micaCard : neutral.colorNeutralBackground2,
-      colorNeutralStroke1: stroke,
-      colorNeutralStroke1Hover: strokeActive,
-      colorNeutralStroke1Pressed: strokeActive,
-      colorNeutralStroke1Selected: strokeActive,
       colorNeutralStrokeAlpha: nativeMica ? dark ? '#00000019' : '#0000000f' : neutral.colorNeutralStroke2,
       colorNeutralStrokeAccessibleSelected: foreground,
       colorPaletteRedForeground1: semantic('#f38ba8'),

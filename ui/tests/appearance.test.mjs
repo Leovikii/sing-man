@@ -52,7 +52,9 @@ test('Mocha accents share two neutral palettes and meet contrast for text, bound
         assertContrast(theme.colorNeutralForeground1, control, 4.5, `${scheme} control ${state}`)
         assertContrast(theme[`colorBrandForegroundLink${state}`], control, 4.5, `${scheme} link ${state}`)
         assertContrast(theme.colorStrokeFocus2, control, 3, `${scheme} focus ${state}`)
-        assertContrast(theme[`colorNeutralStroke1${state}`], control, 3, `${scheme} control border ${state}`)
+        const [stroke, surface] = [theme[`colorNeutralStroke1${state}`], control].map(luminance).sort((a, b) => a - b)
+        assert.ok((surface + .05) / (stroke + .05) < 2, `${scheme} ordinary button stroke ${state}`)
+        assertContrast(theme[`colorNeutralStrokeAccessible${state === 'Selected' ? '' : state}`], control, 3, `${scheme} field border ${state}`)
       }
       for (const surface of [window, theme.colorNeutralBackground1, theme.colorNeutralBackground2]) {
         for (const ink of [theme.colorNeutralForeground1, theme.colorNeutralForeground2, theme.colorNeutralForeground3, theme.colorPaletteRedForeground1]) {
@@ -62,6 +64,7 @@ test('Mocha accents share two neutral palettes and meet contrast for text, bound
         assertContrast(theme.colorCompoundBrandBackground, surface, 3, `${scheme} selected control`)
       }
       assertContrast(theme.colorNeutralForegroundInverted, theme.colorCompoundBrandBackground, 3, `${scheme} switch thumb`)
+      assertContrast(theme.colorBrandForeground1, theme.colorNeutralBackground1, 3, `${scheme} selected mode marker`)
       for (const state of ['', 'Hover', 'Pressed']) {
         assertContrast(theme.colorNeutralForegroundStaticInverted, theme[`colorStatusDangerBackground3${state}`], 4.5, `delete ${state}`)
       }

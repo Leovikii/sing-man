@@ -147,7 +147,7 @@ const fixture = (scenario, dashboardUrl, systemLanguage = 'en') => {
   const emit = (event, payload) => window.__TAURI_INTERNALS__.invoke('plugin:event|emit', { event, payload })
   const calls = []
   const profileMutations = []
-  const version = '3.0.1-test.19'
+  const version = '3.0.1-test.22'
   const addIds = []
   window.desktopTest = { calls, emit, profileMutations, addIds, state }
   mockWindows('main')
@@ -208,7 +208,10 @@ const fixture = (scenario, dashboardUrl, systemLanguage = 'en') => {
           await new Promise(resolve => { window.desktopTest.finishCheck = resolve })
           return { version: '3.0.1', changelog: '## New in Sing Man\n\n' + 'Release notes fixture.\n\n'.repeat(20) }
         }
-        if (scenario === 'manual-app-update' && !window.desktopTest.newVersion) throw new Error('Update check failed')
+        if (scenario === 'manual-app-update') {
+          if (window.desktopTest.holdCheck) await new Promise(resolve => { window.desktopTest.finishCheck = resolve })
+          if (!window.desktopTest.newVersion) throw new Error('Update check failed')
+        }
         return window.desktopTest.newVersion ? { version: '3.0.1', changelog: '' } : { version, changelog: '' }
       }
       case 'update_program':
@@ -654,7 +657,7 @@ try {
       await modeGroup.and(page.locator('[aria-busy="true"][data-selected="1"]')).waitFor()
       await page.keyboard.press('ArrowRight')
       await page.waitForFunction(() => window.desktopTest.state.tunMode)
-      await modeGroup.and(page.locator('[data-selected="1"]')).waitFor()
+      await modeGroup.and(page.locator('[data-selected="1"]:not([aria-busy="true"])')).waitFor()
       assert(await modeGroup.getByRole('radio', { name: 'TUN' }).isChecked())
       assert(await surface.evaluate(node => node.isConnected))
       assert.equal(await page.evaluate(() => window.quickProfileChanges), 0, 'mode switches leave profile controls untouched')
@@ -662,12 +665,22 @@ try {
       const slider = await modeGroup.evaluate(node => {
         const style = getComputedStyle(node, '::before')
         const [first, second] = [...node.querySelectorAll('.service-mode-label')].map(label => label.getBoundingClientRect())
-        return { duration: parseFloat(style.transitionDuration), x: new DOMMatrix(style.transform).m41, width: parseFloat(style.width), first, second }
+        return { duration: parseFloat(style.transitionDuration), x: new DOMMatrix(style.transform).m41, width: parseFloat(style.width),
+          border: style.borderTopWidth, shadow: style.boxShadow, marker: style.backgroundImage, first, second }
       })
       assert(slider.duration < 0.001)
       assert(Math.abs(slider.second.left - slider.first.right - 4) < 1)
       assert(Math.abs(slider.x - (slider.second.left - slider.first.left)) < 1)
       assert(Math.abs(slider.width - slider.second.width) < 1)
+      assert.equal(slider.border, '0px')
+      assert.notEqual(slider.shadow, 'none')
+      assert.match(slider.marker, /^linear-gradient\(/)
+      await page.emulateMedia({ forcedColors: 'active' })
+      assert(await modeGroup.evaluate(node => {
+        const style = getComputedStyle(node, '::before')
+        return style.forcedColorAdjust === 'none' && style.backgroundImage === 'none' && style.boxShadow === 'none'
+      }))
+      await page.emulateMedia({ forcedColors: 'none' })
       await page.emulateMedia({ reducedMotion: 'no-preference' })
       assert.equal(await modeGroup.evaluate(node => getComputedStyle(node, '::before').transitionDuration), '0.25s')
       await page.emulateMedia({ reducedMotion: 'reduce' })
@@ -698,7 +711,7 @@ try {
   await review.getByRole('button', { name: 'Settings', exact: true }).click()
   await review.getByRole('tab', { name: 'Application', exact: true }).click()
   const reviewVersion = review.locator('.setting-row').filter({ hasText: 'App version' })
-  await reviewVersion.getByText('3.0.1-test.19', { exact: true }).waitFor()
+  await reviewVersion.getByText('3.0.1-test.22', { exact: true }).waitFor()
   assert.equal(await review.evaluate(() => window.desktopTest.calls.includes('check_program_update')), false)
   await review.close()
   console.log('PASS standalone review displays the application version without an update check')
@@ -779,7 +792,7 @@ try {
     await modeGroup.getByRole('radio', { name: 'Proxy' }).press('ArrowRight')
     const saving = modeGroup.and(modePage.locator('[aria-busy="true"][data-selected="1"]'))
     await saving.waitFor()
-    assert.equal(await saving.evaluate(node => getComputedStyle(node, '::before').borderTopStyle), 'solid')
+    assert.notEqual(await saving.evaluate(node => getComputedStyle(node, '::before').boxShadow), 'none')
     assert(await start.isEnabled() && await power.isEnabled(), 'power controls stay usable during a stopped mode save')
     await modePage.waitForFunction(() => typeof window.desktopTest.finishModeSave === 'function')
     if (launch === 'switch') await power.click()
@@ -977,7 +990,7 @@ try {
   await update.getByRole('button', { name: 'Service controls' }).click()
   await update.getByRole('button', { name: 'Settings', exact: true }).click()
   await update.getByRole('tab', { name: 'Application', exact: true, selected: true }).waitFor()
-  await update.getByRole('button', { name: 'View update' }).click()
+  await update.getByRole('button', { name: 'View update 3.0.1', exact: true }).click()
   await versionDialog.getByRole('button', { name: 'Update now' }).click()
   await update.getByRole('progressbar', { name: 'Application download' }).waitFor()
   await update.waitForFunction(() => typeof window.desktopTest.finishInstall === 'function')
@@ -986,13 +999,22 @@ try {
   await update.getByRole('button', { name: 'Retry', exact: true }).waitFor()
   assert.equal(await update.getByRole('button', { name: 'Dismiss error' }).count(), 0)
   const kernelRow = update.locator('.setting-row').filter({ hasText: 'Kernel version' })
-  await kernelRow.getByRole('button', { name: 'Check', exact: true }).click()
-  await kernelRow.getByRole('button', { name: 'Update', exact: true }).click()
+  const checkKernel = kernelRow.getByRole('button', { name: 'Check for updates', exact: true })
+  await checkKernel.click()
+  await kernelRow.getByRole('button', { name: 'Update to v1.15.0', exact: true }).click()
   await kernelRow.getByRole('progressbar', { name: 'Kernel download' }).waitFor()
   assert.equal(await update.getByRole('dialog').count(), 0)
   await update.waitForFunction(() => typeof window.desktopTest.finishKernel === 'function')
   await update.evaluate(() => window.desktopTest.finishKernel())
   await kernelRow.getByText('1.15.0', { exact: true }).waitFor()
+  await checkKernel.click()
+  const latestKernel = kernelRow.getByRole('button', { name: 'Latest', exact: true })
+  await latestKernel.waitFor()
+  assert.equal(await kernelRow.locator('.version-details > [role="status"]').getAttribute('class'), 'version-announcement')
+  const kernelChecks = () => update.evaluate(() => window.desktopTest.calls.filter(call => call === 'check_update').length)
+  const beforeRecheck = await kernelChecks()
+  await latestKernel.press('Enter')
+  assert.equal(await kernelChecks(), beforeRecheck + 1)
   await update.close()
 
   const manualUpdate = await openScenario('manual-app-update', { width: 1040, height: 720 })
@@ -1000,10 +1022,28 @@ try {
   await manualUpdate.getByRole('button', { name: 'Settings', exact: true }).click()
   await manualUpdate.getByRole('tab', { name: 'Application', exact: true }).click()
   const appRow = manualUpdate.locator('.setting-row').filter({ hasText: 'App version' })
-  await appRow.getByRole('button', { name: 'Check', exact: true }).click()
+  const checkApp = appRow.getByRole('button', { name: 'Check for updates', exact: true })
+  const checkCalls = () => manualUpdate.evaluate(() => window.desktopTest.calls.filter(call => call === 'check_program_update').length)
+  await checkApp.waitFor()
+  const checksBefore = await checkCalls()
+  const checkWidth = (await checkApp.boundingBox()).width
+  await manualUpdate.evaluate(() => { window.desktopTest.holdCheck = true })
+  await checkApp.press('Enter')
+  const checking = appRow.getByRole('button', { name: 'Checking…', exact: true })
+  await checking.and(manualUpdate.locator(':focus[aria-busy="true"][aria-disabled="true"]')).waitFor()
+  assert.equal((await checking.boundingBox()).width, checkWidth)
+  await checking.press('Enter')
+  assert.equal(await checkCalls(), checksBefore + 1)
+  await manualUpdate.evaluate(() => { window.desktopTest.holdCheck = false; window.desktopTest.finishCheck() })
   await appRow.getByText('Update check failed', { exact: true }).waitFor()
+  const retryApp = appRow.getByRole('button', { name: 'Retry', exact: true })
+  await retryApp.and(manualUpdate.locator(':focus')).waitFor()
+  const [summary, status, retry] = await Promise.all([
+    appRow.locator('.version-summary').boundingBox(), appRow.getByRole('status').boundingBox(), retryApp.boundingBox(),
+  ])
+  assert(Math.abs(summary.y - retry.y) <= 1 && status.y >= summary.y + summary.height)
   await manualUpdate.evaluate(() => { window.desktopTest.newVersion = true })
-  await appRow.getByRole('button', { name: 'Retry', exact: true }).click()
+  await retryApp.click()
   await manualUpdate.getByRole('dialog', { name: 'Update Sing Man' }).getByText('Release notes unavailable').waitFor()
   await manualUpdate.close()
   console.log('PASS automatic and manual app update prompts, dialog sequencing, deferral, progress and in-page kernel update')

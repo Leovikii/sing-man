@@ -1,4 +1,5 @@
-import { Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, DialogTrigger, Button } from '@fluentui/react-components'
+import { Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, DialogTrigger } from '@fluentui/react-components'
+import { Button } from './Button'
 import { Dismiss16Regular } from '@fluentui/react-icons'
 import { useLayoutEffect, useRef, type ReactNode } from 'react'
 import { useVisualViewport } from './useVisualViewport'

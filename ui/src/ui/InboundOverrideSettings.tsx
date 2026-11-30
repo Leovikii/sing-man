@@ -1,4 +1,4 @@
-import { Button } from '@fluentui/react-components'
+import { Button } from './Button'
 import { Edit16Regular } from '@fluentui/react-icons'
 import type { ReactNode } from 'react'
 import type { InboundOverrideState } from './host'

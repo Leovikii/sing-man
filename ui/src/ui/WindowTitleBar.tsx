@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
-import { Button, Tooltip } from '@fluentui/react-components'
+import { Tooltip } from '@fluentui/react-components'
+import { Button } from './Button'
 import { Dismiss16Regular, Square16Regular, SquareMultiple16Regular, Subtract16Regular } from '@fluentui/react-icons'
 import logo from '../assets/sing-man.svg'
 import './window-title-bar.css'

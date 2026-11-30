@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/frontend.tsx",
+    "./button": "./src/ui/Button.tsx",
     "./theme": "./src/ui/theme.ts",
     "./appearance": "./src/ui/AppearanceProvider.tsx",
     "./preferences": "./src/ui/useAppearance.ts",

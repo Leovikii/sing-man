@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | Windows 和共享 UI 初版 | 已完成评审 | `dev` 基线 `004f71a`，Windows `3.0.1-test.19`。已记录前端生产构建、测试及 Edge 回归。正式 NSIS 安装和升级另行验收。 [评审记录](../desktop/README.md#评审版验证记录) |
 | OpenWrt 脚本 | 已实现 | `sm.sh` 已实现上游 APK、配置更新、原生启停、自启及回滚，并有 OpenWrt 测试。行为及用例作为服务端迁移基线。 [脚本实现](../shell/src/modules/sb_openwrt.sh) · [脚本测试](../shell/tests/openwrt.sh) |
-| OpenWrt WebUI | 测试版 | `0.1.0-test.12` 面向 OpenWrt 25.12.6 x86_64 QEMU，复用桌面配置组件并支持多档案。正式支持范围随后按参考路由器和固件验证。 [安装与构建](../server/README.md) |
+| OpenWrt WebUI | 测试版 | `0.1.0-test.14` 已通过签名更新部署到 OpenWrt 25.12.6 x86_64 QEMU。Edge 实测英文 `1040×720` 鼠标与中文 `320×520` 触控，验证了检查中和已是最新版切换时的按钮尺寸、版本行高度和再次检查。正式支持范围随后按参考路由器和固件验证。 [安装与构建](../server/README.md) |
 | Linux x64 通用构建 | 测试产物已构建 | `linux/amd64` 静态可执行文件在 Debian 运行版本命令，与 OpenWrt APK 内的可执行文件逐字节一致。 |
 | Debian 服务 | 后续 | 同期确定宿主接口、状态目录和二进制构建。Debian 接入时补 `systemd`、`journalctl`、安装流程和实机集成验收。 |
 

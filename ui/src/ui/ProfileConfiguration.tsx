@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState, type ComponentProps, type FormEvent, type ReactNode } from 'react'
-import { Button, Dropdown, Field, Input, MessageBar, MessageBarBody, Spinner } from '@fluentui/react-components'
+import { Dropdown, Field, Input, MessageBar, MessageBarBody, Spinner } from '@fluentui/react-components'
+import { Button } from './Button'
 import { Code16Regular, DocumentSettings16Regular } from '@fluentui/react-icons'
 import { ConfigurationContent } from './ConfigurationContent'
 import { configAddress, type FrontendHost, type HostProfile, type ProfileCommand } from './host'
