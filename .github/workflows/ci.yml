@@ -214,7 +214,7 @@ jobs:
           "
 
   main-gate:
-    name: Main branch gate
+    name: ${{ github.event_name == 'pull_request' && 'Main branch gate' || 'Development gate' }}
     if: always() && github.event_name == 'pull_request'
     needs: [changes, windows-tests, windows-package, server, shell, shell-compatibility]
     runs-on: ubuntu-24.04
