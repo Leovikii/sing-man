@@ -1,7 +1,6 @@
 # Shared release selection, download and verification.
 DEFAULT_MIRROR='https://gh-proxy.org'
-RELEASE_REPO='https://github.com/Leovikii/sing-man/releases/download'
-RELEASE_API='https://api.github.com/repos/Leovikii/sing-man/releases'
+SCRIPT_DOWNLOADS='https://raw.githubusercontent.com/Leovikii/sing-man/main/shell/downloads'
 
 die() { printf '%s\n' "$*" >&2; exit 1; }
 download() {
@@ -45,12 +44,7 @@ valid_version() {
     printf '%s\n' "$1" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(alpha|beta|rc)\.(0|[1-9][0-9]*))?$'
 }
 
-select_version() {
-    endpoint="$RELEASE_API/latest"
-    [ "$channel" = stable ] || endpoint="$RELEASE_API?per_page=20"
-    github_download "$endpoint" "$tmp/releases.json" 12 || return "$?"
-    [ -s "$tmp/releases.json" ] || return 1
-    if ! version=$(jq -r --arg asset "$1" --arg installed "$2" --arg channel "$channel" '
+version_order='
         def decimal:
             select(length > 0 and (. == "0" or (startswith("0") | not))
                 and (explode | all(.[]; . >= 48 and . <= 57))) | tonumber;
@@ -62,19 +56,7 @@ select_version() {
               else ($parts[1] | split(".")) as $pre | select($pre | length == 2)
                 | {alpha: 0, beta: 1, rc: 2}[$pre[0]] as $stage | select($stage != null)
                 | ($pre[1] | decimal) as $number | $base + [$stage, $number]
-              end;
-        (if type == "array" then . elif type == "object" and has("tag_name") then [.] else error("invalid release response") end)
-        | map(select(.draft == false and ($channel != "stable" or .prerelease == false)
-            and any(.assets[]; .name == $asset))
-            | .tag_name | select(startswith("v")) | ltrimstr("v")
-            | select($channel != "stable" or (contains("-") | not))
-            | . as $version | {version: $version, order: order}
-            | select($installed == "" or .order > ($installed | order)))
-        | max_by(.order) | .version // empty
-    ' "$tmp/releases.json"); then return 1; fi
-    [ -n "$version" ] || return 4
-    valid_version "$version"
-}
+              end;'
 
 verify_manifest() {
     if [ "$platform" = openwrt ]; then
@@ -103,8 +85,8 @@ read_manifest() {
 download_manifest() {
     manifest="$tmp/$1.manifest"
     signature="$manifest.sig"
-    github_download "$base/$1.manifest" "$manifest" &&
-        github_download "$base/$1.manifest.sig" "$signature"
+    github_download "${2:-$base}/$1.manifest" "$manifest" &&
+        github_download "${2:-$base}/$1.manifest.sig" "$signature"
 }
 
 verify_package() {
@@ -118,9 +100,16 @@ script_version() {
 }
 
 stage_script_update() {
+    base="$SCRIPT_DOWNLOADS"
+    version=''
     download_manifest "$1" || die 'Could not download the script manifest.'
     verify_manifest "$manifest" "$signature" || die 'Invalid script signature.'
     read_manifest "$manifest" any && [ "$name" = "$1" ] || die 'Invalid script manifest.'
+    version=$release
+    valid_version "$version" || die 'Invalid script version.'
+    newer=$(jq -n --arg installed "$3" --arg candidate "$version" "$version_order"'
+        ($candidate | order) > ($installed | order)') || die 'Could not compare script versions.'
+    [ "$newer" = true ] || return 4
     github_download "$base/$1" "$tmp/script" || die 'Could not download the script.'
     verify_package "$tmp/script" && "$2" -n "$tmp/script" || die 'Invalid script download.'
     [ "$(script_version "$tmp/script")" = "$version" ] || die 'Script version does not match its manifest.'

@@ -31,11 +31,9 @@ pnpm --filter sing-man-server build
 cp ui/preferences.defaults.json server/assets/dist/
 GOOS=linux GOARCH=amd64 GOAMD64=v1 CGO_ENABLED=0 go -C server build \
     -trimpath -ldflags="-s -w -X main.version=$version" -o "$staging/sing-man" ./cmd/sing-man
-bash shell/build.sh
 
 pack="$root/server/packaging/openwrt"
 install -D -m 0755 "$staging/sing-man" "$staging/apk/usr/bin/sing-man"
-install -D -m 0755 "$root/shell/sm.sh" "$staging/apk/usr/libexec/sing-man/sm.sh"
 for service in sing-man sing-man-worker sing-man-core-boot; do
     install -D -m 0755 "$pack/$service.init" "$staging/apk/etc/init.d/$service"
 done
@@ -48,7 +46,7 @@ asset=sing-man-openwrt-x86_64.apk
     sh -c 'chown -R 0:0 "$1" && shift && exec "$@"' sh "$staging/apk" \
     "$apk" mkpkg --info "name:sing-man" --info "version:$apk_version" --info "arch:x86_64" \
     --info "description:Sing Man management server" --info "license:GPL-3.0-or-later" \
-    --info "url:https://github.com/Leovikii/sing-man" --info "depends:bash curl ca-bundle jq flock coreutils-timeout" \
+    --info "url:https://github.com/Leovikii/sing-man" --info "depends:ca-bundle flock" \
     --script "post-install:$pack/post-install.sh" --script "post-upgrade:$pack/post-install.sh" \
     --files "$staging/apk" --output "$output/$asset"
 pack="$root/server/packaging/debian"
@@ -76,13 +74,10 @@ dpkg-deb --root-owner-group --build "$staging/deb" "$output/sing-man-debian-amd6
 install -m 0644 LICENSE "$staging/LICENSE"
 printf '%s\n' "$version" > "$staging/VERSION"
 tar -czf "$output/sing-man-linux-x64.tar.gz" -C "$staging" sing-man LICENSE VERSION
-install -m 0755 "$root/server/packaging/install-sing-man.sh" "$output/install-sing-man.sh"
-install -m 0755 "$root/shell/sm.sh" "$output/sm.sh"
-for asset in sing-man-openwrt-x86_64.apk sing-man-debian-amd64.deb sing-man-linux-x64.tar.gz install-sing-man.sh sm.sh; do
+for asset in sing-man-openwrt-x86_64.apk sing-man-debian-amd64.deb sing-man-linux-x64.tar.gz; do
     arch=x86_64
     [[ "$asset" == *.deb ]] && arch=amd64
     [[ "$asset" == *.tar.gz ]] && arch=x64
-    [[ "$asset" == *.sh ]] && arch=any
     digest=$(sha256sum "$output/$asset")
     printf '%s %s %s %s %s\n' "$version" "$arch" "$asset" "${digest%% *}" \
         "$(stat -c %s "$output/$asset")" > "$output/$asset.manifest"

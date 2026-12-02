@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.0-alpha.5
+
+- Publishes only the Windows, Debian and OpenWrt installers. Update metadata and standalone scripts are available from the repository.
+- Runs OpenWrt kernel management directly in the server application.
+- Upgrade from Alpha 4 by manually installing Alpha 5 once. On Debian and OpenWrt, download the current installer from the repository and run `sh install-sing-man.sh install --version 0.1.0-alpha.5`.
+
 ## 0.1.0-alpha.4
 
 - Adds an interactive server installer with stable and preview channels and signed self-updates.

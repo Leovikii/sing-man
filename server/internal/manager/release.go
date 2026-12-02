@@ -26,6 +26,7 @@ import (
 
 const releaseRepository = "https://github.com/Leovikii/sing-man/releases/download/"
 const releaseAPI = "https://api.github.com/repos/Leovikii/sing-man/releases"
+const releaseMetadata = "https://raw.githubusercontent.com/Leovikii/sing-man/release-metadata/releases/"
 const trustedReleaseKey = ConfigDir + "/release.pub"
 const maxReleasePackage = 64 << 20
 
@@ -287,10 +288,23 @@ func fetchRelease(ctx context.Context, current, expected, mirror, directory stri
 	}
 	asset := platform.Asset(arch) + ".manifest"
 	name := filepath.Join(directory, "release.manifest")
-	if err := releaseDownload(ctx, client, base+asset, name, 4096); err != nil {
+	metadata := base
+	origin := base
+	if mirror != "" {
+		origin = strings.TrimPrefix(base, strings.TrimRight(mirror, "/")+"/")
+	}
+	tag := ""
+	if path, ok := strings.CutPrefix(origin, releaseRepository); ok {
+		tag = strings.TrimSuffix(path, "/")
+		metadata = releaseMetadata + path
+		if mirror != "" {
+			metadata = strings.TrimRight(mirror, "/") + "/" + metadata
+		}
+	}
+	if err := releaseDownload(ctx, client, metadata+asset, name, 4096); err != nil {
 		return release{}, err
 	}
-	if err := releaseDownload(ctx, client, base+asset+".sig", name+".sig", 4096); err != nil {
+	if err := releaseDownload(ctx, client, metadata+asset+".sig", name+".sig", 4096); err != nil {
 		return release{}, err
 	}
 	record, err := verifyManifest(ctx, name, name+".sig", arch)
@@ -298,13 +312,19 @@ func fetchRelease(ctx context.Context, current, expected, mirror, directory stri
 	if err != nil {
 		return release{}, err
 	}
-	if (expected != "" && record.Version != expected) || (strings.HasPrefix(base, releaseRepository) && base != releaseRepository+"v"+record.Version+"/") {
+	if (expected != "" && record.Version != expected) || (tag != "" && tag != "v"+record.Version) {
 		return release{}, errors.New("unexpected signed release version")
 	}
-	if expected == "" {
+	if expected == "" && tag != "" {
 		var notes strings.Builder
-		if releaseRead(ctx, client, base+"release-notes.txt", 32<<10, &notes) == nil {
-			record.Notes = strings.TrimSpace(notes.String())
+		if releaseRead(ctx, client, releaseAPI+"/tags/"+tag, 2<<20, &notes) == nil {
+			var details struct {
+				releaseCandidate
+				Body string `json:"body"`
+			}
+			if json.Unmarshal([]byte(notes.String()), &details) == nil && details.Tag == tag && !details.Draft {
+				record.Notes = strings.TrimSpace(details.Body)
+			}
 		}
 	}
 	return record, err

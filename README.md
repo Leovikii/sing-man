@@ -17,29 +17,29 @@ For Debian and OpenWrt.
 **Direct**
 
 ```sh
-wget -O install-sing-man.sh https://raw.githubusercontent.com/Leovikii/sing-man/main/server/packaging/install-sing-man.sh && sh install-sing-man.sh
+wget -O install-sing-man.sh https://raw.githubusercontent.com/Leovikii/sing-man/main/shell/downloads/install-sing-man.sh && sh install-sing-man.sh
 ```
 
 **CDN**
 
 ```sh
-wget -O install-sing-man.sh https://cdn.jsdelivr.net/gh/Leovikii/sing-man@main/server/packaging/install-sing-man.sh && sh install-sing-man.sh
+wget -O install-sing-man.sh https://cdn.jsdelivr.net/gh/Leovikii/sing-man@main/shell/downloads/install-sing-man.sh && sh install-sing-man.sh
 ```
 
 [Installation and setup](docs/SERVER.md)
 
 ### Bash toolkit
 
-For Debian and OpenWrt 25+ (APK). [Requirements](docs/SHELL.md)
+For Debian and OpenWrt 25+ (APK). [Requirements](shell/README.md#bash-toolkit)
 
 **Direct**
 
 ```sh
-wget -O sm.sh https://raw.githubusercontent.com/Leovikii/sing-man/main/shell/sm.sh && bash sm.sh
+wget -O sm.sh https://raw.githubusercontent.com/Leovikii/sing-man/main/shell/downloads/sm.sh && bash sm.sh
 ```
 
 **CDN**
 
 ```sh
-wget -O sm.sh https://cdn.jsdelivr.net/gh/Leovikii/sing-man@main/shell/sm.sh && bash sm.sh
+wget -O sm.sh https://cdn.jsdelivr.net/gh/Leovikii/sing-man@main/shell/downloads/sm.sh && bash sm.sh
 ```

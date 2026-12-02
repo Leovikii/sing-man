@@ -18,7 +18,6 @@ const Init = "/etc/init.d/sing-box"
 const UCI = "/etc/config/sing-box"
 const BootInit = "/etc/init.d/sing-man-core-boot"
 const LockFile = "/var/lock/sm-manager.lock"
-const CoreWorker = "/usr/libexec/sing-man/sm.sh"
 
 type Core struct {
 	Version string
@@ -104,11 +103,29 @@ func allowsStart(ctx context.Context) bool {
 
 func Action(ctx context.Context, action string) error {
 	switch action {
-	case "start", "restart", "enable", "stop", "disable":
-		return do(ctx, CoreWorker, "--openwrt-worker", "service", action)
+	case "start", "restart", "enable":
+		if err := do(ctx, "/sbin/uci", "-q", "export", "sing-box"); err != nil {
+			return err
+		}
+		if !allowsStart(ctx) {
+			// A manual start must not restore boot links disabled through UCI.
+			if action != "enable" {
+				if err := do(ctx, Init, "disable"); err != nil {
+					return err
+				}
+			}
+			if err := do(ctx, "/sbin/uci", "set", "sing-box.main.enabled=1"); err != nil {
+				return err
+			}
+			if err := do(ctx, "/sbin/uci", "commit", "sing-box"); err != nil {
+				return err
+			}
+		}
+	case "stop", "disable":
 	default:
 		return errors.New("invalid service action")
 	}
+	return do(ctx, Init, action)
 }
 
 func Status(ctx context.Context) (int, error) {

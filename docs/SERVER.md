@@ -6,27 +6,13 @@ The preview targets OpenWrt 25.12.6 x86_64 and Debian 13 amd64. Sing Man serves 
 
 ### Install over SSH
 
-Start the [installer](../README.md#webui-installer) and choose **Install or repair**. The menu also updates or uninstalls Sing Man and updates the installer itself. It starts in the stable channel. Choose **Change update channel** to include previews. When no stable release is available, the installer asks before installing a preview.
+Download the [WebUI installer](https://raw.githubusercontent.com/Leovikii/sing-man/main/shell/downloads/install-sing-man.sh) and choose **Install or repair**. [Installer options](../shell/README.md#webui-installer)
 
-Choose direct or accelerated GitHub downloads in the installer. You can enter a custom HTTPS relay that accepts the full GitHub URL as its path. Debian installs sing-box from a signed APT source. OpenWrt verifies the upstream APK against the signed Sing Man release manifest and uses its own package feeds for dependencies.
-
-Confirm the management IP and HTTPS port (default `8443`), then enter the administrator password twice. Open the printed HTTPS URL and verify the generated certificate against `/etc/sing-man/https.crt`. For unattended setup, pass `--bind 192.168.1.1:9443 --password-stdin` and supply the password on standard input. If sing-box installation fails, the installer still sets up the panel. Rerun the same command to retry. The installer keeps existing panel settings and existing sing-box installations. An installed core waits for a valid configuration before you start it.
+Confirm the management IP and HTTPS port (default `8443`), then enter the administrator password twice. Open the printed HTTPS URL and verify the generated certificate against `/etc/sing-man/https.crt`. If sing-box installation fails, the installer still sets up the panel. Rerun the same command to retry. The installer keeps existing panel settings and existing sing-box installations. An installed core waits for a valid configuration before you start it.
 
 ### Install packages manually
 
-Download the appropriate package and `SHA256SUMS` from the official release. In the download directory, verify only the package you are installing and run its package manager command as root.
-
-```sh
-# Debian
-grep '  sing-man-debian-amd64.deb$' SHA256SUMS | sha256sum -c - &&
-  apt install ./sing-man-debian-amd64.deb
-
-# OpenWrt
-grep '  sing-man-openwrt-x86_64.apk$' SHA256SUMS | sha256sum -c - &&
-  apk add --allow-untrusted ./sing-man-openwrt-x86_64.apk
-```
-
-The OpenWrt flag applies to this local file because the release signature is carried in a separate manifest. To verify the signature before installing, put the package and its `.manifest` and `.manifest.sig` in one directory, then run `sh install-sing-man.sh install --file PACKAGE`, replacing `PACKAGE` with the local filename. This also records the verified package for WebUI rollback. For a package installed directly, run `sh install-sing-man.sh setup` and enable startup using the commands below. The panel can run without `release.pub`. To enable WebUI application updates, use the verified installer to register both the release key and the current rollback package.
+Download the package for your platform from [GitHub Releases](https://github.com/Leovikii/sing-man/releases) and the corresponding `.manifest` and `.manifest.sig` from its version directory under `releases/` in the [release-metadata branch](https://github.com/Leovikii/sing-man/tree/release-metadata/releases). Put the three files in one directory and run `sh install-sing-man.sh install --file PACKAGE` as root, replacing `PACKAGE` with the local filename. The installer verifies the signature and package contents and records a copy for WebUI rollback.
 
 Install or adopt sing-box in the WebUI after manual package installation. If Debian has no sing-box candidate, configure the signed SagerNet APT source first. [SagerNet package instructions](https://sing-box.sagernet.org/installation/package-manager/)
 

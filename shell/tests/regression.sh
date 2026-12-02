@@ -61,7 +61,7 @@ test_single_instance_lock() {
 
 test_semver_ordering() {
     # shellcheck source=../src/lib/version.sh
-    source "$ROOT_DIR/shell/src/lib/version.sh"
+    source "$ROOT_DIR/shell/common/version.sh"
 
     version::is_valid "3.2.8-beta.1" || return 1
     version::is_prerelease "3.2.8-rc.1" || return 1

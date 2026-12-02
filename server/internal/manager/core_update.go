@@ -101,11 +101,8 @@ func coreLatest(ctx context.Context, channel string) (string, error) {
 		}
 		return "", errors.New("no sing-box candidate in the configured APT sources")
 	case "upstream":
-		data, err := platform.Run(ctx, openwrt.CoreWorker, "--openwrt-worker", "check")
-		if err != nil {
-			return "", errors.New("upstream release unavailable")
-		}
-		return strings.TrimSpace(string(data)), nil
+		record, err := fetchUpstreamCore(ctx, "")
+		return record.Version, err
 	case "repository":
 		if err := apk(ctx, "update"); err != nil {
 			return "", errors.New("OpenWrt repositories unavailable")
@@ -185,8 +182,12 @@ func fetchCore(ctx context.Context, channel, version, directory string) (string,
 	}
 	if channel == "upstream" {
 		file := filepath.Join(directory, "sing-box.apk")
-		if err := commandOK(ctx, openwrt.CoreWorker, "--openwrt-worker", "download", version, file); err != nil {
-			return "", errors.New("upstream core APK download or verification failed")
+		record, err := fetchUpstreamCore(ctx, version)
+		if err != nil {
+			return "", err
+		}
+		if err := record.download(ctx, file); err != nil {
+			return "", fmt.Errorf("upstream core APK: %w", err)
 		}
 		return file, nil
 	}

@@ -5,6 +5,9 @@
 *.yaml text eol=lf
 *.md text eol=lf
 /VERSION text eol=lf
+shell/**/VERSION text eol=lf
+shell/downloads/*.manifest text eol=lf
+shell/downloads/*.manifest.sig text eol=lf
 server/packaging/debian/* text eol=lf
 server/packaging/release.pub text eol=lf
 server/packaging/*.manifest text eol=lf

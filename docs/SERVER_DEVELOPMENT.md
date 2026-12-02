@@ -2,6 +2,10 @@
 
 OpenWrt 用 procd，Debian 用 systemd。两者共用 Go 程序、浏览器和 SSH 入口。`cmd/sing-man` 组装 CLI，`internal/server` 管理 HTTPS、会话及面板代理，`internal/manager` 管理设备状态及任务，`internal/platform` 封装系统操作。 [构建和测试](DEVELOPMENT.md#服务端)
 
+## 独立脚本边界
+
+OpenWrt 的内核版本检查、官方 APK 下载与校验由服务端 Go 实现，服务控制由 Go 平台适配器调用原生 procd、UCI 和 ubus。服务端的构建、包内容和运行均不得依赖 `sm.sh`、其源码或任何由其源码生成的 worker。验收时，在未安装两份独立下载脚本的设备上完成 WebUI 和 CLI 的内核维护操作。 [脚本说明](../shell/README.md#bash-toolkit)
+
 ## 权限与访问
 
 - 无特权的 `serve` 经受限 Unix socket 调用特权 `worker`。校验 socket 权限、对端身份及固定消息类型。原生命令使用固定程序和独立参数，设置超时。SSH 与 WebUI 的写入走同一操作和设备锁。

@@ -7,6 +7,9 @@ import { preview } from 'vite'
 
 const { chromium } = createRequire(import.meta.url)(process.argv[2] || 'playwright-core')
 const scenarios = ['ready', 'empty', 'missing', 'recovery', 'replacement']
+const { version: appVersion } = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
+const [major, minor, patch] = appVersion.split('-')[0].split('.').map(Number)
+const updateVersion = `${major}.${minor}.${patch + 1}`
 
 async function expectServiceDimensions(sheet, controlHeight, width) {
   const sizes = await sheet.evaluate(element => {
@@ -123,7 +126,7 @@ async function selectAppearance(page, provider) {
   assert.equal(palettes.size, 2)
 }
 
-const fixture = (scenario, dashboardUrl, systemLanguage = 'en') => {
+const fixture = (scenario, dashboardUrl, systemLanguage, version, updateVersion) => {
   const profiles = scenario === 'empty' ? [] : [{ id: 'home', name: 'Home profile with a long name that must fit a narrow desktop window', url: 'https://example.invalid/home' }]
   if (scenario === 'ready') profiles.push({ id: 'other', name: 'Other profile', url: 'https://example.invalid/other' })
   if (scenario === 'replacement') profiles.push(...Array.from({ length: 32 }, (_, index) => ({
@@ -151,7 +154,6 @@ const fixture = (scenario, dashboardUrl, systemLanguage = 'en') => {
   const emit = (event, payload) => window.__TAURI_INTERNALS__.invoke('plugin:event|emit', { event, payload })
   const calls = []
   const profileMutations = []
-  const version = '0.1.0-alpha.4'
   const addIds = []
   window.desktopTest = { calls, emit, profileMutations, addIds, state }
   mockWindows('main')
@@ -210,13 +212,13 @@ const fixture = (scenario, dashboardUrl, systemLanguage = 'en') => {
       case 'check_program_update': {
         if (scenario === 'app-update') {
           await new Promise(resolve => { window.desktopTest.finishCheck = resolve })
-          return { version: '0.1.0-alpha.5', changelog: '## New in Sing Man\n\n' + 'Release notes fixture.\n\n'.repeat(20) }
+          return { version: updateVersion, changelog: '## New in Sing Man\n\n' + 'Release notes fixture.\n\n'.repeat(20) }
         }
         if (scenario === 'manual-app-update') {
           if (window.desktopTest.holdCheck) await new Promise(resolve => { window.desktopTest.finishCheck = resolve })
           if (!window.desktopTest.newVersion) throw new Error('Update check failed')
         }
-        return window.desktopTest.newVersion ? { version: '0.1.0-alpha.5', changelog: '' } : { version, changelog: '' }
+        return window.desktopTest.newVersion ? { version: updateVersion, changelog: '' } : { version, changelog: '' }
       }
       case 'update_program':
         await emit('download-progress', 40)
@@ -352,6 +354,8 @@ const panelServer = createServer((_request, response) => {
 })
 await new Promise(resolve => panelServer.listen(0, '127.0.0.1', resolve))
 const dashboardUrl = `http://127.0.0.1:${panelServer.address().port}/dashboard/`
+const fixtureScript = (scenario, language = 'en') =>
+  `${mock}\n(${fixture.toString()})(...${JSON.stringify([scenario, dashboardUrl, language, appVersion, updateVersion])})`
 let browser
 let webServer
 try {
@@ -360,7 +364,7 @@ try {
     const page = await browser.newPage({ viewport: { width: 1040, height: 720 }, reducedMotion: 'reduce' })
     const errors = []
     page.on('pageerror', error => errors.push(error.message))
-    await page.addInitScript(`${mock}\n(${fixture.toString()})(${JSON.stringify(scenario)}, ${JSON.stringify(dashboardUrl)})`)
+    await page.addInitScript(fixtureScript(scenario))
     await page.goto(url)
     const button = name => page.getByRole('button', { name, exact: true })
     const tab = name => page.getByRole('tab', { name, exact: true })
@@ -727,7 +731,7 @@ try {
 
   async function openScenario(scenario, viewport = { width: 320, height: 350 }) {
     const page = await browser.newPage({ viewport })
-    await page.addInitScript(`${mock}\n(${fixture.toString()})(${JSON.stringify(scenario)}, ${JSON.stringify(dashboardUrl)})`)
+    await page.addInitScript(fixtureScript(scenario))
     await page.goto(url)
     return page
   }
@@ -738,7 +742,7 @@ try {
   await review.getByRole('button', { name: 'Settings', exact: true }).click()
   await review.getByRole('tab', { name: 'Application', exact: true }).click()
   const reviewVersion = review.locator('.setting-row').filter({ hasText: 'App version' })
-  await reviewVersion.getByText('0.1.0-alpha.4', { exact: true }).waitFor()
+  await reviewVersion.getByText(appVersion, { exact: true }).waitFor()
   assert.equal(await review.evaluate(() => window.desktopTest.calls.includes('check_program_update')), false)
   await review.close()
   console.log('PASS standalone review displays the application version without an update check')
@@ -1091,7 +1095,7 @@ try {
   await update.getByRole('button', { name: 'Service controls' }).click()
   await update.getByRole('button', { name: 'Settings', exact: true }).click()
   await update.getByRole('tab', { name: 'Application', exact: true, selected: true }).waitFor()
-  await update.getByRole('button', { name: 'View update 0.1.0-alpha.5', exact: true }).click()
+  await update.getByRole('button', { name: `View update ${updateVersion}`, exact: true }).click()
   await versionDialog.getByRole('button', { name: 'Update now' }).click()
   await update.getByRole('progressbar', { name: 'Application download' }).waitFor()
   await update.waitForFunction(() => typeof window.desktopTest.finishInstall === 'function')
@@ -1154,7 +1158,7 @@ try {
   console.log('PASS automatic and manual app update prompts, dialog sequencing, deferral, progress and in-page kernel update')
 
   const animated = await browser.newPage({ viewport: { width: 400, height: 480 }, reducedMotion: 'no-preference' })
-  await animated.addInitScript(`${mock}\n(${fixture.toString()})('ready', ${JSON.stringify(dashboardUrl)})`)
+  await animated.addInitScript(fixtureScript('ready'))
   await animated.addInitScript(() => {
     window.sheetFrames = []
     const animate = Element.prototype.animate
@@ -1177,7 +1181,7 @@ try {
   await animated.close()
   console.log('PASS bottom sheet directional motion and exit focus')
   const chinese = await browser.newPage({ viewport: { width: 320, height: 420 }, locale: 'en-US', reducedMotion: 'reduce', hasTouch: true })
-  await chinese.addInitScript(`${mock}\n(${fixture.toString()})('ready', ${JSON.stringify(dashboardUrl)}, 'zh-Hans')`)
+  await chinese.addInitScript(fixtureScript('ready', 'zh-Hans'))
   await chinese.goto(url)
   await chinese.locator('html[lang="zh-Hans"]').waitFor()
   const chineseGear = chinese.getByRole('button', { name: '服务控制' })
