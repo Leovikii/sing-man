@@ -121,6 +121,7 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
     dashboard={<ServiceDashboard active={!settings} status={service} panel={snapshot.dashboard} action={action} notice={statusNotice}
         description={status === 'coreMissing' && coreUpdate?.state === 'installError' ? 'Download failed' : undefined}
         preservePanel={pending?.kind === 'mode'} onRetry={() => void execute({ kind: 'retry' })}
+        onRetryDownload={() => void execute({ kind: 'restart' })}
         onOpen={() => void execute({ kind: 'dashboard' })} />}
     tab={settings} onTab={setSettings}
     settingsNotice={statusNotice}

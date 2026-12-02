@@ -4,7 +4,7 @@ set -euo pipefail
 source shell/src/lib/version.sh
 version=$(cat VERSION)
 version::is_valid "$version"
-tag="sing-man-v$version"
+tag="v$version"
 repo="repos/$GITHUB_REPOSITORY"
 release_url="https://github.com/$GITHUB_REPOSITORY"
 windows=sing-man-windows-x64-setup.exe
@@ -12,7 +12,7 @@ assets=("$windows" "$windows.sig")
 for package in sing-man-openwrt-x86_64.apk sing-man-debian-amd64.deb sing-man-linux-x64.tar.gz; do
     assets+=("$package" "$package.manifest" "$package.manifest.sig")
 done
-assets+=(latest.json release-notes.txt)
+assets+=(sing-box-openwrt-x86_64.manifest sing-box-openwrt-x86_64.manifest.sig latest.json release-notes.txt)
 expected_assets=$(printf '%s\n' "${assets[@]}" SHA256SUMS | sort)
 
 release_state() {
@@ -62,6 +62,8 @@ fi
 sha=$(git rev-parse HEAD)
 [[ "$sha" == "$GITHUB_SHA" ]]
 key_digest=$(sha256sum server/packaging/release.pub | cut -d ' ' -f1)
+install_commands=$(sed -n '/^<!-- release-install-start -->$/,/^<!-- release-install-end -->$/{ /^<!-- release-install-/d; p; }' server/README.md)
+[[ -n "$install_commands" ]]
 prerelease=false
 if version::is_prerelease "$version"; then prerelease=true; fi
 latest=true
@@ -75,6 +77,7 @@ cd "$2"
     printf '[SSH installer](%s/blob/%s/server/packaging/install-sing-man.sh) · [Server public key](%s/blob/%s/server/packaging/release.pub) · [Source](%s/tree/%s)\n\n' \
         "$release_url" "$tag" "$release_url" "$tag" "$release_url" "$tag"
     printf 'Server public key SHA-256: `%s`\n' "$key_digest"
+    printf '\n%s\n' "$install_commands"
 } > release-notes.txt
 jq -n --arg version "$version" --arg url "$release_url/releases/download/$tag/$windows" \
     --rawfile signature "$windows.sig" \

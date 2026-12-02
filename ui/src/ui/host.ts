@@ -24,11 +24,11 @@ export interface HostUpdate {
 
 export interface ModeControl { label: string; options: readonly Mode[]; requiresInboundOverride?: boolean }
 
-export type DashboardStatus = { state: 'ready'; url: string; managed?: boolean }
-  | { state: 'loading' }
+export type DashboardStatus = { state: 'ready'; url: string; session?: number; managed?: boolean }
+  | { state: 'loading' | 'downloading' }
   | { state: 'disabled' }
   | { state: 'browserOnly' }
-  | { state: 'unavailable'; canOpenInBrowser: boolean }
+  | { state: 'unavailable'; canOpenInBrowser: boolean; reason?: 'download' | 'api' }
 
 export function hostMessage(message: HostMessage, text: UiText) {
   return 'text' in message ? message.text : text.messages[message.key]

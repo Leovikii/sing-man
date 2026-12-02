@@ -7,4 +7,5 @@
 /VERSION text eol=lf
 server/packaging/debian/* text eol=lf
 server/packaging/release.pub text eol=lf
+server/packaging/*.manifest text eol=lf
 desktop/frontend/icon/source/*.svg -text whitespace=-blank-at-eol

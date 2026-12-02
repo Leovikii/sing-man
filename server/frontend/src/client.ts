@@ -24,10 +24,14 @@ export async function login(password: string) {
 
 export function makeHost(identity: Identity): FrontendHost {
   let awaitingUpdate = false
+  let dashboardWaitSince: number | undefined
   let checkedOnLoad = false
   let invalidateSnapshot: (() => void) | undefined
   const track = (snapshot: HostSnapshot) => {
     awaitingUpdate = Object.values(snapshot.updates ?? {}).some(update => update.state === 'updating')
+    const awaitingDashboard = snapshot.status === 'running' &&
+      (snapshot.dashboard.state === 'loading' || snapshot.dashboard.state === 'downloading')
+    dashboardWaitSince = awaitingDashboard ? dashboardWaitSince ?? Date.now() : undefined
     return snapshot
   }
   return {
@@ -58,8 +62,10 @@ export function makeHost(identity: Identity): FrontendHost {
       invalidateSnapshot = invalidate
       let last = Date.now()
       const timer = window.setInterval(() => {
-        if (!document.hidden && (awaitingUpdate || Date.now() - last >= 15000)) {
-          last = Date.now()
+        const now = Date.now()
+        const dashboardPreparing = dashboardWaitSince !== undefined && now - dashboardWaitSince < 30000
+        if (!document.hidden && (awaitingUpdate || now - last >= (dashboardPreparing ? 3000 : 15000))) {
+          last = now
           invalidate()
         }
       }, 1500)

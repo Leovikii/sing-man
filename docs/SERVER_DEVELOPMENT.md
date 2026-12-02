@@ -121,7 +121,8 @@ OpenWrt 和 Debian 共用本节规范。面板管理地址、HTTPS 端口和管�
 
 | 命令或入口 | 设备行为 |
 | --- | --- |
-| `sh install-sing-man.sh install` | 检查 root、宿主及包架构。验证发布清单与资产，安装匹配的 APK 或 DEB。已有配置和核心先探测。首次安装按 SSH 管理规范引导初始化。 |
+| `sh install-sing-man.sh install --version <版本>` | 检查 root、宿主及架构，补齐依赖。从直连或指定 HTTPS 加速地址获取并验签应用包。缺少 sing-box 时安装内核。首次安装在同一 SSH 会话初始化面板，失败可重跑。 |
+| `sh install-sing-man.sh install` | 验证并安装当前目录的 APK 或 DEB 及签名清单，可用 `--file` 指定本地包。可通过 APK 或 APT 手动安装，随后在 SSH 初始化管理面板。 |
 | `sh install-sing-man.sh update` | 调用 `sing-man update app` 提交同一设备任务。程序无法运行时通过 SSH 安装指定的 `--file <已发布的本地包>`，离线同时提供签名清单。 |
 | 面板「更新应用」 | 提交相同任务。界面重连后通过任务 ID 读取最终状态。 |
 | `sh install-sing-man.sh uninstall` | 停止管理服务，撤销本应用的调度和 WebUI 包，保留原有内核、配置和共享依赖。另提供显式 `--purge` 清理 Sing Man 数据。 |
@@ -153,7 +154,7 @@ SagerNet 路径沿用现有脚本的精确名称 `sing-box_<版本>_openwrt_<apk
 
 1. 从根工作区锁文件安装依赖，先构建浏览器入口生成 `server/assets/dist`，并将 `ui/preferences.defaults.json` 作为 Go 的默认值输入。然后由 Go 内嵌产物并构建目标架构的 `sing-man`。Linux x64 优先使用 `GOOS=linux GOARCH=amd64 GOAMD64=v1 CGO_ENABLED=0`。以实际产物校验 ELF、资源、`sing-man version`、构建版本和工作区提交。
 2. 锁定 Go、Node、pnpm 和目标 OpenWrt SDK。先用虚拟机的 `x86_64` 验证 SDK 打包、独立升级任务、包文件替换和卸载，再增加参考路由器架构。维护每个目标的 firmware、APK arch、Go arch、包 ABI 和已验证内核渠道对照。设置版本和包修订号的映射，并通过 APK 排序测试确认同版本修订和回退。
-3. Windows 和两个服务器宿主使用同一 `sing-man-v*` 发布标签，产品预览设置 `make_latest=false`。服务器打包后用一套 `usign` 密钥签署三个外部清单。清单记录应用版本、架构、资产名、SHA-256 和大小，签名随资产发布。安装脚本和公钥链接固定到同一 tag 的源码。安装先验签并核对包，再调用原生包管理器。生产私钥仅供合并后的签名任务使用。 [仓库发布约定](../DEVELOPMENT_PLAN.md#ci发布与回退) · [发布密钥设置](RELEASE.md)
+3. Windows 和两个服务器宿主使用同一 `v<version>` 发布标签，产品预览设置 `make_latest=false`。服务器用一套 `usign` 密钥签署三份应用清单和一份 OpenWrt 首次安装用的内核清单。安装命令固定版本并核对脚本 SHA-256，脚本内置发布公钥并在安装前验证清单和包。生产私钥仅供合并后的签名任务使用。 [仓库发布约定](../DEVELOPMENT_PLAN.md#ci发布与回退) · [发布密钥设置](RELEASE.md)
 4. 生成嵌入资源后运行 `go test ./...`、`go vet ./...`、前端类型检查和适配器测试。OpenWrt 根文件系统容器用于包与 CLI 冒烟。真实 `procd`、重启、固件升级和管理网访问用虚拟机与参考设备。CI 固定依赖和构建版本，并用临时密钥验证签名路径。`ui/` 或锁文件变更复跑浏览器和 Windows 构建与回归。`shell/` 变更验证 OpenWrt APK 内部的运维入口。提交和 PR 文案使用极简英文。 [仓库开发规则](../AGENTS.md) · [CI 和发布设计](../DEVELOPMENT_PLAN.md#ci发布与回退)
 
 ## 开发顺序与验收

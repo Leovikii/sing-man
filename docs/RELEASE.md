@@ -1,6 +1,6 @@
 # Sing Man 首发准备
 
-本手册用于准备 `sing-man-v0.1.0-alpha.1`。先准备密钥和 GitHub 仓库设置，再用候选包演练。正式合并由 `main` 的发布流程创建 tag。 [发布设计](../DEVELOPMENT_PLAN.md#ci发布与回退)
+本手册用于准备 Sing Man 发行。先准备密钥和 GitHub 仓库设置，再用候选包演练。正式合并由 `main` 的发布流程按 `VERSION` 创建 tag。 [发布设计](../DEVELOPMENT_PLAN.md#ci发布与回退)
 
 ## 1. Windows 更新密钥
 
@@ -25,7 +25,7 @@ node desktop/frontend/node_modules/@tauri-apps/cli/tauri.js signer generate -w $
 
 ## 2. Debian 和 OpenWrt 的发布清单密钥
 
-两个宿主共用一套 `usign` 密钥。Go 编译和包生成可在无私钥的环境完成。签名步骤用私钥签署三个外部清单。首次安装脚本和 WebUI 用公钥验签，然后核对包的版本、架构、大小和 SHA-256。 [当前清单生成](../server/build.sh) · [服务端更新验签](../server/internal/manager/release.go)
+两个宿主共用一套 `usign` 密钥。Go 编译和包生成可在无私钥的环境完成。签名步骤用私钥签署三份 Sing Man 清单和一份 OpenWrt 首次安装用的 sing-box 清单。更新固定内核版本前，从 SagerNet 正式 Release 核对 APK 名称、架构、大小和 SHA-256，并完成该固件版本的安装验证。 [清单生成](../server/build.sh) · [固定内核清单](../server/packaging/sing-box-openwrt-x86_64.manifest)
 
 在 WSL 或其他 Linux 环境运行以下命令。Debian 报 `usign: command not found` 时，可以直接用 OpenWrt SDK 自带的 `usign`。下面的备用路径对应本项目的 SDK 缓存目录。SDK 装在其他位置时，将 `usign_bin` 指向其 `staging_dir/host/bin/usign`。 [OpenWrt SDK 下载目录](https://downloads.openwrt.org/releases/25.12.6/targets/x86/64/) · [usign](https://github.com/openwrt/usign)
 
@@ -44,14 +44,14 @@ else
 fi
 ```
 
-离线备份 `release.sec`。把 `release.pub` 复制到发布 PR 的 `server/packaging/release.pub`。首发说明链接到产品 tag 下的公钥，并公布该文件的 SHA-256。已有安装使用首次部署时保存的公钥。 [SSH 安装入口](../server/packaging/install-sing-man.sh)
+离线备份 `release.sec`。把 `release.pub` 复制到 `server/packaging/release.pub`，同步安装脚本内置公钥。已有安装使用首次部署时保存的公钥。每次更新安装脚本或产品版本，刷新服务器 README 安装命令中的版本和脚本 SHA-256。CI 核对这两处，CD 将同一组命令写入发行说明。 [SSH 安装入口](../server/packaging/install-sing-man.sh) · [安装命令](../server/README.md#install-over-ssh)
 
 ## 3. GitHub 仓库设置
 
 1. 在 `Settings → Environments` 创建 `release`，将 `Deployment branches and tags` 设为 `Selected branches and tags`，仅添加分支 `main`。在 `Environment secrets` 添加下表三项。此环境供合并后的签名任务使用。 [GitHub 部署环境](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)
 2. 在 `Settings → Rules → Rulesets` 检查现有 `Main Branch Protection (Single Dev)`。该规则要求通过 PR 合并、禁止强推，并要求以最新 `main` 通过 `Main branch gate`。新的 `ci.yml` 沿用这个检查名。首发 PR 必须通过该检查才能合并。 [GitHub 分支规则](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/creating-rulesets-for-a-repository)
 3. 在 `Settings → Actions → General` 确认 Actions 策略允许发布设计中用到的组件。默认工作流权限使用只读，发布任务通过工作流局部声明 `contents: write`。 [GitHub Actions 仓库设置](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/managing-github-actions-settings-for-a-repository)
-4. 在 `Settings → General → Releases` 打开 `Enable release immutability`。设置应用到后续发行。公开前完成草稿资产校验，并让 CD 从审核过的合并 SHA 创建 `sing-man-v0.1.0-alpha.1`。 [GitHub 不可变发行设置](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/establish-provenance-and-integrity/prevent-release-changes)
+4. 在 `Settings → General → Releases` 打开 `Enable release immutability`。设置应用到后续发行。公开前完成草稿资产校验，并让 CD 从审核过的合并 SHA 创建产品 tag。 [GitHub 不可变发行设置](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/establish-provenance-and-integrity/prevent-release-changes)
 
 | Environment secret | 值 |
 | --- | --- |
@@ -71,4 +71,4 @@ Alpha.1 沿用 WinBox 的 Tauri Updater 签名流程。Windows 会独立判断�
 
 - 核对两份已提交公钥及对应密钥。用测试环境演练 Windows 和服务器的合法包验签、篡改拒绝及安装升级。
 - 在候选 PR 上确认 `Main branch gate`、短期开发构建产物和 `main` 合并保护。演练远端 tag 已存在时跳过，以及同一合并 SHA 因上传失败重跑后能继续发布草稿。
-- 过一遍首发资产与版本。Release 说明链接到同一 tag 下的安装脚本、公钥和源码。旧 `sm.sh` 发行及 tag 已移除，仓库 README 记录手动构建与替换方法。 [Alpha.1 资产清单](../DEVELOPMENT_PLAN.md#010-alpha1-预览发行) · [sm.sh 手动更新](../README.md#build-and-install-smsh)
+- 核对发行资产与版本。Release 说明提供同一 tag 下的直连与加速安装命令，以及发布公钥和源码链接。仓库 README 记录 `sm.sh` 的手动构建与替换方法。 [Alpha.2 资产清单](../DEVELOPMENT_PLAN.md#010-alpha2-预览发行) · [sm.sh 手动更新](../README.md#build-and-install-smsh)
