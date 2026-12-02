@@ -151,7 +151,7 @@ const fixture = (scenario, dashboardUrl, systemLanguage = 'en') => {
   const emit = (event, payload) => window.__TAURI_INTERNALS__.invoke('plugin:event|emit', { event, payload })
   const calls = []
   const profileMutations = []
-  const version = '0.1.0-alpha.3'
+  const version = '0.1.0-alpha.4'
   const addIds = []
   window.desktopTest = { calls, emit, profileMutations, addIds, state }
   mockWindows('main')
@@ -210,13 +210,13 @@ const fixture = (scenario, dashboardUrl, systemLanguage = 'en') => {
       case 'check_program_update': {
         if (scenario === 'app-update') {
           await new Promise(resolve => { window.desktopTest.finishCheck = resolve })
-          return { version: '0.1.0-alpha.4', changelog: '## New in Sing Man\n\n' + 'Release notes fixture.\n\n'.repeat(20) }
+          return { version: '0.1.0-alpha.5', changelog: '## New in Sing Man\n\n' + 'Release notes fixture.\n\n'.repeat(20) }
         }
         if (scenario === 'manual-app-update') {
           if (window.desktopTest.holdCheck) await new Promise(resolve => { window.desktopTest.finishCheck = resolve })
           if (!window.desktopTest.newVersion) throw new Error('Update check failed')
         }
-        return window.desktopTest.newVersion ? { version: '0.1.0-alpha.4', changelog: '' } : { version, changelog: '' }
+        return window.desktopTest.newVersion ? { version: '0.1.0-alpha.5', changelog: '' } : { version, changelog: '' }
       }
       case 'update_program':
         await emit('download-progress', 40)
@@ -738,7 +738,7 @@ try {
   await review.getByRole('button', { name: 'Settings', exact: true }).click()
   await review.getByRole('tab', { name: 'Application', exact: true }).click()
   const reviewVersion = review.locator('.setting-row').filter({ hasText: 'App version' })
-  await reviewVersion.getByText('0.1.0-alpha.3', { exact: true }).waitFor()
+  await reviewVersion.getByText('0.1.0-alpha.4', { exact: true }).waitFor()
   assert.equal(await review.evaluate(() => window.desktopTest.calls.includes('check_program_update')), false)
   await review.close()
   console.log('PASS standalone review displays the application version without an update check')
@@ -1091,7 +1091,7 @@ try {
   await update.getByRole('button', { name: 'Service controls' }).click()
   await update.getByRole('button', { name: 'Settings', exact: true }).click()
   await update.getByRole('tab', { name: 'Application', exact: true, selected: true }).waitFor()
-  await update.getByRole('button', { name: 'View update 0.1.0-alpha.4', exact: true }).click()
+  await update.getByRole('button', { name: 'View update 0.1.0-alpha.5', exact: true }).click()
   await versionDialog.getByRole('button', { name: 'Update now' }).click()
   await update.getByRole('progressbar', { name: 'Application download' }).waitFor()
   await update.waitForFunction(() => typeof window.desktopTest.finishInstall === 'function')
@@ -1101,8 +1101,12 @@ try {
   assert.equal(await update.getByRole('button', { name: 'Dismiss error' }).count(), 0)
   const kernelRow = update.locator('.setting-row').filter({ hasText: 'Kernel version' })
   const checkKernel = kernelRow.getByRole('button', { name: 'Check for updates', exact: true })
+  await update.evaluate(() => window.desktopTest.emit('status', true))
   await checkKernel.click()
-  await kernelRow.getByRole('button', { name: 'Update to v1.15.0', exact: true }).click()
+  const installKernel = kernelRow.getByRole('button', { name: 'Update to v1.15.0', exact: true })
+  await installKernel.waitFor()
+  assert.equal(await kernelRow.getByText('Updating restarts sing-box.', { exact: true }).count(), 0)
+  await installKernel.click()
   await kernelRow.getByRole('progressbar', { name: 'Kernel download' }).waitFor()
   assert.equal(await update.getByRole('dialog').count(), 0)
   await update.waitForFunction(() => typeof window.desktopTest.finishKernel === 'function')

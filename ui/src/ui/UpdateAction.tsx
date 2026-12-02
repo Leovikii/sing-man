@@ -81,7 +81,6 @@ type VersionUpdate = {
   onUpdate: () => void
   onRetry: () => void
   remoteVersion: string
-  running?: boolean
   disabled?: boolean
   restartOnSuccess?: boolean
 }
@@ -112,7 +111,6 @@ export function VersionRow({ label, version, update, error, unavailableReason }:
     : state !== 'checkError' && (available || missingKernel) ? update?.onUpdate : update?.onCheck
   const checkButton = checking || latest || (!missingKernel && !available && !working && !failure)
   const checkAgain = latest ? t('Check again') : undefined
-  const warnRestart = update?.kind === 'kernel' && update.running && (available || state === 'installError')
   return <div className="setting-row version-row">
     <div className="version-details" id={statusId}>
       <div className="version-summary"><span className="setting-label">{label}</span><span>{version ?? '—'}</span></div>
@@ -121,7 +119,6 @@ export function VersionRow({ label, version, update, error, unavailableReason }:
       </span>
       {checkAgain && <span id={`${statusId}-check`} hidden>{checkAgain}</span>}
       {error && <span>{error}</span>}
-      {warnRestart && <span>{t('Updating restarts sing-box.')}</span>}
     </div>
     {update && <div className="version-action">
       {state === 'updating' ? <UpdateProgress kind={update.kind} progress={update.progress} />

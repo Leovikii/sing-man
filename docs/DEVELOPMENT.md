@@ -33,7 +33,7 @@ bash server/tests/integration/smoke.sh <https-origin> <certificate> <version> <O
 
 ## Shell
 
-修改 `shell/src/` 后运行 `bash shell/build.sh`，再运行 `shell/tests/` 下的 `regression.sh`、`openwrt.sh` 和 `autostart.sh`。在 systemd 主机上用 `sudo bash shell/tests/autostart.sh --systemd` 验证原生自启。
+`shell/src/` 是 `sm.sh` 源码，`shell/installer/` 是 WebUI 安装器源码，`shell/common/` 保存两者共用的发布逻辑。修改后运行 `bash shell/build.sh`，并提交生成的 `shell/sm.sh` 和 `server/packaging/install-sing-man.sh`。运行 `shell/tests/` 下的 `regression.sh`、`openwrt.sh` 和 `autostart.sh`。在 systemd 主机上用 `sudo bash shell/tests/autostart.sh --systemd` 验证原生自启。
 
 ## 不限端口覆盖
 

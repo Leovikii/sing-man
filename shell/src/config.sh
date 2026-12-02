@@ -3,7 +3,6 @@
 # ==============================================================================
 
 SCRIPT_NAME="sm.sh"
-SCRIPT_VERSION="0.1.0-alpha.3"
 PLATFORM=""
 INSTALL_PATH="/usr/local/bin/$SCRIPT_NAME"
 SAGERNET_GPG_FINGERPRINT="2C317FBD5D886B4E89BAE8DA6D9152172A2B2F0C"

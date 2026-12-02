@@ -47,7 +47,7 @@ sb::version() {
 
 sb::install() {
     if sys::is_openwrt; then sb::install_openwrt; return $?; fi
-    log::info "准备安装/更新 Sing-box..."
+    log::info "正在安装或更新 sing-box…"
 
     local had_package=0 was_active=0 autostart=""
     if sys::has_cmd sing-box; then
@@ -71,8 +71,8 @@ sb::install() {
     }
 
     if ! pkg::update quiet; then
-        log::warn "apt-get update 静默失败，尝试输出详细错误以供排查..."
-        pkg::update || { log::err "系统软件源刷新失败，无法获取到最新版本列表。"; return 1; }
+        log::warn "正在重试刷新软件源…"
+        pkg::update || return 1
     fi
     local install_rc=0
     pkg::install sing-box || install_rc=$?
@@ -122,7 +122,7 @@ sb::uninstall() {
 sb::require_installed() {
     if sys::is_openwrt; then sb::require_openwrt_package || return 1; fi
     if ! sys::has_cmd sing-box; then
-        log::warn "未检测到 Sing-box 内核，配置与服务管理需要依赖它。"
+        log::warn "未安装 sing-box。"
         if ui::confirm "是否立即安装 Sing-box?"; then
             sb::install || return 1
         else
@@ -186,7 +186,7 @@ sb::update_config_interactive() {
         fi
     else
         echo -e "当前已保存默认配置链接（为保护敏感信息不显示具体内容）"
-        ui::prompt "请输入配置下载链接 (直接回车保持默认): " new_url -e
+        ui::prompt "配置链接（回车沿用）：" new_url -e
         [[ -z "$new_url" ]] && new_url="$default_url"
     fi
 
@@ -199,7 +199,7 @@ sb::update_config_interactive() {
     mkdir -p "$TMP_DIR"
     local tmp_conf="$TMP_DIR/config.json"
 
-    log::info "正在下载配置（链接已隐藏）..."
+    log::info "正在下载配置…"
     if ! net::download "$url" "$tmp_conf"; then
         log::err "下载失败，请检查 URL 是否正确或网络是否畅通。"
         return 1
@@ -213,19 +213,19 @@ sb::update_config_interactive() {
         log::err "无法限制临时配置文件权限。"
         return 1
     }
-    
-    log::step "使用 Sing-box 内核进行配置语法语义校验..."
+
+    log::step "正在校验配置…"
     if ! sing-box check -c "$tmp_conf"; then
-        log::err "Sing-box 配置校验失败！请检查 JSON 内容是否合法。操作已取消。"
+        log::err "配置校验失败。请查看上方的 sing-box 错误。"
         return 1
     fi
-    
+
     mkdir -p "$SB_CONFIG_DIR" || {
         log::err "无法创建配置目录 $SB_CONFIG_DIR。"
         return 1
     }
     local target_conf="$SB_CONFIG_FILE"
-    
+
     if [[ -f "$target_conf" ]]; then
         if cmp -s -- "$target_conf" "$tmp_conf"; then
             log::info "配置文件校验通过，但内容未发生变化。"
@@ -292,5 +292,5 @@ sb::update_config_interactive() {
         log::warn "配置已应用，但保存默认配置链接失败。"
     fi
     sb::set_last_update_date || log::warn "配置已应用，但保存更新时间失败。"
-    log::info "配置文件校验通过并已应用！更新成功。"
+    log::info "配置已更新。"
 }

@@ -13,7 +13,7 @@ menu::ufw_manage() {
         echo -e "  ${GREEN}3.${PLAIN} 禁用 UFW"
         echo -e "  ${GREEN}4.${PLAIN} 重启 UFW"
         echo -e "  ${GREEN}5.${PLAIN} 卸载 UFW"
-        echo -e "  ${GREEN}0.${PLAIN} 返回上级菜单"
+        echo -e "  ${GREEN}0.${PLAIN} 返回"
         echo
         local opt
         ui::prompt " 请选择: " opt
@@ -39,7 +39,7 @@ menu::ufw_rules() {
         echo -e "  ${GREEN}1.${PLAIN} 添加规则"
         echo -e "  ${GREEN}2.${PLAIN} 删除规则"
         echo -e "  ${GREEN}3.${PLAIN} 查看当前规则"
-        echo -e "  ${GREEN}0.${PLAIN} 返回上级菜单"
+        echo -e "  ${GREEN}0.${PLAIN} 返回"
         echo
         local opt
         ui::prompt " 请选择: " opt
@@ -60,9 +60,9 @@ menu::ufw() {
         ui::header "UFW 防火墙"
         echo -e " 当前状态: $(ufw::status_text)"
         echo
-        echo -e "  ${GREEN}1.${PLAIN} UFW 服务管理 (安装/启停/卸载)"
-        echo -e "  ${GREEN}2.${PLAIN} UFW 规则管理 (添加/删除/查看)"
-        echo -e "  ${GREEN}0.${PLAIN} 返回主菜单"
+        echo -e "  ${GREEN}1.${PLAIN} 管理服务"
+        echo -e "  ${GREEN}2.${PLAIN} 管理规则"
+        echo -e "  ${GREEN}0.${PLAIN} 返回"
         echo
         local opt
         ui::prompt " 请选择: " opt

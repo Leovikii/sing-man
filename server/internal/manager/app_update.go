@@ -43,15 +43,12 @@ func installApp(ctx context.Context, current string, job updateState) (string, e
 			os.RemoveAll(work)
 		}
 	}()
-	record, err := fetchRelease(ctx, current, work)
+	record, err := fetchRelease(ctx, current, job.Version, job.Mirror, work)
 	if err != nil {
 		return "", err
 	}
 	if versionOrder(record.Version, current) <= 0 {
 		return record.Version, errors.New("no newer release is available")
-	}
-	if job.Version != "" && job.State == "updating" && job.Version != record.Version {
-		return record.Version, errors.New("release changed. Check for updates again")
 	}
 	if err := diskSpace(StateDir, record.Size*3); err != nil {
 		return record.Version, err
@@ -126,10 +123,7 @@ func applyApp(ctx context.Context, packageFile, version string, offline bool) er
 	if actual, err := binaryAppVersion(ctx, "/usr/bin/sing-man"); err != nil || actual != version {
 		return errors.New("installed application version mismatch")
 	}
-	if err := platform.Service(ctx, "sing-man-worker", "restart"); err != nil {
-		return err
-	}
-	if err := platform.Service(ctx, "sing-man", "restart"); err != nil {
+	if err := platform.PanelAction(ctx, "restart"); err != nil {
 		return err
 	}
 	return WaitApp(ctx, version)

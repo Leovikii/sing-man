@@ -1,0 +1,184 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usign=$(realpath "$1")
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+export TEST_ROOT="$work" TEST_USIGN="$usign"
+export PATH="$work/bin:$PATH"
+mkdir "$work/bin" "$work/assets" "$work/systemd" "$work/config"
+"$usign" -G -s "$work/key.sec" -p "$work/key.pub"
+printf 'ID=openwrt\n' > "$work/os-release"
+awk -v key="$work/key.pub" -v root="$work" '
+    /^RELEASE_KEY=/ {
+        getline comment < key; getline public < key
+        printf "RELEASE_KEY=\047%s\n%s\047\n", comment, public
+        getline
+        next
+    }
+    {gsub(/\/etc\/os-release/, root "/os-release"); gsub(/\/var\/lock/, root "/lock");
+     gsub(/\/run\/systemd\/system/, root "/systemd");
+     gsub(/command -v sing-box/, "command -v isolated-test-no-core");
+     gsub(/\/etc\/sing-man/, root "/config"); gsub(/\/usr\/lib\/sing-man\/state/, root "/state"); print}
+' server/packaging/install-sing-man.sh > "$work/installer"
+
+cat > "$work/bin/id" <<'EOF'
+#!/bin/sh
+printf '0\n'
+EOF
+cat > "$work/bin/usign" <<'EOF'
+#!/bin/sh
+exec "$TEST_USIGN" "$@"
+EOF
+cat > "$work/bin/apk" <<'EOF'
+#!/bin/sh
+case "$1" in
+    --print-arch) printf 'x86_64\n' ;;
+    info) [ "$3" = sing-man ] && [ -f "$TEST_ROOT/installed" ] ;;
+    update) : ;;
+    add) cp "$4" "$TEST_ROOT/installed" ;;
+    *) exit 1 ;;
+esac
+EOF
+cat > "$work/bin/dpkg" <<'EOF'
+#!/bin/sh
+case "$1" in --print-architecture) printf 'amd64\n' ;; *) exit 1 ;; esac
+EOF
+cat > "$work/bin/sing-man" <<'EOF'
+#!/bin/sh
+case "$1" in
+    version)
+        if [ -f "$TEST_ROOT/installed" ]; then printf 'Sing Man %s\n' "$(cat "$TEST_ROOT/installed")";
+        else printf 'Sing Man 0.1.0-alpha.4\n'; fi ;;
+    update) printf '%s\n' "$@" > "$TEST_ROOT/app-update" ;;
+    install-core) [ "$2" = 1.14.7 ] && cmp "$3" "$TEST_ROOT/assets/sing-box_1.14.7_openwrt_x86_64.apk" && touch "$TEST_ROOT/core-installed" ;;
+    setup) IFS= read -r password; [ "$password" = fixture-password ] && touch "$TEST_ROOT/config/host.json" ;;
+    enable|restart) printf '%s\n' "$1" >> "$TEST_ROOT/service-actions" ;;
+    health) test -f "$TEST_ROOT/config/host.json" ;;
+    uninstall) rm -f "$TEST_ROOT/installed" ;;
+    *) exit 1 ;;
+esac
+EOF
+cat > "$work/bin/curl" <<'EOF'
+#!/bin/sh
+while [ "$#" -gt 1 ]; do
+    case "$1" in -o) target=$2; shift ;; esac
+    shift
+done
+case "$1" in
+    */releases/latest)
+        if [ ! -f "$TEST_ROOT/stable.json" ]; then printf 404; exit 22; fi
+        cp "$TEST_ROOT/stable.json" "$target" ;;
+    */releases\?per_page=20) cp "$TEST_ROOT/releases.json" "$target" ;;
+    */releases/download/v0.1.0-alpha.10/*|*/releases/download/v0.1.0/*) cp "$TEST_ROOT/assets/${1##*/}" "$target" ;;
+    */releases/download/v1.14.7/*) cp "$TEST_ROOT/assets/${1##*/}" "$target" ;;
+    *) printf 500; exit 22 ;;
+esac
+printf 200
+EOF
+chmod +x "$work/bin/"*
+
+cat > "$work/releases.json" <<'EOF'
+[
+  {"tag_name":"v0.1.0-alpha.9","draft":false,"prerelease":true,"assets":[{"name":"install-sing-man.sh"}]},
+  {"tag_name":"v0.1.0-alpha.10","draft":false,"prerelease":true,"assets":[{"name":"install-sing-man.sh"},{"name":"sm.sh"},{"name":"sing-man-openwrt-x86_64.apk"}]},
+  {"tag_name":"v0.1.0","draft":true,"prerelease":false,"assets":[{"name":"install-sing-man.sh"}]}
+]
+EOF
+
+sh "$work/installer" self-update | grep -Fq 'No newer release is available in the stable channel.'
+printf '0.1.0-alpha.3\n' > "$work/installed"
+printf '5\n0\n' | TERM=xterm NO_COLOR=1 script -qec "sh '$work/installer'" /dev/null > "$work/menu"
+grep -Eq '^  Installed app +0\.1\.0-alpha\.3' "$work/menu"
+grep -Eq '^  Installer +0\.1\.0-alpha\.4' "$work/menu"
+grep -Eq '^  Update channel +Stable only' "$work/menu"
+grep -Eq '^  Update channel +Include previews' "$work/menu"
+if grep -Fq $'\e' "$work/menu"; then exit 1; fi
+rm "$work/installed"
+printf '\nn\n' | script -qec "sh '$work/installer' install" /dev/null > "$work/no-stable"
+grep -Fq 'Install a preview release? [y/N]' "$work/no-stable"
+sh "$work/installer" update --channel preview --mirror https://relay.example
+diff -u <(printf 'update\napp\n0.1.0-alpha.10\nhttps://relay.example\n') "$work/app-update"
+printf '%s\n' '{"tag_name":"v0.1.0","draft":false,"prerelease":false,"assets":[{"name":"sing-man-openwrt-x86_64.apk"}]}' > "$work/stable.json"
+sh "$work/installer" update
+diff -u <(printf 'update\napp\n0.1.0\n\n') "$work/app-update"
+
+sign_asset() {
+    local name=$1 manifest=$2 arch=$3 digest
+    digest=$(sha256sum "$work/assets/$name")
+    printf '%s %s %s %s %s\n' "${4:-0.1.0-alpha.10}" "$arch" "$name" "${digest%% *}" \
+        "$(stat -c %s "$work/assets/$name")" > "$work/assets/$manifest.manifest"
+    "$usign" -S -s "$work/key.sec" -m "$work/assets/$manifest.manifest"
+}
+
+printf '0.1.0-alpha.10\n' > "$work/assets/sing-man-openwrt-x86_64.apk"
+printf 'fixture-core\n' > "$work/assets/sing-box_1.14.7_openwrt_x86_64.apk"
+sign_asset sing-man-openwrt-x86_64.apk sing-man-openwrt-x86_64.apk x86_64
+sign_asset sing-box_1.14.7_openwrt_x86_64.apk sing-box-openwrt-x86_64 x86_64
+printf '%s\n' fixture-password | sh "$work/installer" install --channel preview --bind 127.0.0.1:8443 --password-stdin
+cmp "$work/installed" "$work/state/app-current.apk"
+test -f "$work/core-installed"
+diff -u <(printf 'enable\nrestart\n') "$work/service-actions"
+sh "$work/installer" install
+test "$(cat "$work/installed")" = 0.1.0-alpha.10
+sh "$work/installer" uninstall
+test ! -f "$work/installed"
+test -f "$work/config/host.json"
+
+asset="$work/assets/install-sing-man.sh"
+sed "s/^INSTALLER_VERSION=.*/INSTALLER_VERSION='0.1.0-alpha.10'/" "$work/installer" > "$asset"
+sign_asset install-sing-man.sh install-sing-man.sh any
+
+cp "$work/installer" "$work/debian-installer"
+cp "$asset" "$work/signed-script"
+printf '# tampered\n' >> "$asset"
+if sh "$work/installer" self-update --channel preview; then
+    echo 'Tampered installer was accepted' >&2
+    exit 1
+fi
+cmp "$work/installer" "$work/debian-installer"
+cp "$work/signed-script" "$asset"
+sh "$work/installer" self-update --channel preview
+test "$(sh "$work/installer" --version)" = 0.1.0-alpha.10
+printf 'ID=debian\n' > "$work/os-release"
+sh "$work/debian-installer" self-update --channel preview
+test "$(sh "$work/debian-installer" --version)" = 0.1.0-alpha.10
+
+toolkit_update() (
+    local test_platform=$1 test_channel=$2
+    # Load the generated functions without starting the interactive entry point.
+    # shellcheck disable=SC1090
+    source <(sed '$d' shell/sm.sh)
+    # shellcheck disable=SC2034
+    RELEASE_KEY=$(cat "$work/key.pub")
+    # shellcheck disable=SC2034
+    PLATFORM=$test_platform INSTALL_PATH="$work/$test_platform-sm.sh"
+    # shellcheck disable=SC2034
+    TMP_DIR=$(mktemp -d "$work/toolkit.XXXXXX")
+    ui::prompt() { printf -v "$2" '%s' "$test_channel"; }
+    ui::confirm() { return 0; }
+    self::update
+)
+
+cp shell/sm.sh "$work/openwrt-sm.sh"
+cp shell/sm.sh "$work/debian-sm.sh"
+toolkit_update openwrt '' | grep -F '所选渠道没有更新。'
+cmp shell/sm.sh "$work/openwrt-sm.sh"
+sed 's/^SCRIPT_VERSION=.*/SCRIPT_VERSION="0.1.0-alpha.10"/' shell/sm.sh > "$work/assets/sm.sh"
+sign_asset sm.sh sm.sh any
+cp "$work/assets/sm.sh" "$work/signed-toolkit"
+printf '# tampered\n' >> "$work/assets/sm.sh"
+if toolkit_update openwrt 2; then
+    echo 'Tampered toolkit was accepted' >&2
+    exit 1
+fi
+cmp shell/sm.sh "$work/openwrt-sm.sh"
+cp "$work/signed-toolkit" "$work/assets/sm.sh"
+toolkit_update openwrt 2
+test "$(bash "$work/openwrt-sm.sh" --version)" = 0.1.0-alpha.10
+
+printf '%s\n' '{"tag_name":"v0.1.0","draft":false,"prerelease":false,"assets":[{"name":"sm.sh"}]}' > "$work/stable.json"
+sed 's/^SCRIPT_VERSION=.*/SCRIPT_VERSION="0.1.0"/' shell/sm.sh > "$work/assets/sm.sh"
+sign_asset sm.sh sm.sh any 0.1.0
+toolkit_update debian 1
+test "$(bash "$work/debian-sm.sh" --version)" = 0.1.0

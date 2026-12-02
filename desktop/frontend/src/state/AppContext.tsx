@@ -626,6 +626,7 @@ export function AppProvider({ children, appearance }: { children: ReactNode; app
       const result = await Backend.SetPreRelease(next)
       if (result !== 'Success') throw new Error(result)
       setPreRelease(next)
+      setRemoteVer('Unknown')
       setUpdateState('idle')
       setProgramUpdateState('idle')
     } catch (error) {
@@ -766,7 +767,7 @@ export function AppProvider({ children, appearance }: { children: ReactNode; app
     setDownloadProgress(0)
     try {
       // update_kernel already resolves the release, verifies and installs it.
-      const result = await Backend.UpdateKernel(mirrorEnabled ? mirrorUrl : '', coreExists ? remoteVer : null)
+      const result = await Backend.UpdateKernel(mirrorEnabled ? mirrorUrl : '', isVersion(remoteVer) ? remoteVer : null)
       if (result !== 'Success') throw new Error(result)
       const data = await refreshData()
       if (!data.coreExists || !isVersion(data.localVersion)) throw new Error('Could not verify the installed kernel version')
@@ -779,7 +780,7 @@ export function AppProvider({ children, appearance }: { children: ReactNode; app
     } finally {
       kernelUpdateInFlight.current = false
     }
-  }, [coreExists, remoteVer, mirrorEnabled, mirrorUrl, refreshData, setUpdateState])
+  }, [remoteVer, mirrorEnabled, mirrorUrl, refreshData, setUpdateState])
 
   const loadOverrideEditor = useCallback(async (type: 'tun' | 'mixed') => {
     const revision = ++editorRevision.current

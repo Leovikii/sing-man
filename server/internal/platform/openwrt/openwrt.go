@@ -112,9 +112,14 @@ func Action(ctx context.Context, action string) error {
 }
 
 func Status(ctx context.Context) (int, error) {
-	data, err := Run(ctx, "/bin/ubus", "call", "service", "list", `{"name":"sing-box"}`)
+	pid, _, err := ServiceState(ctx, "sing-box")
+	return pid, err
+}
+
+func ServiceState(ctx context.Context, name string) (pid int, registered bool, err error) {
+	data, err := Run(ctx, "/bin/ubus", "call", "service", "list", fmt.Sprintf(`{"name":%q}`, name))
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	var services map[string]struct {
 		Instances map[string]struct {
@@ -123,17 +128,18 @@ func Status(ctx context.Context) (int, error) {
 		} `json:"instances"`
 	}
 	if err := json.Unmarshal(data, &services); err != nil || services == nil {
-		return 0, errors.New("invalid procd status")
+		return 0, false, errors.New("invalid procd status")
 	}
-	for _, instance := range services["sing-box"].Instances {
+	service, registered := services[name]
+	for _, instance := range service.Instances {
 		if instance.Running {
 			if instance.Pid < 1 {
-				return 0, errors.New("running sing-box has no process ID")
+				return 0, registered, fmt.Errorf("running %s has no process ID", name)
 			}
-			return instance.Pid, nil
+			return instance.Pid, registered, nil
 		}
 	}
-	return 0, nil
+	return 0, registered, nil
 }
 
 func Read(ctx context.Context) (core Core, err error) {

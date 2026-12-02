@@ -1,13 +1,13 @@
 # Standalone Bash toolkit
 
-`sm.sh` manages sing-box, configuration updates and service startup on Debian, Ubuntu and OpenWrt 25+ with APK. Debian and Ubuntu also offer system upgrades, UFW and TCP tuning.
+`sm.sh` manages sing-box, configuration updates and service startup on Debian and OpenWrt 25+ with APK. Debian also supports UFW and TCP tuning.
 
-Build from a checked-out release or commit.
+Run a [download command](../README.md#bash-toolkit) as root. On OpenWrt, first run `apk update && apk add bash curl ca-bundle`.
+
+To build from source, check out a release or commit and run:
 
 ```sh
 bash shell/build.sh
 ```
 
-Copy `shell/sm.sh` to the target and run `bash sm.sh` as root. On OpenWrt, first run `apk update && apk add bash curl ca-bundle`.
-
-To update, rebuild, exit the running script and replace it as root with `install -m 0755 sm.sh /usr/local/bin/sm.sh` on Debian or Ubuntu, or `install -m 0755 sm.sh /usr/bin/sm.sh` on OpenWrt.
+Run `sm.sh --version` to check the script version. Choose **更新脚本** in the menu to update. The default channel checks stable releases. Select the preview channel to include prereleases. The script verifies the release signature before replacing the installed copy. Run `sm.sh` again to start the updated version.

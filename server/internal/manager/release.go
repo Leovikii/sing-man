@@ -25,7 +25,7 @@ import (
 )
 
 const releaseRepository = "https://github.com/Leovikii/sing-man/releases/download/"
-const releaseAPI = "https://api.github.com/repos/Leovikii/sing-man/releases?per_page=100"
+const releaseAPI = "https://api.github.com/repos/Leovikii/sing-man/releases"
 const trustedReleaseKey = ConfigDir + "/release.pub"
 const maxReleasePackage = 64 << 20
 
@@ -136,8 +136,11 @@ func releaseRead(ctx context.Context, client *http.Client, address string, limit
 		return err
 	}
 	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK || response.ContentLength > limit {
+	if response.StatusCode != http.StatusOK {
 		return fmt.Errorf("release download returned HTTP %d", response.StatusCode)
+	}
+	if response.ContentLength > limit {
+		return errors.New("release asset exceeds its size limit")
 	}
 	n, err := io.Copy(output, io.LimitReader(response.Body, limit+1))
 	if err != nil {
@@ -161,40 +164,73 @@ func releaseDownload(ctx context.Context, client *http.Client, address, path str
 	return file.Sync()
 }
 
-func releaseBase(ctx context.Context, client *http.Client, current string) (string, error) {
-	override, err := os.ReadFile(filepath.Join(ConfigDir, "release-source"))
-	if err == nil {
-		address, err := url.Parse(strings.TrimSpace(string(override)))
-		if err != nil || address.Scheme != "https" || address.Host == "" || address.User != nil || address.RawQuery != "" || address.Fragment != "" {
-			return "", errors.New("invalid release source")
-		}
-		return strings.TrimRight(address.String(), "/") + "/", nil
-	}
-	if !errors.Is(err, os.ErrNotExist) {
-		return "", err
-	}
-	var data strings.Builder
-	if err := releaseRead(ctx, client, releaseAPI, 12<<20, &data); err != nil {
-		return "", err
-	}
-	var releases []struct {
-		Tag        string `json:"tag_name"`
-		Draft      bool   `json:"draft"`
-		Prerelease bool   `json:"prerelease"`
-	}
-	if err := json.Unmarshal([]byte(data.String()), &releases); err != nil {
-		return "", err
-	}
+func validUpdateMirror(value string) bool {
+	address, err := url.Parse(value)
+	return err == nil && address.Scheme == "https" && address.Hostname() != "" &&
+		address.User == nil && address.RawQuery == "" && !address.ForceQuery && address.Fragment == ""
+}
+
+type releaseCandidate struct {
+	Tag        string `json:"tag_name"`
+	Draft      bool   `json:"draft"`
+	Prerelease bool   `json:"prerelease"`
+}
+
+func selectReleaseVersion(releases []releaseCandidate, preview bool) string {
 	best := ""
 	for _, item := range releases {
 		version, ok := strings.CutPrefix(item.Tag, "v")
-		if !ok || !validVersion(version) || item.Draft || (item.Prerelease && !strings.Contains(current, "-")) {
+		if !ok || !validVersion(version) || item.Draft || (!preview && (item.Prerelease || strings.Contains(version, "-"))) {
 			continue
 		}
 		if best == "" || versionOrder(version, best) > 0 {
 			best = version
 		}
 	}
+	return best
+}
+
+func releaseBase(ctx context.Context, client *http.Client, current, expected, mirror string) (string, error) {
+	override, err := os.ReadFile(filepath.Join(ConfigDir, "release-source"))
+	if err == nil && mirror == "" {
+		if !validUpdateMirror(strings.TrimSpace(string(override))) {
+			return "", errors.New("invalid release source")
+		}
+		return strings.TrimRight(strings.TrimSpace(string(override)), "/") + "/", nil
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	if expected != "" {
+		base := releaseRepository + "v" + expected + "/"
+		if mirror != "" {
+			base = strings.TrimRight(mirror, "/") + "/" + base
+		}
+		return base, nil
+	}
+
+	preview := strings.Contains(current, "-")
+	endpoint := releaseAPI + "/latest"
+	if preview {
+		endpoint = releaseAPI + "?per_page=20"
+	}
+	var data strings.Builder
+	lookup, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	if err := releaseRead(lookup, client, endpoint, 2<<20, &data); err != nil {
+		return "", err
+	}
+	var releases []releaseCandidate
+	if preview {
+		err = json.Unmarshal([]byte(data.String()), &releases)
+	} else {
+		releases = make([]releaseCandidate, 1)
+		err = json.Unmarshal([]byte(data.String()), &releases[0])
+	}
+	if err != nil {
+		return "", err
+	}
+	best := selectReleaseVersion(releases, preview)
 	if best == "" {
 		return "", errors.New("no Sing Man server release is available")
 	}
@@ -236,7 +272,7 @@ func verifyManifest(_ context.Context, file, signature, arch string) (release, e
 	return release{Version: fields[0], Arch: arch, Asset: fields[2], SHA256: strings.ToLower(fields[3]), Size: size}, nil
 }
 
-func fetchRelease(ctx context.Context, current, directory string) (release, error) {
+func fetchRelease(ctx context.Context, current, expected, mirror, directory string) (release, error) {
 	arch, err := platform.Arch(ctx)
 	if err != nil || !archRE.MatchString(arch) {
 		return release{}, errors.New("unknown package architecture")
@@ -245,7 +281,7 @@ func fetchRelease(ctx context.Context, current, directory string) (release, erro
 	if err != nil {
 		return release{}, err
 	}
-	base, err := releaseBase(ctx, client, current)
+	base, err := releaseBase(ctx, client, current, expected, mirror)
 	if err != nil {
 		return release{}, err
 	}
@@ -259,10 +295,13 @@ func fetchRelease(ctx context.Context, current, directory string) (release, erro
 	}
 	record, err := verifyManifest(ctx, name, name+".sig", arch)
 	record.Base = base
-	if strings.HasPrefix(base, releaseRepository) && base != releaseRepository+"v"+record.Version+"/" {
+	if err != nil {
+		return release{}, err
+	}
+	if (expected != "" && record.Version != expected) || (strings.HasPrefix(base, releaseRepository) && base != releaseRepository+"v"+record.Version+"/") {
 		return release{}, errors.New("unexpected signed release version")
 	}
-	if err == nil {
+	if expected == "" {
 		var notes strings.Builder
 		if releaseRead(ctx, client, base+"release-notes.txt", 32<<10, &notes) == nil {
 			record.Notes = strings.TrimSpace(notes.String())

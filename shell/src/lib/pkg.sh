@@ -32,18 +32,11 @@ pkg::install() {
 }
 pkg::install_quiet() { pkg::install "$@" >/dev/null 2>&1; }
 pkg::purge()         { sys::require_system_tools && pkg::_apt_noninteractive purge -y "$@"; }
-pkg::autoremove()    { sys::require_system_tools && pkg::_apt_noninteractive autoremove -y --purge "$@"; }
-pkg::clean()         { sys::require_system_tools && pkg::_apt clean; }
-
-pkg::full_upgrade() {
-    sys::require_system_tools || return 1
-    pkg::_apt_noninteractive "$@" -y full-upgrade
-}
 
 # 必须先补齐 flock 才能获取运行锁；这里只安装锁依赖，不做其他初始化。
 pkg::ensure_lock_dep() {
     sys::has_cmd flock && return 0
-    log::info "正在安装运行锁依赖 flock..."
+    log::info "正在安装 flock…"
     local package="util-linux"
     sys::is_openwrt && package="flock"
     pkg::update && pkg::install "$package" && sys::has_cmd flock
@@ -84,16 +77,15 @@ pkg::ensure_deps() {
     fi
 
     if [[ ${#missing[@]} -gt 0 ]]; then
-        log::info "正在安装必要依赖: ${missing[*]}"
+        log::info "正在安装依赖：${missing[*]}"
         if ! pkg::update quiet; then
-            log::warn "软件源索引刷新失败，重试以显示错误..."
-            pkg::update || { log::err "软件源索引刷新失败，请检查软件源/DNS/网络"; return 1; }
+            log::warn "软件源索引刷新失败。"
+            pkg::update || return 1
         fi
         if ! pkg::install_quiet "${missing[@]}"; then
-            log::warn "依赖安装静默失败，重试 verbose 模式以暴露错误..."
+            log::warn "正在重试安装依赖…"
             if ! pkg::install "${missing[@]}"; then
                 log::err "依赖安装失败: ${missing[*]}"
-                log::info "常见原因: 软件源失效 / DNS 故障 / 签名过期 / 网络受限"
                 return 1
             fi
         fi

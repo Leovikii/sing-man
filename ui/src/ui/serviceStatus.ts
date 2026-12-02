@@ -13,7 +13,7 @@ const serviceIssueCopy: Record<ServiceIssue, readonly [title: string, descriptio
   coreMissing: ['Core missing'],
   configMissing: ['Configuration missing', 'Add a configuration or update the selected one.'],
   detecting: ['Checking network'],
-  standby: ['Smart standby', 'Direct access is available.'],
+  standby: ['Smart standby'],
   networkTimeout: ['Network check timed out', 'Check your connection.'],
   networkUnverified: ['Could not verify the network', 'Check your connection or sign in.'],
   permissionRequired: ['Administrator permission needed'],
@@ -53,5 +53,5 @@ export function serviceStatusContent(status: ServiceStatus) {
     return { title, description, loading: issue === 'detecting', offerLogs }
   }
   if (state === 'running') return { title: 'Running' }
-  return { title: 'Ready to start', description: 'Start sing-box to see connections and traffic.' }
+  return { title: 'Ready to start' }
 }

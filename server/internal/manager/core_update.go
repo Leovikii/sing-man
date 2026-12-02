@@ -83,16 +83,8 @@ func coreChannel(ctx context.Context, core platform.Core, state State) string {
 	return ""
 }
 
-func coreLatest(ctx context.Context) (string, error) {
-	state, err := readState()
-	if err != nil {
-		return "", err
-	}
-	core, err := platform.Read(ctx)
-	if err != nil {
-		return "", err
-	}
-	switch coreChannel(ctx, core, state) {
+func coreLatest(ctx context.Context, channel string) (string, error) {
+	switch channel {
 	case "apt":
 		if fileExists("/etc/apt/sources.list.d/sing-man-sagernet.list") {
 			if err := commandOK(ctx, "/usr/bin/apt-get", "-o", "Dir::Etc::sourcelist=/etc/apt/sources.list.d/sing-man-sagernet.list", "-o", "Dir::Etc::sourceparts=-", "-o", "APT::Update::Error-Mode=any", "update"); err != nil {
@@ -273,7 +265,7 @@ func InstallMissingCore(ctx context.Context, version, verifiedAPK string) error 
 		if version != "" || verifiedAPK != "" {
 			return errors.New("Debian installs sing-box from a signed APT source")
 		}
-		version, err = coreLatest(ctx)
+		version, err = coreLatest(ctx, "apt")
 		if err != nil {
 			return err
 		}

@@ -32,15 +32,70 @@ var version = "dev"
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
-		log.Fatal(err)
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
 	}
 }
 
+var commands = [...]struct{ name, arguments, description string }{
+	{"status", "", "Show the WebUI, worker and boot status"},
+	{"start", "", "Start the WebUI and worker"},
+	{"stop", "", "Stop the WebUI and worker"},
+	{"restart", "", "Restart the WebUI and worker"},
+	{"enable", "", "Enable startup at boot"},
+	{"disable", "", "Disable startup at boot"},
+	{"health", "", "Check that the WebUI is ready"},
+	{"version", "", "Show the installed version"},
+	{"setup", " [--bind IP:PORT] [--names NAMES]", "Initialize the WebUI using a password from stdin"},
+	{"passwd", "", "Reset the WebUI password from stdin"},
+	{"listen", " --bind IP:PORT [--names NAMES]", "Change the WebUI address"},
+	{"update", " app VERSION [MIRROR]", "Update Sing Man to a published version"},
+	{"uninstall", "", "Uninstall Sing Man"},
+	{"recover-app", "", "Recover an interrupted update"},
+	{"install-core", " [VERSION VERIFIED-APK]", ""},
+	{"apply-update", " TARGET TASK-ID", ""},
+	{"serve", "", ""}, {"worker", "", ""}, {"boot", "", ""}, {"relinquish", "", ""},
+}
+
+func helpFlag(value string) bool { return value == "-h" || value == "--help" }
+
 func run(args []string) error {
-	if len(args) == 0 {
-		return errors.New("usage: sing-man version|setup|passwd|listen|serve|worker|boot")
+	if len(args) == 0 || (len(args) == 1 && helpFlag(args[0])) {
+		fmt.Println("Usage: sing-man <command> [options]\n\nCommands:")
+		for _, command := range commands {
+			if command.description != "" {
+				fmt.Printf("  %-13s %s\n", command.name, command.description)
+			}
+		}
+		fmt.Println("\nRun 'sing-man <command> -h' for command usage.")
+		return nil
 	}
-	if args[0] == "version" || args[0] == "--version" {
+	if len(args) == 1 && args[0] == "--version" {
+		fmt.Println("Sing Man " + version)
+		return nil
+	}
+	var usage string
+	for _, command := range commands {
+		if args[0] != command.name {
+			continue
+		}
+		usage = "Usage: sing-man " + command.name + command.arguments
+		if len(args) == 2 && helpFlag(args[1]) {
+			fmt.Println(usage)
+			if command.description != "" {
+				fmt.Println(command.description)
+			}
+			return nil
+		}
+		if len(args) > 1 && command.arguments == "" {
+			return fmt.Errorf("unexpected argument %q\n%s", args[1], usage)
+		}
+		break
+	}
+	if usage == "" {
+		return fmt.Errorf("unknown command %q. Run 'sing-man -h' for help", args[0])
+	}
+	if args[0] == "version" {
 		fmt.Println("Sing Man " + version)
 		return nil
 	}
@@ -48,6 +103,12 @@ func run(args []string) error {
 		return err
 	}
 	switch args[0] {
+	case "status":
+		status, err := platform.ReadPanelStatus(context.Background())
+		fmt.Printf("WebUI: %s\nWorker: %s\nStartup at boot: %s\n", status.WebUI, status.Worker, status.Boot)
+		return err
+	case "start", "stop", "restart", "enable", "disable":
+		return controlPanel(args[0])
 	case "serve":
 		return serve()
 	case "health":
@@ -72,19 +133,37 @@ func run(args []string) error {
 		case 3:
 			return manager.InstallMissingCore(context.Background(), args[1], args[2])
 		default:
-			return errors.New("usage: sing-man install-core [version verified-apk]")
+			return errors.New(usage)
 		}
 	case "apply-update":
 		if len(args) != 3 {
-			return errors.New("update target and task ID are required")
+			return errors.New(usage)
 		}
 		return manager.RunUpdate(context.Background(), args[1], args[2], version)
 	case "update":
-		if len(args) != 2 || args[1] != "app" {
-			return errors.New("usage: sing-man update app")
+		if len(args) < 3 || len(args) > 4 || args[1] != "app" || strings.HasPrefix(args[2], "-") {
+			return errors.New(usage)
 		}
-		return requestAppUpdate()
+		mirror := ""
+		if len(args) == 4 {
+			mirror = args[3]
+		}
+		if err := manager.RequestAppUpdate(version, args[2], mirror); err != nil {
+			return err
+		}
+		fmt.Println("Application update requested. See the WebUI for the result.")
+		return nil
 	case "setup":
+		options := flag.NewFlagSet("setup", flag.ContinueOnError)
+		options.SetOutput(io.Discard)
+		bind := options.String("bind", "127.0.0.1:8443", "")
+		names := options.String("names", "", "")
+		if err := options.Parse(args[1:]); err != nil {
+			return fmt.Errorf("%w\n%s", err, usage)
+		}
+		if options.NArg() != 0 {
+			return fmt.Errorf("unexpected argument %q\n%s", options.Arg(0), usage)
+		}
 		if os.Geteuid() != 0 {
 			return errors.New("run setup as root")
 		}
@@ -101,15 +180,6 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
-		options := flag.NewFlagSet("setup", flag.ContinueOnError)
-		bind := options.String("bind", "127.0.0.1:8443", "management IP and HTTPS port")
-		names := options.String("names", "", "additional management names or IPs separated by commas")
-		if err := options.Parse(args[1:]); err != nil {
-			return err
-		}
-		if options.NArg() != 0 {
-			return errors.New("unexpected setup arguments")
-		}
 		password, err := readPassword()
 		if err != nil {
 			return err
@@ -120,9 +190,6 @@ func run(args []string) error {
 		}
 		return server.Setup(manager.ConfigDir, *bind, password, extra, gid)
 	case "passwd":
-		if len(args) != 1 {
-			return errors.New("usage: sing-man passwd (password on standard input)")
-		}
 		if os.Geteuid() != 0 {
 			return errors.New("run passwd as root")
 		}
@@ -132,17 +199,18 @@ func run(args []string) error {
 		}
 		return changeSite(func(site *server.Site) error { return site.ResetPassword(password) })
 	case "listen":
-		if os.Geteuid() != 0 {
-			return errors.New("run listen as root")
-		}
 		options := flag.NewFlagSet("listen", flag.ContinueOnError)
-		bind := options.String("bind", "", "management IP and HTTPS port")
-		names := options.String("names", "", "additional management names or IPs separated by commas")
+		options.SetOutput(io.Discard)
+		bind := options.String("bind", "", "")
+		names := options.String("names", "", "")
 		if err := options.Parse(args[1:]); err != nil {
-			return err
+			return fmt.Errorf("%w\n%s", err, usage)
 		}
 		if *bind == "" || options.NArg() != 0 {
-			return errors.New("usage: sing-man listen --bind <IP:port> [--names <names>]")
+			return errors.New(usage)
+		}
+		if os.Geteuid() != 0 {
+			return errors.New("run listen as root")
 		}
 		var extra []string
 		options.Visit(func(option *flag.Flag) {
@@ -159,6 +227,29 @@ func run(args []string) error {
 	default:
 		return errors.New("unknown Sing Man command")
 	}
+}
+
+func controlPanel(action string) error {
+	if os.Geteuid() != 0 {
+		return fmt.Errorf("run 'sing-man %s' as root", action)
+	}
+	lock, err := manager.Lock()
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := manager.CheckMaintenance(); err != nil {
+		return err
+	}
+	if action == "start" || action == "restart" {
+		if _, err := os.Stat(filepath.Join(manager.ConfigDir, "host.json")); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return errors.New("WebUI is not initialized. Run 'sing-man setup -h'")
+			}
+			return err
+		}
+	}
+	return platform.PanelAction(context.Background(), action)
 }
 
 func readPassword() (string, error) {
@@ -221,59 +312,6 @@ func workerClient() *http.Client {
 		},
 	}
 	return &http.Client{Transport: transport, Timeout: 85 * time.Second}
-}
-
-func requestAppUpdate() error {
-	check, err := appUpdateCommand("checkUpdate")
-	if err != nil {
-		return err
-	}
-	switch check.State {
-	case "latest":
-		fmt.Println("Sing Man is up to date.")
-		return nil
-	case "available":
-		if _, err := appUpdateCommand("installUpdate"); err != nil {
-			return err
-		}
-	case "updating":
-	default:
-		if check.Error != "" {
-			return errors.New(check.Error)
-		}
-		return errors.New("application updates are unavailable")
-	}
-	fmt.Println("Application update requested. See the version row for the result.")
-	return nil
-}
-
-type appUpdateStatus struct{ State, Error string }
-
-func appUpdateCommand(kind string) (appUpdateStatus, error) {
-	var status appUpdateStatus
-	data, err := json.Marshal(map[string]string{"kind": kind, "target": "app"})
-	if err != nil {
-		return status, err
-	}
-	response, err := workerClient().Post("http://worker/commands", "application/json", strings.NewReader(string(data)))
-	if err != nil {
-		return status, err
-	}
-	defer response.Body.Close()
-	var result struct {
-		Notice  *struct{ Message struct{ Text string } }
-		Updates map[string]appUpdateStatus
-	}
-	if response.StatusCode != http.StatusOK {
-		return status, errors.New("update request failed")
-	}
-	if err := json.NewDecoder(response.Body).Decode(&result); err != nil {
-		return status, err
-	}
-	if result.Notice != nil {
-		return status, errors.New(result.Notice.Message.Text)
-	}
-	return result.Updates["app"], nil
 }
 
 func serve() error {

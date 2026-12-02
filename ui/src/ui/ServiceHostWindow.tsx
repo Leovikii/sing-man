@@ -71,7 +71,7 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
       state: pending?.kind === 'checkUpdate' && pending.target === target ? 'checking' : update.state,
       progress: update.progress ?? 0, remoteVersion: update.version ?? '', onUpdate: target === 'app' ? updatePrompt.show : install,
       onRetry: install, onCheck: () => void execute({ kind: 'checkUpdate', target }),
-      running: status === 'running', disabled: busy || installing, restartOnSuccess: false,
+      disabled: busy || installing, restartOnSuccess: false,
     } }
   }
   const logLines = snapshot.logs.map(log => [

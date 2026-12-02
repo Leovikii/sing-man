@@ -23,7 +23,7 @@ repo="repos/$GITHUB_REPOSITORY"
 release_url="https://github.com/$GITHUB_REPOSITORY"
 windows=sing-man-windows-x64-setup.exe
 assets=("$windows" "$windows.sig")
-for package in sing-man-openwrt-x86_64.apk sing-man-debian-amd64.deb sing-man-linux-x64.tar.gz; do
+for package in sing-man-openwrt-x86_64.apk sing-man-debian-amd64.deb sing-man-linux-x64.tar.gz install-sing-man.sh sm.sh; do
     assets+=("$package" "$package.manifest" "$package.manifest.sig")
 done
 assets+=(sing-box-openwrt-x86_64.manifest sing-box-openwrt-x86_64.manifest.sig latest.json release-notes.txt)

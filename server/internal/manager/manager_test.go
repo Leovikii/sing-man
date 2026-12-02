@@ -13,6 +13,22 @@ import (
 	"testing"
 )
 
+func TestReleaseChannels(t *testing.T) {
+	releases := []releaseCandidate{
+		{Tag: "v0.2.0-beta.9", Prerelease: true},
+		{Tag: "v0.3.0", Draft: true},
+		{Tag: "v0.2.0-beta.10", Prerelease: true},
+		{Tag: "v0.1.0"},
+		{Tag: "v0.4.0-alpha.1"},
+	}
+	if got := selectReleaseVersion(releases, false); got != "0.1.0" {
+		t.Errorf("stable release = %q", got)
+	}
+	if got := selectReleaseVersion(releases[:4], true); got != "0.2.0-beta.10" {
+		t.Errorf("preview release = %q", got)
+	}
+}
+
 func TestReleaseOrdering(t *testing.T) {
 	for _, pair := range [][2]string{
 		{"0.1.0-test.2", "0.1.0-test.10"},

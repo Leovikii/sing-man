@@ -28,7 +28,6 @@ import { SettingsRow as SettingRow, SettingsSwitch } from 'sing-ui/settings'
 import { useLanguage } from 'sing-ui/language'
 
 interface SettingsPageProps {
-  running: boolean
   showUwpModal: boolean
   onOpenUwp: () => void
   onCloseUwp: () => void
@@ -199,7 +198,7 @@ export function EditorDialogs() {
   )
 }
 
-export default function SettingsPage({ running, showUwpModal, onOpenUwp, onCloseUwp, onOpenChangelog }: SettingsPageProps) {
+export default function SettingsPage({ showUwpModal, onOpenUwp, onCloseUwp, onOpenChangelog }: SettingsPageProps) {
   const app = useApp()
   const { language, onLanguage, t } = useLanguage()
   const proxySwitch = useId()
@@ -217,7 +216,7 @@ export default function SettingsPage({ running, showUwpModal, onOpenUwp, onClose
         coreVersion={{ version: app.coreExists ? app.localVer : null, update: {
           kind: 'kernel', state: app.updateState, progress: app.downloadProgress, remoteVersion: app.remoteVer,
           onCheck: () => void app.checkUpdate(), onUpdate: () => void app.performUpdate(), onRetry: () => void app.performUpdate(),
-          running, disabled: app.isChangingUpdateChannel || app.programUpdateState === 'updating',
+          disabled: app.isChangingUpdateChannel || app.programUpdateState === 'updating',
         } }}
         onOpenRepository={url => void Backend.BrowserOpenURL(url).catch(error => app.setErrorAlert(error instanceof Error ? error.message : String(error)))}
         aboutExtra={<>
