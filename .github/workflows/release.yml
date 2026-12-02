@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing editable release tag
+        description: Tag to resume or repair
         required: true
         type: string
       source_sha:
@@ -45,9 +45,10 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             [[ "$REPAIR_SHA" =~ ^[0-9a-f]{40}$ ]]
             git rev-list --first-parent HEAD | grep -Fx "$REPAIR_SHA" >/dev/null
+            cp .github/scripts/release.sh "$RUNNER_TEMP/release.sh"
             git checkout --detach "$REPAIR_SHA"
             bash .github/scripts/check-versions.sh HEAD
-            bash .github/scripts/release.sh repair-plan "$REPAIR_TAG"
+            bash "$RUNNER_TEMP/release.sh" repair-plan "$REPAIR_TAG"
             exit
           fi
           if ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
@@ -147,4 +148,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_SHA: ${{ needs.plan.outputs.sha }}
           REPAIR_TAG: ${{ inputs.tag }}
-        run: bash .github/scripts/release.sh publish output/release
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+            git show "$GITHUB_SHA:.github/scripts/release.sh" > "$RUNNER_TEMP/release.sh"
+            bash "$RUNNER_TEMP/release.sh" publish output/release
+          else
+            bash .github/scripts/release.sh publish output/release
+          fi
