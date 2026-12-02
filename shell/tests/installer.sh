@@ -20,7 +20,7 @@ awk -v key="$work/key.pub" -v root="$work" '
      gsub(/\/run\/systemd\/system/, root "/systemd");
      gsub(/command -v sing-box/, "command -v isolated-test-no-core");
      gsub(/\/etc\/sing-man/, root "/config"); gsub(/\/usr\/lib\/sing-man\/state/, root "/state"); print}
-' server/packaging/install-sing-man.sh > "$work/installer"
+' shell/downloads/install-sing-man.sh > "$work/installer"
 
 cat > "$work/bin/id" <<'EOF'
 #!/bin/sh
@@ -66,11 +66,14 @@ while [ "$#" -gt 1 ]; do
     shift
 done
 case "$1" in
+    */main/shell/downloads/*) cp "$TEST_ROOT/assets/${1##*/}" "$target" ;;
+    */release-metadata/releases/v0.1.0-alpha.10/*.manifest|*/release-metadata/releases/v0.1.0-alpha.10/*.manifest.sig)
+        cp "$TEST_ROOT/assets/${1##*/}" "$target" ;;
     */releases/latest)
         if [ ! -f "$TEST_ROOT/stable.json" ]; then printf 404; exit 22; fi
         cp "$TEST_ROOT/stable.json" "$target" ;;
     */releases\?per_page=20) cp "$TEST_ROOT/releases.json" "$target" ;;
-    */releases/download/v0.1.0-alpha.10/*|*/releases/download/v0.1.0/*) cp "$TEST_ROOT/assets/${1##*/}" "$target" ;;
+    */releases/download/v0.1.0-alpha.10/*.apk) cp "$TEST_ROOT/assets/${1##*/}" "$target" ;;
     */releases/download/v1.14.7/*) cp "$TEST_ROOT/assets/${1##*/}" "$target" ;;
     *) printf 500; exit 22 ;;
 esac
@@ -80,17 +83,17 @@ chmod +x "$work/bin/"*
 
 cat > "$work/releases.json" <<'EOF'
 [
-  {"tag_name":"v0.1.0-alpha.9","draft":false,"prerelease":true,"assets":[{"name":"install-sing-man.sh"}]},
-  {"tag_name":"v0.1.0-alpha.10","draft":false,"prerelease":true,"assets":[{"name":"install-sing-man.sh"},{"name":"sm.sh"},{"name":"sing-man-openwrt-x86_64.apk"}]},
-  {"tag_name":"v0.1.0","draft":true,"prerelease":false,"assets":[{"name":"install-sing-man.sh"}]}
+  {"tag_name":"v0.1.0-alpha.9","draft":false,"prerelease":true,"assets":[{"name":"sing-man-openwrt-x86_64.apk"}]},
+  {"tag_name":"v0.1.0-alpha.10","draft":false,"prerelease":true,"assets":[{"name":"sing-man-openwrt-x86_64.apk"}]},
+  {"tag_name":"v0.1.0","draft":true,"prerelease":false,"assets":[{"name":"sing-man-openwrt-x86_64.apk"}]}
 ]
 EOF
 
-sh "$work/installer" self-update | grep -Fq 'No newer release is available in the stable channel.'
+
 printf '0.1.0-alpha.3\n' > "$work/installed"
 printf '5\n0\n' | TERM=xterm NO_COLOR=1 script -qec "sh '$work/installer'" /dev/null > "$work/menu"
 grep -Eq '^  Installed app +0\.1\.0-alpha\.3' "$work/menu"
-grep -Eq '^  Installer +0\.1\.0-alpha\.4' "$work/menu"
+grep -Eq '^  Installer +0\.1\.0-alpha\.5' "$work/menu"
 grep -Eq '^  Update channel +Stable only' "$work/menu"
 grep -Eq '^  Update channel +Include previews' "$work/menu"
 if grep -Fq $'\e' "$work/menu"; then exit 1; fi
@@ -132,53 +135,53 @@ sign_asset install-sing-man.sh install-sing-man.sh any
 cp "$work/installer" "$work/debian-installer"
 cp "$asset" "$work/signed-script"
 printf '# tampered\n' >> "$asset"
-if sh "$work/installer" self-update --channel preview; then
+if sh "$work/installer" self-update; then
     echo 'Tampered installer was accepted' >&2
     exit 1
 fi
 cmp "$work/installer" "$work/debian-installer"
 cp "$work/signed-script" "$asset"
-sh "$work/installer" self-update --channel preview
+sh "$work/installer" self-update
 test "$(sh "$work/installer" --version)" = 0.1.0-alpha.10
+sh "$work/installer" self-update | grep -Fq 'No newer script is available in the repository.'
 printf 'ID=debian\n' > "$work/os-release"
-sh "$work/debian-installer" self-update --channel preview
+sh "$work/debian-installer" self-update
 test "$(sh "$work/debian-installer" --version)" = 0.1.0-alpha.10
 
 toolkit_update() (
-    local test_platform=$1 test_channel=$2
+    local test_platform=$1
     # Load the generated functions without starting the interactive entry point.
     # shellcheck disable=SC1090
-    source <(sed '$d' shell/sm.sh)
+    source <(sed '$d' shell/downloads/sm.sh)
     # shellcheck disable=SC2034
     RELEASE_KEY=$(cat "$work/key.pub")
     # shellcheck disable=SC2034
     PLATFORM=$test_platform INSTALL_PATH="$work/$test_platform-sm.sh"
     # shellcheck disable=SC2034
+    SCRIPT_VERSION=$(script_version "$INSTALL_PATH")
+    # shellcheck disable=SC2034
     TMP_DIR=$(mktemp -d "$work/toolkit.XXXXXX")
-    ui::prompt() { printf -v "$2" '%s' "$test_channel"; }
     ui::confirm() { return 0; }
     self::update
 )
 
-cp shell/sm.sh "$work/openwrt-sm.sh"
-cp shell/sm.sh "$work/debian-sm.sh"
-toolkit_update openwrt '' | grep -F '所选渠道没有更新。'
-cmp shell/sm.sh "$work/openwrt-sm.sh"
-sed 's/^SCRIPT_VERSION=.*/SCRIPT_VERSION="0.1.0-alpha.10"/' shell/sm.sh > "$work/assets/sm.sh"
+cp shell/downloads/sm.sh "$work/openwrt-sm.sh"
+cp shell/downloads/sm.sh "$work/debian-sm.sh"
+sed 's/^SCRIPT_VERSION=.*/SCRIPT_VERSION="0.1.0-alpha.10"/' shell/downloads/sm.sh > "$work/assets/sm.sh"
 sign_asset sm.sh sm.sh any
 cp "$work/assets/sm.sh" "$work/signed-toolkit"
 printf '# tampered\n' >> "$work/assets/sm.sh"
-if toolkit_update openwrt 2; then
+if toolkit_update openwrt; then
     echo 'Tampered toolkit was accepted' >&2
     exit 1
 fi
-cmp shell/sm.sh "$work/openwrt-sm.sh"
+cmp shell/downloads/sm.sh "$work/openwrt-sm.sh"
 cp "$work/signed-toolkit" "$work/assets/sm.sh"
-toolkit_update openwrt 2
+toolkit_update openwrt
 test "$(bash "$work/openwrt-sm.sh" --version)" = 0.1.0-alpha.10
+toolkit_update openwrt | grep -F '仓库没有更新的脚本版本。'
 
-printf '%s\n' '{"tag_name":"v0.1.0","draft":false,"prerelease":false,"assets":[{"name":"sm.sh"}]}' > "$work/stable.json"
-sed 's/^SCRIPT_VERSION=.*/SCRIPT_VERSION="0.1.0"/' shell/sm.sh > "$work/assets/sm.sh"
+sed 's/^SCRIPT_VERSION=.*/SCRIPT_VERSION="0.1.0"/' shell/downloads/sm.sh > "$work/assets/sm.sh"
 sign_asset sm.sh sm.sh any 0.1.0
-toolkit_update debian 1
+toolkit_update debian
 test "$(bash "$work/debian-sm.sh" --version)" = 0.1.0

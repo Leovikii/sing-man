@@ -71,29 +71,6 @@ sb::openwrt_release() {
     net::fetch "$url" 8
 }
 
-# The server runs this entry under its own transaction lock.
-sb::openwrt_worker() {
-    local release version
-    case "${1:-}" in
-        service)
-            case "${2:-}" in
-                start|stop|restart|enable|disable) svc::_procd sing-box "$2" ;;
-                *) return 2 ;;
-            esac ;;
-        check)
-            release=$(sb::openwrt_release) || return 1
-            version=$(sb::openwrt_release_version "$release") || return 1
-            sb::openwrt_asset "$release" "$version" >/dev/null || return 1
-            printf '%s\n' "$version" ;;
-        download)
-            version="${2:-}"
-            version::is_valid "$version" && ! version::is_prerelease "$version" && [[ "${3:-}" == /* ]] || return 1
-            release=$(sb::openwrt_release "$version") || return 1
-            sb::download_openwrt_apk "$release" "$version" "$3" ;;
-        *) return 2 ;;
-    esac
-}
-
 sb::restore_openwrt_package() {
     local version="$1" was_active="$2" release
     local previous="$TMP_DIR/sing-box-previous.apk"

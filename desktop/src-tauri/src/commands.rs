@@ -1966,7 +1966,7 @@ pub async fn check_program_update(
         let release = latest_release(
             PROGRAM_REPOSITORY_API,
             snapshot.settings.pre_release,
-            release_has_updater_metadata,
+            release_has_program_installer,
         )
         .await?;
         let installed = &app.package_info().version;
@@ -3040,7 +3040,7 @@ fn program_update_endpoint(tag: &str) -> Result<Url, AppError> {
         ));
     }
     Url::parse(&format!(
-        "{PROGRAM_REPOSITORY}/releases/download/{tag}/latest.json"
+        "https://raw.githubusercontent.com/Leovikii/sing-man/release-metadata/releases/{tag}/latest.json"
     ))
     .map_err(|error| AppError::detailed("update_check_failed", error.to_string()))
 }
@@ -3124,11 +3124,11 @@ fn program_changelog(release: &ReleaseInfo, version: &str) -> String {
     format!("Release notes are unavailable. [View release on GitHub]({PROGRAM_REPOSITORY}/releases/tag/{PRODUCT_RELEASE_PREFIX}{version})")
 }
 
-fn release_has_updater_metadata(release: &ReleaseInfo) -> bool {
+fn release_has_program_installer(release: &ReleaseInfo) -> bool {
     release
         .assets
         .iter()
-        .any(|asset| asset.name == "latest.json")
+        .any(|asset| asset.name == "sing-man-windows-x64-setup.exe")
 }
 
 fn http_client() -> Result<Client, AppError> {
@@ -3452,7 +3452,7 @@ mod tests {
     }
     use super::{
         current_time_string, http_client, install_staged_file, limit_log_lines, mirrored_url,
-        program_update_endpoint, release_has_updater_metadata, requested_mode,
+        program_update_endpoint, release_has_program_installer, requested_mode,
         restore_installed_file, staged_profile_path, window_theme, AppPaths, DataSnapshot, Profile,
         ReleaseInfo, Theme, HTTP_USER_AGENT,
     };
@@ -3576,13 +3576,13 @@ mod tests {
             program_update_endpoint("v3.0.1")
                 .expect("stable endpoint")
                 .as_str(),
-            "https://github.com/Leovikii/sing-man/releases/download/v3.0.1/latest.json"
+            "https://raw.githubusercontent.com/Leovikii/sing-man/release-metadata/releases/v3.0.1/latest.json"
         );
         assert_eq!(
             program_update_endpoint("v3.0.1-test.1")
                 .expect("pre-release endpoint")
                 .as_str(),
-            "https://github.com/Leovikii/sing-man/releases/download/v3.0.1-test.1/latest.json"
+            "https://raw.githubusercontent.com/Leovikii/sing-man/release-metadata/releases/v3.0.1-test.1/latest.json"
         );
         assert!(program_update_endpoint("3.0.1").is_err());
         assert!(program_update_endpoint("v../other").is_err());
@@ -3614,22 +3614,22 @@ mod tests {
     }
 
     #[test]
-    fn legacy_release_without_updater_metadata_is_not_updateable() {
+    fn release_discovery_requires_the_program_installer() {
         let legacy: ReleaseInfo = serde_json::from_value(json!({
             "tag_name":"v2.8.0",
             "prerelease":false,
             "assets":[{"name":"WinBox-v2.8.0-windows-amd64.zip","browser_download_url":"https://example.invalid/legacy.zip"}]
         }))
         .expect("legacy release");
-        assert!(!release_has_updater_metadata(&legacy));
+        assert!(!release_has_program_installer(&legacy));
 
         let current: ReleaseInfo = serde_json::from_value(json!({
             "tag_name":"v3.0.0-alpha.1",
             "prerelease":true,
-            "assets":[{"name":"latest.json","browser_download_url":"https://example.invalid/latest.json"}]
+            "assets":[{"name":"sing-man-windows-x64-setup.exe","browser_download_url":"https://example.invalid/sing-man-windows-x64-setup.exe"}]
         }))
         .expect("updater release");
-        assert!(release_has_updater_metadata(&current));
+        assert!(release_has_program_installer(&current));
     }
 
     #[test]

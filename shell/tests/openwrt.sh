@@ -2,10 +2,11 @@
 # shellcheck disable=SC2034
 set -uo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-SCRIPT_VERSION=$(<"$ROOT_DIR/VERSION")
+SCRIPT_VERSION=$(<"$ROOT_DIR/shell/src/VERSION")
 # shellcheck source=../src/config.sh
 source "$ROOT_DIR/shell/src/config.sh"
-for file in lib/sys.sh lib/version.sh lib/pkg.sh lib/svc.sh self.sh modules/sb.sh modules/sb_openwrt.sh modules/tcp.sh modules/ufw.sh menu/main.sh; do
+source "$ROOT_DIR/shell/common/version.sh"
+for file in lib/sys.sh lib/pkg.sh lib/svc.sh self.sh modules/sb.sh modules/sb_openwrt.sh modules/tcp.sh modules/ufw.sh menu/main.sh; do
     # shellcheck disable=SC1090,SC1091
     source "$ROOT_DIR/shell/src/$file"
 done
@@ -131,8 +132,7 @@ test_procd() {
     chmod +x "$SB_INIT_FILE"
     svc::start sing-box && svc::stop sing-box && svc::restart sing-box && svc::enable sing-box && svc::disable sing-box || return 1
     [[ "$(cat "$TEST_CALLS")" == $'start\nstop\nrestart\nenable\ndisable' ]] || return 1
-    sb::openwrt_worker service restart || return 1
-    if sb::openwrt_worker service reboot; then return 1; fi
+    svc::restart sing-box || return 1
     [[ "$(tail -n 1 "$TEST_CALLS")" == restart ]] || return 1
     timeout() { shift; "$@"; }
     ubus() { printf '%s\n' '{"sing-box":{"instances":{"main":{"running":true}}}}'; }

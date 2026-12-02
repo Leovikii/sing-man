@@ -151,7 +151,7 @@ const fixture = (scenario, dashboardUrl, systemLanguage = 'en') => {
   const emit = (event, payload) => window.__TAURI_INTERNALS__.invoke('plugin:event|emit', { event, payload })
   const calls = []
   const profileMutations = []
-  const version = '0.1.0-alpha.4'
+  const version = '0.1.0-alpha.5'
   const addIds = []
   window.desktopTest = { calls, emit, profileMutations, addIds, state }
   mockWindows('main')
@@ -738,7 +738,7 @@ try {
   await review.getByRole('button', { name: 'Settings', exact: true }).click()
   await review.getByRole('tab', { name: 'Application', exact: true }).click()
   const reviewVersion = review.locator('.setting-row').filter({ hasText: 'App version' })
-  await reviewVersion.getByText('0.1.0-alpha.4', { exact: true }).waitFor()
+  await reviewVersion.getByText('0.1.0-alpha.5', { exact: true }).waitFor()
   assert.equal(await review.evaluate(() => window.desktopTest.calls.includes('check_program_update')), false)
   await review.close()
   console.log('PASS standalone review displays the application version without an update check')

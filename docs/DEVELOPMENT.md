@@ -1,7 +1,7 @@
 # 开发与测试
 
 - `ui/` 维护共享界面、主题、偏好与宿主契约。 [设计规范](UI_DESIGN.md) · [宿主接入](FRONTEND_HOST.md)
-- `desktop/` 提供 Windows Tauri 宿主。`server/` 提供 Debian 和 OpenWrt 的 Go 服务及浏览器宿主。`shell/` 提供独立脚本及 APK 内的运维入口。 [服务端边界](SERVER_DEVELOPMENT.md) · [脚本用法](SHELL.md)
+- `desktop/` 提供 Windows Tauri 宿主。`server/` 提供 Debian 和 OpenWrt 的 Go 服务及浏览器宿主。`shell/` 维护独立脚本、共享实现、验收和下载产物。 [服务端边界](SERVER_DEVELOPMENT.md) · [脚本开发](../shell/README.md)
 - 指向 `main` 的 PR 由 `Main branch gate` 汇总检查。共享 UI、根依赖锁或发布流程变更跑完整矩阵。PR 使用未签名 Windows 评审件和临时服务器签名密钥。 [CI](../.github/workflows/ci.yml) · [发布](RELEASE.md)
 
 ## Windows
@@ -19,7 +19,7 @@ cargo test --manifest-path desktop/src-tauri/Cargo.toml --locked
 
 ## 服务端
 
-在 Linux 使用与目标固件匹配的 OpenWrt SDK。包从同一 ELF 打包为 APK、DEB 和诊断归档。`server/build.sh` 嵌入已构建的浏览器界面及共享默认值。 [测试与打包](../.github/workflows/ci.yml)
+在 Linux 使用与目标固件匹配的 OpenWrt SDK。APK 和 DEB 从同一 ELF 打包。`server/build.sh` 嵌入已构建的浏览器界面及共享默认值。诊断归档用于 CI。服务端独立完成内核运维。 [测试与打包](../.github/workflows/ci.yml) · [独立脚本边界](SERVER_DEVELOPMENT.md#独立脚本边界)
 
 ```sh
 pnpm install --frozen-lockfile
@@ -31,9 +31,9 @@ bash server/tests/integration/smoke.sh <https-origin> <certificate> <version> <O
 
 用容器检查包和 CLI，用虚拟机或设备验证原生服务、升级回滚、管理网访问与固件升级。验签用独立测试密钥覆盖合法包和篡改拒绝。 [签名](RELEASE.md)
 
-## Shell
+## 发布
 
-`shell/src/` 是 `sm.sh` 源码，`shell/installer/` 是 WebUI 安装器源码，`shell/common/` 保存两者共用的发布逻辑。修改后运行 `bash shell/build.sh`，并提交生成的 `shell/sm.sh` 和 `server/packaging/install-sing-man.sh`。运行 `shell/tests/` 下的 `regression.sh`、`openwrt.sh` 和 `autostart.sh`。在 systemd 主机上用 `sudo bash shell/tests/autostart.sh --systemd` 验证原生自启。
+新产品版本使用可编辑 Release。公开附件仅包含 Windows 安装器、Debian DEB 和 OpenWrt APK。安装和更新所需的签名元数据从仓库获取，变更说明使用 Release 正文。脚本从 `main` 上的 `shell/downloads/` 交付，脚本版本在各自的源码目录维护。 [发布手册](RELEASE.md) · [脚本构建](../shell/README.md#build-and-verify) · [实施计划](RELEASE_PLAN.md)
 
 ## 不限端口覆盖
 

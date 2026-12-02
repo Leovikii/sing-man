@@ -6,7 +6,7 @@
 
 set -uo pipefail
 
-SCRIPT_VERSION="0.1.0-alpha.4"
+SCRIPT_VERSION="0.1.0-alpha.5"
 
 # >>> src/config.sh
 # ==============================================================================
@@ -202,123 +202,6 @@ sys::require_supported() {
         return 1
     fi
     PLATFORM="debian"
-}
-
-# >>> src/lib/version.sh
-# ==============================================================================
-# version:: SemVer 校验与比较
-# ==============================================================================
-
-version::is_valid() {
-    local version="${1#v}"
-    [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-([0-9A-Za-z-]+)(\.[0-9A-Za-z-]+)*)?(\+([0-9A-Za-z-]+)(\.[0-9A-Za-z-]+)*)?$ ]] || return 1
-
-    local without_build="${version%%+*}"
-    [[ "$without_build" == *-* ]] || return 0
-    local prerelease="${without_build#*-}" identifier
-    local identifiers=()
-    IFS='.' read -r -a identifiers <<< "$prerelease"
-    for identifier in "${identifiers[@]}"; do
-        if [[ "$identifier" =~ ^[0-9]+$ && "$identifier" != "0" && "$identifier" == 0* ]]; then
-            return 1
-        fi
-    done
-}
-
-version::is_prerelease() {
-    local version="${1#v}"
-    version::is_valid "$version" && [[ "${version%%+*}" == *-* ]]
-}
-
-# 输出 -1、0、1，分别表示左侧版本较小、相同、较大。
-version::compare() {
-    local left="${1#v}" right="${2#v}"
-    local LC_ALL=C
-    version::is_valid "$left" && version::is_valid "$right" || return 2
-
-    left="${left%%+*}"
-    right="${right%%+*}"
-    local left_pre="" right_pre=""
-    if [[ "$left" == *-* ]]; then
-        left_pre="${left#*-}"
-        left="${left%%-*}"
-    fi
-    if [[ "$right" == *-* ]]; then
-        right_pre="${right#*-}"
-        right="${right%%-*}"
-    fi
-
-    local left_core=() right_core=() index
-    IFS='.' read -r -a left_core <<< "$left"
-    IFS='.' read -r -a right_core <<< "$right"
-    for index in 0 1 2; do
-        if (( 10#${left_core[$index]} > 10#${right_core[$index]} )); then
-            printf '1\n'
-            return 0
-        elif (( 10#${left_core[$index]} < 10#${right_core[$index]} )); then
-            printf '%s\n' '-1'
-            return 0
-        fi
-    done
-
-    if [[ -z "$left_pre" && -z "$right_pre" ]]; then
-        printf '0\n'
-        return 0
-    elif [[ -z "$left_pre" ]]; then
-        printf '1\n'
-        return 0
-    elif [[ -z "$right_pre" ]]; then
-        printf '%s\n' '-1'
-        return 0
-    fi
-
-    local left_ids=() right_ids=() left_id right_id max
-    IFS='.' read -r -a left_ids <<< "$left_pre"
-    IFS='.' read -r -a right_ids <<< "$right_pre"
-    max=${#left_ids[@]}
-    (( ${#right_ids[@]} > max )) && max=${#right_ids[@]}
-    for (( index=0; index<max; index++ )); do
-        if (( index >= ${#left_ids[@]} )); then
-            printf '%s\n' '-1'
-            return 0
-        elif (( index >= ${#right_ids[@]} )); then
-            printf '1\n'
-            return 0
-        fi
-        left_id="${left_ids[$index]}"
-        right_id="${right_ids[$index]}"
-        [[ "$left_id" == "$right_id" ]] && continue
-
-        if [[ "$left_id" =~ ^[0-9]+$ && "$right_id" =~ ^[0-9]+$ ]]; then
-            if (( 10#$left_id > 10#$right_id )); then
-                printf '1\n'
-            else
-                printf '%s\n' '-1'
-            fi
-        elif [[ "$left_id" =~ ^[0-9]+$ ]]; then
-            printf '%s\n' '-1'
-        elif [[ "$right_id" =~ ^[0-9]+$ ]]; then
-            printf '1\n'
-        elif [[ "$left_id" > "$right_id" ]]; then
-            printf '1\n'
-        else
-            printf '%s\n' '-1'
-        fi
-        return 0
-    done
-    printf '0\n'
-}
-
-version::gt() {
-    local result
-    result=$(version::compare "$1" "$2") || return 1
-    [[ "$result" -gt 0 ]]
-}
-
-version::ge() {
-    local result
-    result=$(version::compare "$1" "$2") || return 1
-    [[ "$result" -ge 0 ]]
 }
 
 # >>> src/lib/net.sh
@@ -659,12 +542,127 @@ svc::ensure_running() {
     fi
 }
 
+# ==============================================================================
+# version:: SemVer 校验与比较
+# ==============================================================================
+
+version::is_valid() {
+    local version="${1#v}"
+    [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-([0-9A-Za-z-]+)(\.[0-9A-Za-z-]+)*)?(\+([0-9A-Za-z-]+)(\.[0-9A-Za-z-]+)*)?$ ]] || return 1
+
+    local without_build="${version%%+*}"
+    [[ "$without_build" == *-* ]] || return 0
+    local prerelease="${without_build#*-}" identifier
+    local identifiers=()
+    IFS='.' read -r -a identifiers <<< "$prerelease"
+    for identifier in "${identifiers[@]}"; do
+        if [[ "$identifier" =~ ^[0-9]+$ && "$identifier" != "0" && "$identifier" == 0* ]]; then
+            return 1
+        fi
+    done
+}
+
+version::is_prerelease() {
+    local version="${1#v}"
+    version::is_valid "$version" && [[ "${version%%+*}" == *-* ]]
+}
+
+# 输出 -1、0、1，分别表示左侧版本较小、相同、较大。
+version::compare() {
+    local left="${1#v}" right="${2#v}"
+    local LC_ALL=C
+    version::is_valid "$left" && version::is_valid "$right" || return 2
+
+    left="${left%%+*}"
+    right="${right%%+*}"
+    local left_pre="" right_pre=""
+    if [[ "$left" == *-* ]]; then
+        left_pre="${left#*-}"
+        left="${left%%-*}"
+    fi
+    if [[ "$right" == *-* ]]; then
+        right_pre="${right#*-}"
+        right="${right%%-*}"
+    fi
+
+    local left_core=() right_core=() index
+    IFS='.' read -r -a left_core <<< "$left"
+    IFS='.' read -r -a right_core <<< "$right"
+    for index in 0 1 2; do
+        if (( 10#${left_core[$index]} > 10#${right_core[$index]} )); then
+            printf '1\n'
+            return 0
+        elif (( 10#${left_core[$index]} < 10#${right_core[$index]} )); then
+            printf '%s\n' '-1'
+            return 0
+        fi
+    done
+
+    if [[ -z "$left_pre" && -z "$right_pre" ]]; then
+        printf '0\n'
+        return 0
+    elif [[ -z "$left_pre" ]]; then
+        printf '1\n'
+        return 0
+    elif [[ -z "$right_pre" ]]; then
+        printf '%s\n' '-1'
+        return 0
+    fi
+
+    local left_ids=() right_ids=() left_id right_id max
+    IFS='.' read -r -a left_ids <<< "$left_pre"
+    IFS='.' read -r -a right_ids <<< "$right_pre"
+    max=${#left_ids[@]}
+    (( ${#right_ids[@]} > max )) && max=${#right_ids[@]}
+    for (( index=0; index<max; index++ )); do
+        if (( index >= ${#left_ids[@]} )); then
+            printf '%s\n' '-1'
+            return 0
+        elif (( index >= ${#right_ids[@]} )); then
+            printf '1\n'
+            return 0
+        fi
+        left_id="${left_ids[$index]}"
+        right_id="${right_ids[$index]}"
+        [[ "$left_id" == "$right_id" ]] && continue
+
+        if [[ "$left_id" =~ ^[0-9]+$ && "$right_id" =~ ^[0-9]+$ ]]; then
+            if (( 10#$left_id > 10#$right_id )); then
+                printf '1\n'
+            else
+                printf '%s\n' '-1'
+            fi
+        elif [[ "$left_id" =~ ^[0-9]+$ ]]; then
+            printf '%s\n' '-1'
+        elif [[ "$right_id" =~ ^[0-9]+$ ]]; then
+            printf '1\n'
+        elif [[ "$left_id" > "$right_id" ]]; then
+            printf '1\n'
+        else
+            printf '%s\n' '-1'
+        fi
+        return 0
+    done
+    printf '0\n'
+}
+
+version::gt() {
+    local result
+    result=$(version::compare "$1" "$2") || return 1
+    [[ "$result" -gt 0 ]]
+}
+
+version::ge() {
+    local result
+    result=$(version::compare "$1" "$2") || return 1
+    [[ "$result" -ge 0 ]]
+}
+
 RELEASE_KEY='untrusted comment: public key cd6db70ab0781a65
 RWTNbbcKsHgaZZyS9P/JqdIAW/76EaIqHnig3XQ9nxLE+k6V6pnRwlft'
 # Shared release selection, download and verification.
 DEFAULT_MIRROR='https://gh-proxy.org'
-RELEASE_REPO='https://github.com/Leovikii/sing-man/releases/download'
-RELEASE_API='https://api.github.com/repos/Leovikii/sing-man/releases'
+SCRIPT_DOWNLOADS='https://raw.githubusercontent.com/Leovikii/sing-man/main/shell/downloads'
 
 die() { printf '%s\n' "$*" >&2; exit 1; }
 download() {
@@ -708,12 +706,7 @@ valid_version() {
     printf '%s\n' "$1" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(alpha|beta|rc)\.(0|[1-9][0-9]*))?$'
 }
 
-select_version() {
-    endpoint="$RELEASE_API/latest"
-    [ "$channel" = stable ] || endpoint="$RELEASE_API?per_page=20"
-    github_download "$endpoint" "$tmp/releases.json" 12 || return "$?"
-    [ -s "$tmp/releases.json" ] || return 1
-    if ! version=$(jq -r --arg asset "$1" --arg installed "$2" --arg channel "$channel" '
+version_order='
         def decimal:
             select(length > 0 and (. == "0" or (startswith("0") | not))
                 and (explode | all(.[]; . >= 48 and . <= 57))) | tonumber;
@@ -725,19 +718,7 @@ select_version() {
               else ($parts[1] | split(".")) as $pre | select($pre | length == 2)
                 | {alpha: 0, beta: 1, rc: 2}[$pre[0]] as $stage | select($stage != null)
                 | ($pre[1] | decimal) as $number | $base + [$stage, $number]
-              end;
-        (if type == "array" then . elif type == "object" and has("tag_name") then [.] else error("invalid release response") end)
-        | map(select(.draft == false and ($channel != "stable" or .prerelease == false)
-            and any(.assets[]; .name == $asset))
-            | .tag_name | select(startswith("v")) | ltrimstr("v")
-            | select($channel != "stable" or (contains("-") | not))
-            | . as $version | {version: $version, order: order}
-            | select($installed == "" or .order > ($installed | order)))
-        | max_by(.order) | .version // empty
-    ' "$tmp/releases.json"); then return 1; fi
-    [ -n "$version" ] || return 4
-    valid_version "$version"
-}
+              end;'
 
 verify_manifest() {
     if [ "$platform" = openwrt ]; then
@@ -766,8 +747,8 @@ read_manifest() {
 download_manifest() {
     manifest="$tmp/$1.manifest"
     signature="$manifest.sig"
-    github_download "$base/$1.manifest" "$manifest" &&
-        github_download "$base/$1.manifest.sig" "$signature"
+    github_download "${2:-$base}/$1.manifest" "$manifest" &&
+        github_download "${2:-$base}/$1.manifest.sig" "$signature"
 }
 
 verify_package() {
@@ -781,9 +762,16 @@ script_version() {
 }
 
 stage_script_update() {
+    base="$SCRIPT_DOWNLOADS"
+    version=''
     download_manifest "$1" || die 'Could not download the script manifest.'
     verify_manifest "$manifest" "$signature" || die 'Invalid script signature.'
     read_manifest "$manifest" any && [ "$name" = "$1" ] || die 'Invalid script manifest.'
+    version=$release
+    valid_version "$version" || die 'Invalid script version.'
+    newer=$(jq -n --arg installed "$3" --arg candidate "$version" "$version_order"'
+        ($candidate | order) > ($installed | order)') || die 'Could not compare script versions.'
+    [ "$newer" = true ] || return 4
     github_download "$base/$1" "$tmp/script" || die 'Could not download the script.'
     verify_package "$tmp/script" && "$2" -n "$tmp/script" || die 'Invalid script download.'
     [ "$(script_version "$tmp/script")" = "$version" ] || die 'Script version does not match its manifest.'
@@ -813,18 +801,12 @@ self::install_shortcut() {
 }
 
 self::update() (
-    local selection channel=stable mirror='' password_stdin='' platform=$PLATFORM
+    local mirror='' password_stdin='' platform=$PLATFORM
     local tmp replacement='' status=0 version base
     local dependencies=()
 
-    ui::prompt '更新渠道 [1 正式版 / 2 含预览版，默认 1]：' selection
-    case "$selection" in
-        ''|1) ;;
-        2) channel=preview ;;
-        *) log::err '无效选项。'; return 1 ;;
-    esac
-
     sys::has_cmd curl || dependencies+=(curl)
+    sys::has_cmd jq || dependencies+=(jq)
     if sys::is_openwrt; then
         sys::has_cmd usign || dependencies+=(usign)
     else
@@ -837,16 +819,14 @@ self::update() (
     tmp=$(mktemp -d "$TMP_DIR/update.XXXXXX") || die '无法创建更新目录。'
     trap 'rm -rf -- "$tmp"; if [[ -n "$replacement" ]]; then rm -f -- "$replacement"; fi' EXIT
     log::info '正在检查脚本更新…'
-    select_version "$SCRIPT_NAME" "$SCRIPT_VERSION" || status=$?
+    printf '%s\n' "$RELEASE_KEY" > "$tmp/release.pub" || die '无法写入发布公钥。'
+    stage_script_update "$SCRIPT_NAME" bash "$SCRIPT_VERSION" || status=$?
     case "$status" in
         0) ;;
-        4) log::info '所选渠道没有更新。'; return 0 ;;
+        4) log::info '仓库没有更新的脚本版本。'; return 0 ;;
         *) die '无法检查脚本更新。' ;;
     esac
     ui::confirm "将 $SCRIPT_NAME 从 v$SCRIPT_VERSION 更新到 v$version？" || return 0
-    printf '%s\n' "$RELEASE_KEY" > "$tmp/release.pub" || die '无法写入发布公钥。'
-    base="$RELEASE_REPO/v$version"
-    stage_script_update "$SCRIPT_NAME" bash
     replace_script "$INSTALL_PATH" "$SCRIPT_VERSION"
     log::info "已更新至 v$version。请重新运行 $SCRIPT_NAME。"
 )
@@ -1250,29 +1230,6 @@ sb::openwrt_release() {
     local url="$SB_RELEASE_URL"
     if [[ $# -ne 0 ]]; then url="${url%/latest}/tags/v$1"; fi
     net::fetch "$url" 8
-}
-
-# The server runs this entry under its own transaction lock.
-sb::openwrt_worker() {
-    local release version
-    case "${1:-}" in
-        service)
-            case "${2:-}" in
-                start|stop|restart|enable|disable) svc::_procd sing-box "$2" ;;
-                *) return 2 ;;
-            esac ;;
-        check)
-            release=$(sb::openwrt_release) || return 1
-            version=$(sb::openwrt_release_version "$release") || return 1
-            sb::openwrt_asset "$release" "$version" >/dev/null || return 1
-            printf '%s\n' "$version" ;;
-        download)
-            version="${2:-}"
-            version::is_valid "$version" && ! version::is_prerelease "$version" && [[ "${3:-}" == /* ]] || return 1
-            release=$(sb::openwrt_release "$version") || return 1
-            sb::download_openwrt_apk "$release" "$version" "$3" ;;
-        *) return 2 ;;
-    esac
 }
 
 sb::restore_openwrt_package() {
@@ -1946,12 +1903,6 @@ main() {
     sys::require_root
     sys::require_supported /etc/os-release || exit 1
     runtime::set_platform_paths
-    if [[ "${1:-}" == --openwrt-worker ]]; then
-        sys::is_openwrt || return 1
-        shift
-        sb::openwrt_worker "$@"
-        return
-    fi
     runtime::init_tmp || exit 1
     pkg::ensure_lock_dep || { log::err "运行锁依赖准备失败。"; exit 1; }
     runtime::acquire_lock || exit 1

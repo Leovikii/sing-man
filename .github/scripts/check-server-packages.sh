@@ -20,17 +20,13 @@ dpkg-deb -x "$output/sing-man-debian-amd64.deb" "$work/deb"
     "$output/sing-man-openwrt-x86_64.apk"
 cmp "$work/sing-man" "$work/deb/usr/bin/sing-man"
 cmp "$work/sing-man" "$work/apk/usr/bin/sing-man"
-bash -n "$work/apk/usr/libexec/sing-man/sm.sh"
-
-[[ "$(sh "$output/install-sing-man.sh" --version)" == "$version" ]]
-[[ "$(bash "$output/sm.sh" --version)" == "$version" ]]
-cmp "$output/sm.sh" "$work/apk/usr/libexec/sing-man/sm.sh"
-for asset in sing-man-openwrt-x86_64.apk sing-man-debian-amd64.deb sing-man-linux-x64.tar.gz install-sing-man.sh sm.sh; do
+[[ ! -e "$work/apk/usr/libexec/sing-man/openwrt-core-worker" ]]
+[[ ! -e "$work/apk/usr/libexec/sing-man/sm.sh" ]]
+for asset in sing-man-openwrt-x86_64.apk sing-man-debian-amd64.deb sing-man-linux-x64.tar.gz; do
     read -r manifest_version arch name digest size extra < "$output/$asset.manifest"
     case "$asset" in
         *.apk) expected_arch=x86_64 ;;
         *.deb) expected_arch=amd64 ;;
-        *.sh) expected_arch=any ;;
         *) expected_arch=x64 ;;
     esac
     [[ "$manifest_version" == "$version" && "$arch" == "$expected_arch" && "$name" == "$asset" && -z "$extra" ]]

@@ -116,8 +116,8 @@ jobs:
         run: |
           go -C server test ./...
           go -C server vet ./...
-          test "$(sh server/packaging/install-sing-man.sh --version)" != ''
-          sh -n server/packaging/install-sing-man.sh
+          test "$(sh shell/downloads/install-sing-man.sh --version)" != ''
+          sh -n shell/downloads/install-sing-man.sh
       - name: Exercise package signing and inspect packages
         run: |
           set -euo pipefail
@@ -134,7 +134,8 @@ jobs:
             exit 1
           fi
           bash .github/scripts/check-server-packages.sh output/server "$OPENWRT_SDK"
-          bash server/tests/installer.sh "$usign"
+          bash shell/sign.sh "$usign" --check
+          bash shell/tests/installer.sh "$usign"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: server-x64-review
@@ -153,17 +154,17 @@ jobs:
           persist-credentials: false
       - name: Build and test script
         run: |
-          git ls-files --error-unmatch shell/sm.sh server/packaging/install-sing-man.sh >/dev/null
+          git ls-files --error-unmatch shell/downloads/{sm.sh,install-sing-man.sh}{,.manifest,.manifest.sig} >/dev/null
           bash shell/build.sh --check
-          shellcheck -S warning shell/sm.sh shell/build.sh shell/tests/*.sh
+          shellcheck -S warning shell/downloads/*.sh shell/build.sh shell/sign.sh shell/tests/*.sh
           bash shell/tests/regression.sh
           bash shell/tests/openwrt.sh
           bash shell/tests/autostart.sh
           sudo bash shell/tests/autostart.sh --systemd
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: sm-script
-          path: shell/sm.sh
+          name: shell-downloads
+          path: shell/downloads/
           retention-days: 7
           if-no-files-found: error
 

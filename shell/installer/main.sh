@@ -144,7 +144,7 @@ install_core() {
         return
     fi
     if apk info --exists sing-box; then return 0; fi
-    download_manifest "sing-box-openwrt-$arch" || return 1
+    download_manifest "sing-box-openwrt-$arch" "$metadata_base" || return 1
     if ! verify_manifest "$manifest" "$signature" || ! read_manifest "$manifest" "$arch"; then
         printf '%s\n' 'Invalid sing-box release manifest or signature.' >&2
         return 1
@@ -261,10 +261,28 @@ else
     fi
 fi
 
-asset="sing-man-$platform-$arch.$extension"
 tmp=$(mktemp -d)
+if [ "$action" = self-update ]; then
+    [ -z "$file$version$key$manifest$signature" ] || die 'Script updates use the repository download.'
+    printf '%s\n' "$RELEASE_KEY" > "$tmp/release.pub"
+    selection_status=0
+    stage_script_update "$INSTALLER_ASSET" sh "$INSTALLER_VERSION" || selection_status=$?
+    if [ "$selection_status" -eq 4 ]; then
+        printf '%s\n' 'No newer script is available in the repository.'
+        exit 0
+    fi
+    [ "$selection_status" -eq 0 ] || die 'Could not check for a script update.'
+    mkdir -p /var/lock
+    exec 9>/var/lock/sm-manager.lock
+    flock -n 9 || die 'Another Sing Man operation is in progress.'
+    replace_script "$0" "$INSTALLER_VERSION"
+    printf 'Installer updated to %s. Run it again to continue.\n' "$version"
+    exit
+fi
+
+asset="sing-man-$platform-$arch.$extension"
 if [ -n "$file" ]; then
-    [ -z "$version$mirror" ] && [ "$action" != self-update ] || die 'Choose a release or a local package.'
+    [ -z "$version$mirror" ] || die 'Choose a release or a local package.'
     manifest=${manifest:-$file.manifest}
     signature=${signature:-$manifest.sig}
     cp -- "$manifest" "$tmp/local.manifest"
@@ -287,9 +305,6 @@ else
             current=$(sing-man version) || die 'Install Sing Man first.'
             current=${current#Sing Man }
             valid_version "$current" || die 'Invalid installed version.' ;;
-        self-update)
-            [ -z "$version$key" ] || die 'Select a channel for script updates.'
-            asset=$INSTALLER_ASSET current=$INSTALLER_VERSION ;;
     esac
     selection_status=0
     [ -n "$version" ] || select_version "$asset" "$current" || selection_status=$?
@@ -316,12 +331,11 @@ else
         exit
     fi
     base="$RELEASE_REPO/v$version"
-    if [ "$action" != self-update ]; then
-        download_manifest "$asset" || die 'Could not download the release manifest.'
-    fi
+    metadata_base="$RELEASE_METADATA/v$version"
+    download_manifest "$asset" "$metadata_base" || die 'Could not download the release manifest.'
 fi
 saved_key=/etc/sing-man/release.pub
-if [ "$action" != self-update ] && [ -f "$saved_key" ]; then
+if [ -f "$saved_key" ]; then
     [ -z "$key" ] || cmp -s "$key" "$saved_key" || die "The installed release key differs."
     key="$saved_key"
 fi
@@ -330,15 +344,6 @@ if [ -n "$key" ]; then
     cp -- "$key" "$tmp/release.pub"
 else
     printf '%s\n' "$RELEASE_KEY" > "$tmp/release.pub"
-fi
-if [ "$action" = self-update ]; then
-    stage_script_update "$asset" sh
-    mkdir -p /var/lock
-    exec 9>/var/lock/sm-manager.lock
-    flock -n 9 || die 'Another Sing Man operation is in progress.'
-    replace_script "$0" "$INSTALLER_VERSION"
-    printf 'Installer updated to %s. Run it again to continue.\n' "$version"
-    exit
 fi
 verified="$tmp/verified.$extension"
 verify_manifest "$manifest" "$signature" || die "Invalid release signature."

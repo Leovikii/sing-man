@@ -13,18 +13,12 @@ self::install_shortcut() {
 }
 
 self::update() (
-    local selection channel=stable mirror='' password_stdin='' platform=$PLATFORM
+    local mirror='' password_stdin='' platform=$PLATFORM
     local tmp replacement='' status=0 version base
     local dependencies=()
 
-    ui::prompt '更新渠道 [1 正式版 / 2 含预览版，默认 1]：' selection
-    case "$selection" in
-        ''|1) ;;
-        2) channel=preview ;;
-        *) log::err '无效选项。'; return 1 ;;
-    esac
-
     sys::has_cmd curl || dependencies+=(curl)
+    sys::has_cmd jq || dependencies+=(jq)
     if sys::is_openwrt; then
         sys::has_cmd usign || dependencies+=(usign)
     else
@@ -37,16 +31,14 @@ self::update() (
     tmp=$(mktemp -d "$TMP_DIR/update.XXXXXX") || die '无法创建更新目录。'
     trap 'rm -rf -- "$tmp"; if [[ -n "$replacement" ]]; then rm -f -- "$replacement"; fi' EXIT
     log::info '正在检查脚本更新…'
-    select_version "$SCRIPT_NAME" "$SCRIPT_VERSION" || status=$?
+    printf '%s\n' "$RELEASE_KEY" > "$tmp/release.pub" || die '无法写入发布公钥。'
+    stage_script_update "$SCRIPT_NAME" bash "$SCRIPT_VERSION" || status=$?
     case "$status" in
         0) ;;
-        4) log::info '所选渠道没有更新。'; return 0 ;;
+        4) log::info '仓库没有更新的脚本版本。'; return 0 ;;
         *) die '无法检查脚本更新。' ;;
     esac
     ui::confirm "将 $SCRIPT_NAME 从 v$SCRIPT_VERSION 更新到 v$version？" || return 0
-    printf '%s\n' "$RELEASE_KEY" > "$tmp/release.pub" || die '无法写入发布公钥。'
-    base="$RELEASE_REPO/v$version"
-    stage_script_update "$SCRIPT_NAME" bash
     replace_script "$INSTALL_PATH" "$SCRIPT_VERSION"
     log::info "已更新至 v$version。请重新运行 $SCRIPT_NAME。"
 )
