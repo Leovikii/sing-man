@@ -215,7 +215,7 @@ export default function App() {
           case 'profiles': return <DesktopConfiguration profiles={profiles} profileId={activeProfile} profileUpdate={profileUpdate} running={settingsRunning} busy={serviceBusy}
             onOpen={configuration.open} portOverride={portOverride} />
           case 'logs': return <AppLogs />
-          case 'app': return <SettingsPage running={settingsRunning} showUwpModal={showUwpModal && app.permissionDialog !== 'uwp'}
+          case 'app': return <SettingsPage showUwpModal={showUwpModal && app.permissionDialog !== 'uwp'}
             onOpenUwp={() => { setShowUwpModal(true); void app.loadUwpApps() }}
             onCloseUwp={() => setShowUwpModal(false)} onOpenChangelog={updatePrompt.show} />
         }

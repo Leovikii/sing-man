@@ -3,6 +3,10 @@
 # ==============================================================================
 
 main() {
+    if [[ "${1:-}" == --version && $# -eq 1 ]]; then
+        printf '%s\n' "$SCRIPT_VERSION"
+        return
+    fi
     sys::require_root
     sys::require_supported /etc/os-release || exit 1
     runtime::set_platform_paths
@@ -21,7 +25,7 @@ main() {
         exit 1
     fi
     pkg::ensure_deps || { log::err "依赖准备失败，无法继续。"; exit 1; }
-    self::install_shortcut "$@" || { log::err "管理脚本自安装失败，无法继续。"; exit 1; }
+    self::install_shortcut || exit 1
     menu::main
 }
 

@@ -2,9 +2,10 @@
 # shellcheck disable=SC2034
 set -uo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+SCRIPT_VERSION=$(<"$ROOT_DIR/VERSION")
 # shellcheck source=../src/config.sh
 source "$ROOT_DIR/shell/src/config.sh"
-for file in lib/sys.sh lib/version.sh lib/pkg.sh lib/svc.sh self.sh modules/sb.sh modules/sb_openwrt.sh modules/system.sh modules/tcp.sh modules/ufw.sh menu/main.sh; do
+for file in lib/sys.sh lib/version.sh lib/pkg.sh lib/svc.sh self.sh modules/sb.sh modules/sb_openwrt.sh modules/tcp.sh modules/ufw.sh menu/main.sh; do
     # shellcheck disable=SC1090,SC1091
     source "$ROOT_DIR/shell/src/$file"
 done
@@ -69,7 +70,7 @@ openwrt 26.01.0 yes
 openwrt 24.10.0 no
 openwrt SNAPSHOT no
 debian 12 yes
-ubuntu 24.04 yes
+ubuntu 24.04 no
 alpine 3.22 no
 SYSTEMS
     printf 'ID=openwrt\nVERSION_ID=25.12.0\n' > "$test_root/os-release"
@@ -104,7 +105,7 @@ test_lock_bootstrap() {
 test_disabled_operations() {
     setup
     local operation
-    for operation in system::full_upgrade tcp::run ufw::install ufw::enable ufw::disable ufw::reload ufw::uninstall ufw::allow pkg::full_upgrade pkg::purge pkg::autoremove pkg::clean; do
+    for operation in tcp::run ufw::install ufw::enable ufw::disable ufw::reload ufw::uninstall ufw::allow pkg::purge; do
         ! "$operation" || return 1
     done
     [[ ! -s "$TEST_CALLS" ]]
@@ -112,17 +113,16 @@ test_disabled_operations() {
 
 test_menu() {
     setup
-    sys::uptime() { echo uptime; }; sb::version() { echo version; }; sb::status() { echo stopped; }
+    sb::version() { echo version; }; sb::status() { echo stopped; }
     ufw::status_text() { echo forbidden >> "$TEST_CALLS"; }
-    system::full_upgrade() { echo forbidden >> "$TEST_CALLS"; }
     menu::ufw() { echo forbidden >> "$TEST_CALLS"; }
     tcp::run() { echo forbidden >> "$TEST_CALLS"; }
-    ui::clear() { :; }; ui::divider() { :; }; ui::pause() { :; }
+    ui::header() { :; }; ui::divider() { :; }; ui::pause() { :; }
     local index=0 output
-    local choices=(4 5 6 0)
+    local choices=(6 7 8 0)
     ui::prompt() { printf -v "$2" '%s' "${choices[$index]}"; ((index += 1)); }
     output=$(menu::main) || return 1
-    [[ "$output" != *'UFW'* && "$output" != *'full-upgrade'* && "$output" != *'TCP'* && ! -s "$TEST_CALLS" ]]
+    [[ "$output" == *'更新脚本'* && "$output" != *'UFW'* && "$output" != *'TCP'* && ! -s "$TEST_CALLS" ]]
 }
 
 test_procd() {

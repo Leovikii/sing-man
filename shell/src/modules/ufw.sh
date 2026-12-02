@@ -58,8 +58,8 @@ ufw::_get_ssh_ports() {
         return 0
     fi
 
-    log::warn "未能自动检测 SSH 监听端口；为避免启用防火墙后失联，必须手动指定。" >&2
-    ui::prompt "请输入 SSH 端口（多个端口用空格分隔）: " input
+    log::warn "未检测到 SSH 端口。请手动指定，以免失联。" >&2
+    ui::prompt "SSH 端口（以空格分隔）：" input
     [[ -n "$input" ]] || return 1
     read -r -a ports <<< "$input"
     for port in "${ports[@]}"; do
@@ -250,10 +250,9 @@ ufw::list_numbered() {
 
 ufw::add_rule_interactive() {
     ufw::_require || return
-    log::info "添加 UFW 规则 (示例: 2222/tcp 或 8080/udp)"
-    log::info "规则会自动应用于 IPv4 和 IPv6 双栈"
+    log::info "规则适用于 IPv4 和 IPv6。"
     local input
-    ui::prompt "请输入端口/协议 (如 2222/tcp): " input
+    ui::prompt "端口/协议（如 2222/tcp）：" input
 
     if [[ ! "$input" =~ ^([0-9]+)/(tcp|udp)$ ]]; then
         log::err "格式错误，请使用 端口/协议 格式（输入: $input）"

@@ -268,7 +268,7 @@ fn validate_version(version: &str) -> Result<(), UpdateError> {
     Ok(())
 }
 
-fn normalize_digest(digest: &str) -> Result<String, UpdateError> {
+pub(crate) fn normalize_digest(digest: &str) -> Result<String, UpdateError> {
     let value = digest.strip_prefix("sha256:").unwrap_or(digest);
     if value.len() != 64 || !value.chars().all(|character| character.is_ascii_hexdigit()) {
         return Err(UpdateError::InvalidDigest(digest.to_owned()));

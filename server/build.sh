@@ -76,10 +76,13 @@ dpkg-deb --root-owner-group --build "$staging/deb" "$output/sing-man-debian-amd6
 install -m 0644 LICENSE "$staging/LICENSE"
 printf '%s\n' "$version" > "$staging/VERSION"
 tar -czf "$output/sing-man-linux-x64.tar.gz" -C "$staging" sing-man LICENSE VERSION
-for asset in sing-man-openwrt-x86_64.apk sing-man-debian-amd64.deb sing-man-linux-x64.tar.gz; do
+install -m 0755 "$root/server/packaging/install-sing-man.sh" "$output/install-sing-man.sh"
+install -m 0755 "$root/shell/sm.sh" "$output/sm.sh"
+for asset in sing-man-openwrt-x86_64.apk sing-man-debian-amd64.deb sing-man-linux-x64.tar.gz install-sing-man.sh sm.sh; do
     arch=x86_64
     [[ "$asset" == *.deb ]] && arch=amd64
     [[ "$asset" == *.tar.gz ]] && arch=x64
+    [[ "$asset" == *.sh ]] && arch=any
     digest=$(sha256sum "$output/$asset")
     printf '%s %s %s %s %s\n' "$version" "$arch" "$asset" "${digest%% *}" \
         "$(stat -c %s "$output/$asset")" > "$output/$asset.manifest"

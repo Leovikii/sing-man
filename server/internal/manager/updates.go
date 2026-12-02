@@ -26,6 +26,7 @@ type updateState struct {
 	Progress  int    `json:"progress,omitempty"`
 	Error     string `json:"error,omitempty"`
 	Notes     string `json:"notes,omitempty"`
+	Mirror    string `json:"mirror,omitempty"`
 	CheckedAt int64  `json:"checkedAt,omitempty"`
 }
 
@@ -86,28 +87,24 @@ func (m Manager) checkUpdate(ctx context.Context, target string, background bool
 	var err error
 	switch target {
 	case "app":
+		lookup, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
 		directory, tempErr := os.MkdirTemp(StateDir, "release-")
 		if tempErr != nil {
 			return tempErr
 		}
 		defer os.RemoveAll(directory)
-		record, fetchErr := fetchRelease(ctx, m.Version, directory)
+		record, fetchErr := fetchRelease(lookup, m.Version, "", "", directory)
 		version, current, err = record.Version, m.Version, fetchErr
 		notes = record.Notes
 	case "core":
-		version, err = coreLatest(ctx)
-		if err == nil {
-			core, readErr := platform.Read(ctx)
-			if readErr != nil {
-				return readErr
-			}
-			state, stateErr := readState()
-			if stateErr != nil {
-				return stateErr
-			}
+		core, readErr := platform.Read(ctx)
+		state, stateErr := readState()
+		if err = errors.Join(readErr, stateErr); err == nil {
 			channel := coreChannel(ctx, core, state)
+			version, err = coreLatest(ctx, channel)
 			current = coreCurrent(ctx, core, channel)
-			if current != "" && (channel == "repository" || channel == "apt") {
+			if err == nil && current != "" && (channel == "repository" || channel == "apt") {
 				availability := "latest"
 				if isNewCore(ctx, channel, current, version) {
 					availability = "available"
@@ -123,7 +120,8 @@ func (m Manager) checkUpdate(ctx context.Context, target string, background bool
 			log.Printf("automatic application update check: %v", err)
 			return nil
 		}
-		return setUpdate(target, updateState{State: "checkError", Error: err.Error()})
+		previous := readUpdate(target)
+		return setUpdate(target, updateState{State: "checkError", Error: err.Error(), Version: previous.Version, Notes: previous.Notes})
 	}
 	availability := "available"
 	if current != "" && versionOrder(version, current) <= 0 {
@@ -132,7 +130,25 @@ func (m Manager) checkUpdate(ctx context.Context, target string, background bool
 	return setUpdate(target, updateState{State: availability, Version: version, Notes: notes, CheckedAt: time.Now().Unix()})
 }
 
-func (m Manager) startUpdate(target string) error {
+func RequestAppUpdate(current, version, mirror string) error {
+	if os.Geteuid() != 0 {
+		return errors.New("run the installer as root")
+	}
+	if !validVersion(version) || !validVersion(current) || versionOrder(version, current) <= 0 {
+		return errors.New("the target must be newer than the installed version")
+	}
+	if mirror != "" && !validUpdateMirror(mirror) {
+		return errors.New("invalid HTTPS acceleration URL")
+	}
+	lock, err := Lock()
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	return startUpdate("app", version, mirror)
+}
+
+func startUpdate(target, version, mirror string) error {
 	if !oneOf(target, "app", "core") {
 		return errors.New("unsupported update target")
 	}
@@ -143,6 +159,9 @@ func (m Manager) startUpdate(target string) error {
 	}
 	current := readUpdate(target)
 	if current.State == "updating" {
+		if version != "" && current.Version != version {
+			return errBusy
+		}
 		return nil
 	}
 	if target == "app" && (!fileExists(trustedReleaseKey) || !fileExists(appCache)) {
@@ -151,15 +170,20 @@ func (m Manager) startUpdate(target string) error {
 	if fileExists(corePending) || fileExists(configTransaction) || fileExists(appPending) {
 		return errors.New("a previous operation needs recovery")
 	}
+	if version != "" {
+		current = updateState{Version: version, Mirror: mirror}
+	} else if target == "app" && (current.State != "available" || current.Version == "") {
+		return errors.New("check for an application update first")
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		return err
+	}
 	var bytes [12]byte
 	rand.Read(bytes[:])
 	current.ID = hex.EncodeToString(bytes[:])
 	current.State, current.Error, current.Progress = "updating", "", 0
 	if err := setUpdate(target, current); err != nil {
-		return err
-	}
-	executable, err := os.Executable()
-	if err != nil {
 		return err
 	}
 	cmd := exec.Command(executable, "apply-update", target, current.ID)
@@ -208,22 +232,24 @@ func RunUpdate(ctx context.Context, target, id, appVersion string) error {
 		state, stateErr := readState()
 		core, readErr := platform.Read(ctx)
 		err = errors.Join(stateErr, readErr)
-		if err == nil && job.Version == "" {
-			job.Version, err = coreLatest(ctx)
-		}
 		if err == nil {
 			channel := coreChannel(ctx, core, state)
 			if channel == "" {
 				err = errors.New("no supported core update channel")
-			} else if current := coreCurrent(ctx, core, channel); current != "" && !isNewCore(ctx, channel, current, job.Version) {
-				job.State = "latest"
-				return setUpdate(target, job)
-			} else {
+			} else if job.Version == "" {
+				job.Version, err = coreLatest(ctx, channel)
+			}
+			if err == nil {
+				if current := coreCurrent(ctx, core, channel); current != "" && !isNewCore(ctx, channel, current, job.Version) {
+					job.State = "latest"
+					return setUpdate(target, job)
+				}
 				err = installCore(ctx, job.Version)
 			}
 		}
 	} else {
 		job.Version, err = installApp(ctx, appVersion, job)
+		job.Mirror = ""
 	}
 	if err != nil {
 		job.State, job.Error = "installError", err.Error()
@@ -309,15 +335,11 @@ func Uninstall(ctx context.Context) error {
 	if err := relinquish(ctx); err != nil {
 		return err
 	}
-	for _, service := range []string{"sing-man", "sing-man-worker"} {
-		if platform.Service(ctx, service, "running") == nil {
-			if err := platform.Service(ctx, service, "stop"); err != nil {
-				return err
-			}
-		}
-		if err := platform.Service(ctx, service, "disable"); err != nil {
-			return err
-		}
+	if err := platform.PanelAction(ctx, "stop"); err != nil {
+		return err
+	}
+	if err := platform.PanelAction(ctx, "disable"); err != nil {
+		return err
 	}
 	return removePackage(ctx, "sing-man")
 }

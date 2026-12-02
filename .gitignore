@@ -1,6 +1,5 @@
 /js/*.user.js
 .claude
-shell/sm.sh
 .build-tools/
 node_modules/
 dist/

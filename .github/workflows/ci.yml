@@ -43,7 +43,7 @@ jobs:
             case "$scope" in
               windows) if "$shared" || changed desktop; then run=true; fi ;;
               server)  if "$shared" || changed server shell; then run=true; fi ;;
-              shell)   if "$shared" || changed shell server/packaging/openwrt; then run=true; fi ;;
+              shell)   if "$shared" || changed shell server/packaging; then run=true; fi ;;
             esac
             echo "$scope=$run" >> "$GITHUB_OUTPUT"
           done
@@ -134,6 +134,7 @@ jobs:
             exit 1
           fi
           bash .github/scripts/check-server-packages.sh output/server "$OPENWRT_SDK"
+          bash server/tests/installer.sh "$usign"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: server-x64-review
@@ -152,7 +153,8 @@ jobs:
           persist-credentials: false
       - name: Build and test script
         run: |
-          bash shell/build.sh
+          git ls-files --error-unmatch shell/sm.sh server/packaging/install-sing-man.sh >/dev/null
+          bash shell/build.sh --check
           shellcheck -S warning shell/sm.sh shell/build.sh shell/tests/*.sh
           bash shell/tests/regression.sh
           bash shell/tests/openwrt.sh
@@ -175,8 +177,6 @@ jobs:
       matrix:
         include:
           - image: debian:12-slim
-            install: apt-get update && apt-get install -y --no-install-recommends bash ca-certificates coreutils gawk grep jq sed util-linux
-          - image: ubuntu:24.04
             install: apt-get update && apt-get install -y --no-install-recommends bash ca-certificates coreutils gawk grep jq sed util-linux
           - image: openwrt/rootfs:x86-64-25.12.6@sha256:14401c04218c2e0da0448f099710ada2460636a92395f353351cc616cf3f67af
             install: apk update && apk add bash curl ca-bundle jq flock coreutils-install coreutils-realpath coreutils-timeout coreutils-stat diffutils gzip

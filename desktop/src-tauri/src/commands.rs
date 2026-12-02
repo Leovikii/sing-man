@@ -14,7 +14,7 @@ use crate::startup::network::{smart_connect, Decision};
 use crate::storage::{Storage, StorageError};
 use crate::updates::{expected_sing_box_asset_name, stage_sing_box_archive, TargetArchitecture};
 use reqwest::{Client, Url};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::fs;
@@ -32,11 +32,16 @@ use tokio::io::AsyncWriteExt;
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
+#[path = "release_lookup.rs"]
+mod release_lookup;
+use release_lookup::{latest_release, release_by_version, release_tag_version, ReleaseInfo};
+
 const MAX_PROFILE_BYTES: usize = 32 * 1024 * 1024;
 const MAX_UPDATE_BYTES: u64 = 512 * 1024 * 1024;
 const HTTP_USER_AGENT: &str = "sing-box";
 const PROGRAM_REPOSITORY: &str = "https://github.com/Leovikii/sing-man";
 const PROGRAM_REPOSITORY_API: &str = "https://api.github.com/repos/Leovikii/sing-man";
+const KERNEL_REPOSITORY_API: &str = "https://api.github.com/repos/SagerNet/sing-box";
 const PRODUCT_RELEASE_PREFIX: &str = "v";
 
 #[derive(Debug, Serialize)]
@@ -239,27 +244,6 @@ pub async fn set_inbound_override(
     let state = inbound_override_state(&runtime, enabled).await;
     refresh_tray(&app, runtime.core().await.is_some(), tun_mode, sys_proxy);
     Ok(state)
-}
-
-#[derive(Debug, Deserialize)]
-struct ReleaseInfo {
-    tag_name: String,
-    #[serde(default)]
-    body: Option<String>,
-    #[serde(default)]
-    prerelease: bool,
-    #[serde(default)]
-    draft: bool,
-    #[serde(default)]
-    assets: Vec<ReleaseAsset>,
-}
-
-#[derive(Debug, Deserialize)]
-struct ReleaseAsset {
-    name: String,
-    browser_download_url: String,
-    #[serde(default)]
-    digest: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1960,17 +1944,7 @@ pub async fn check_update(
 ) -> Result<ReleaseUpdateDto, AppError> {
     let result = async {
         let snapshot = storage.load().map_err(|_| AppError::storage_load())?;
-        let release = latest_release(
-            "https://api.github.com/repos/SagerNet/sing-box",
-            snapshot.settings.pre_release,
-        )
-        .await?;
-        if release.tag_name.is_empty() {
-            return Err(AppError::new(
-                "update_check_failed",
-                "No release version found",
-            ));
-        }
+        let release = latest_kernel_release(snapshot.settings.pre_release).await?;
         Ok(ReleaseUpdateDto {
             changelog: release.body.filter(|body| !body.trim().is_empty()).unwrap_or_else(|| format!("Release notes are unavailable. [View release on GitHub](https://github.com/SagerNet/sing-box/releases/tag/{})", release.tag_name)),
             version: release.tag_name,
@@ -1989,26 +1963,22 @@ pub async fn check_program_update(
     ensure_program_updates_enabled(&app)?;
     let result = async {
         let snapshot = storage.load().map_err(|_| AppError::storage_load())?;
-        let release = listed_release(
+        let release = latest_release(
             PROGRAM_REPOSITORY_API,
             snapshot.settings.pre_release,
-            Some(PRODUCT_RELEASE_PREFIX),
+            release_has_updater_metadata,
         )
         .await?;
-        let Some(release) = release else {
+        let installed = &app.package_info().version;
+        let Some(release) = release.filter(|release| {
+            release_tag_version(&release.tag_name)
+                .is_some_and(|version| version.cmp_precedence(installed).is_gt())
+        }) else {
             return Ok(ReleaseUpdateDto {
-                version: app.package_info().version.to_string(),
+                version: installed.to_string(),
                 changelog: String::new(),
             });
         };
-        if release.tag_name.strip_prefix(PRODUCT_RELEASE_PREFIX)
-            == Some(app.package_info().version.to_string().as_str())
-        {
-            return Ok(ReleaseUpdateDto {
-                version: app.package_info().version.to_string(),
-                changelog: String::new(),
-            });
-        }
         let updater = build_program_updater(&app, &release.tag_name)?;
         let update = updater
             .check()
@@ -2050,16 +2020,8 @@ pub async fn update_kernel(
         &app,
         "Kernel update metadata",
         match expected_version.as_deref() {
-            Some(version) => {
-                release_by_version("https://api.github.com/repos/SagerNet/sing-box", version).await
-            }
-            None => {
-                latest_release(
-                    "https://api.github.com/repos/SagerNet/sing-box",
-                    snapshot.settings.pre_release,
-                )
-                .await
-            }
+            Some(version) => release_by_version(KERNEL_REPOSITORY_API, version).await,
+            None => latest_kernel_release(snapshot.settings.pre_release).await,
         },
     )
     .await?;
@@ -3113,124 +3075,30 @@ fn program_updater_builder(app: &AppHandle) -> tauri_plugin_updater::UpdaterBuil
         })
 }
 
-async fn release_response(url: &str) -> Result<reqwest::Response, AppError> {
-    let response = http_client()?
-        .get(url)
-        .timeout(Duration::from_secs(20))
-        .send()
-        .await
-        .map_err(|error| {
-            AppError::detailed("network_error", format!("Release request failed: {error}"))
-        })?;
-    if !response.status().is_success() {
-        return Err(AppError::detailed(
-            "network_error",
-            format!(
-                "The release service returned HTTP {}",
-                response.status().as_u16()
-            ),
-        ));
-    }
-    Ok(response)
-}
-
-async fn release_by_version(repo: &str, version: &str) -> Result<ReleaseInfo, AppError> {
-    let version = semver::Version::parse(version.trim_start_matches('v'))
-        .map_err(|_| AppError::new("update_check_failed", "Core release version is invalid"))?;
-    let tag = format!("v{version}");
-    release_response(&format!("{repo}/releases/tags/{tag}"))
-        .await?
-        .json()
-        .await
-        .map_err(|error| {
-            AppError::detailed("network_error", format!("Release data is invalid: {error}"))
+async fn latest_kernel_release(preview: bool) -> Result<ReleaseInfo, AppError> {
+    let arch = TargetArchitecture::current().map_err(|error| {
+        update_phase_error("update_metadata_failed", "selecting the x64 asset", error)
+    })?;
+    latest_release(KERNEL_REPOSITORY_API, preview, |release| {
+        let version = release.tag_name.trim_start_matches('v');
+        let Ok(expected) = expected_sing_box_asset_name(version, arch) else {
+            return false;
+        };
+        release.assets.iter().any(|asset| {
+            asset.name == expected
+                && asset
+                    .digest
+                    .as_deref()
+                    .is_some_and(|digest| crate::updates::normalize_digest(digest).is_ok())
         })
-}
-
-async fn latest_release(repo: &str, pre_release: bool) -> Result<ReleaseInfo, AppError> {
-    if !pre_release {
-        let release = release_response(&format!("{repo}/releases/latest"))
-            .await?
-            .json()
-            .await
-            .map_err(|error| {
-                AppError::detailed("network_error", format!("Release data is invalid: {error}"))
-            })?;
-        return select_release(vec![release], false);
-    }
-    listed_release(repo, true, None)
-        .await?
-        .ok_or_else(|| AppError::new("update_check_failed", "No valid release found"))
-}
-
-async fn listed_release(
-    repo: &str,
-    include_pre_release: bool,
-    desktop_prefix: Option<&str>,
-) -> Result<Option<ReleaseInfo>, AppError> {
-    // GitHub release order is not semantic version order (e.g. maintenance releases).
-    tokio::time::timeout(Duration::from_secs(30), async {
-        let mut candidates = Vec::new();
-        for page in 1..=30 {
-            let releases: Vec<ReleaseInfo> =
-                release_response(&format!("{repo}/releases?per_page=100&page={page}"))
-                    .await?
-                    .json()
-                    .await
-                    .map_err(|error| {
-                        AppError::detailed(
-                            "network_error",
-                            format!("Release data is invalid: {error}"),
-                        )
-                    })?;
-            let last_page = releases.len() < 100;
-            candidates.extend(releases);
-            if last_page {
-                return Ok(highest_release(
-                    candidates,
-                    include_pre_release,
-                    desktop_prefix,
-                ));
-            }
-        }
-        Err(AppError::new(
-            "update_check_failed",
-            "Release lookup exceeded page limit",
-        ))
     })
-    .await
-    .map_err(|_| AppError::new("network_error", "Release lookup timed out"))?
-}
-
-fn select_release(
-    releases: Vec<ReleaseInfo>,
-    include_pre_release: bool,
-) -> Result<ReleaseInfo, AppError> {
-    highest_release(releases, include_pre_release, None)
-        .ok_or_else(|| AppError::new("update_check_failed", "No valid release found"))
-}
-
-fn highest_release(
-    releases: Vec<ReleaseInfo>,
-    include_pre_release: bool,
-    desktop_prefix: Option<&str>,
-) -> Option<ReleaseInfo> {
-    releases
-        .into_iter()
-        .filter(|release| !release.draft && (include_pre_release || !release.prerelease))
-        .filter_map(|release| {
-            let version = match desktop_prefix {
-                Some(prefix) if release_has_updater_metadata(&release) => {
-                    release.tag_name.strip_prefix(prefix)?
-                }
-                Some(_) => return None,
-                None => release.tag_name.trim_start_matches('v'),
-            };
-            let version = semver::Version::parse(version).ok()?;
-            (include_pre_release || version.pre.is_empty()).then_some((version, release))
-        })
-        .max_by(|(left, _), (right, _)| left.cmp_precedence(right))
-        .map(|(_, release)| release)
+    .await?
+    .ok_or_else(|| {
+        AppError::new(
+            "update_check_failed",
+            "No release with a verified Windows x64 asset",
+        )
+    })
 }
 
 fn ensure_update_version(expected: &str, actual: &str) -> Result<(), AppError> {
@@ -3583,10 +3451,10 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
     use super::{
-        current_time_string, highest_release, http_client, install_staged_file, limit_log_lines,
-        mirrored_url, program_update_endpoint, release_has_updater_metadata, requested_mode,
-        restore_installed_file, select_release, staged_profile_path, window_theme, AppPaths,
-        DataSnapshot, Profile, ReleaseInfo, Theme, HTTP_USER_AGENT, PRODUCT_RELEASE_PREFIX,
+        current_time_string, http_client, install_staged_file, limit_log_lines, mirrored_url,
+        program_update_endpoint, release_has_updater_metadata, requested_mode,
+        restore_installed_file, staged_profile_path, window_theme, AppPaths, DataSnapshot, Profile,
+        ReleaseInfo, Theme, HTTP_USER_AGENT,
     };
     use super::{ensure_update_version, program_changelog};
     use serde_json::json;
@@ -3721,74 +3589,6 @@ mod tests {
     }
 
     #[test]
-    fn desktop_updates_skip_other_products_and_releases_without_metadata() {
-        let metadata = json!([{"name":"latest.json","browser_download_url":"https://example.invalid/latest.json"}]);
-        let releases = json!([
-            {"tag_name":"9.0.0","assets":metadata},
-            {"tag_name":"webui-v9.0.0","assets":metadata},
-            {"tag_name":"v9.0.0"},
-            {"tag_name":"v3.1.0-rc.1","prerelease":true,"assets":metadata},
-            {"tag_name":"v3.0.1","assets":metadata}
-        ]);
-        for (preview, expected) in [(false, "v3.0.1"), (true, "v3.1.0-rc.1")] {
-            let releases = serde_json::from_value(releases.clone()).unwrap();
-            assert_eq!(
-                highest_release(releases, preview, Some(PRODUCT_RELEASE_PREFIX))
-                    .unwrap()
-                    .tag_name,
-                expected
-            );
-        }
-    }
-
-    #[test]
-    fn release_selection_includes_stable_and_uses_semantic_precedence() {
-        for (values, include_pre_release, expected) in [
-            (
-                json!([
-                    {"tag_name":"v3.0.0-rc.1","prerelease":true},
-                    {"tag_name":"v3.0.0","prerelease":false}
-                ]),
-                true,
-                "v3.0.0",
-            ),
-            (
-                json!([
-                    {"tag_name":"v3.0.1","prerelease":false},
-                    {"tag_name":"v3.1.0-rc.2","prerelease":true},
-                    {"tag_name":"v3.1.0-rc.10","prerelease":true},
-                    {"tag_name":"v9.0.0","draft":true},
-                    {"tag_name":"invalid"}
-                ]),
-                true,
-                "v3.1.0-rc.10",
-            ),
-            (
-                json!([
-                    {"tag_name":"v3.1.0-rc.1","prerelease":true},
-                    {"tag_name":"v3.0.0","prerelease":false}
-                ]),
-                false,
-                "v3.0.0",
-            ),
-            (
-                json!([{"tag_name":"v3.0.0","prerelease":false}]),
-                true,
-                "v3.0.0",
-            ),
-        ] {
-            let releases = serde_json::from_value(values).unwrap();
-            assert_eq!(
-                select_release(releases, include_pre_release)
-                    .unwrap()
-                    .tag_name,
-                expected
-            );
-        }
-        assert!(select_release(Vec::new(), true).is_err());
-    }
-
-    #[test]
     fn update_must_match_confirmed_version() {
         assert!(ensure_update_version("v1.15.0-alpha.7", "1.15.0-alpha.7").is_ok());
         assert!(ensure_update_version("1.15.0-alpha.7", "1.15.0-alpha.8").is_err());
@@ -3910,75 +3710,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn release_paging_exact_version_and_subscription_limits() {
+    async fn subscription_download_enforces_size_limit() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        let first_page = serde_json::to_string(&vec![
-            json!({"tag_name":"v1.1.0-alpha.1","prerelease":true});
-            100
-        ])
-        .unwrap();
+        let url = format!("http://{}/profile", listener.local_addr().unwrap());
         let server = tokio::spawn(async move {
-            for (path, body) in [
-                ("/releases?per_page=100&page=1", first_page.as_str()),
-                (
-                    "/releases?per_page=100&page=2",
-                    r#"[{"tag_name":"v1.1.0","prerelease":false}]"#,
-                ),
-                (
-                    "/releases/latest",
-                    r#"{"tag_name":"v1.1.0","prerelease":false}"#,
-                ),
-                (
-                    "/releases/tags/v1.1.0-alpha.1",
-                    r#"{"tag_name":"v1.1.0-alpha.1","prerelease":true}"#,
-                ),
-                ("/profile", "profile-data"),
-                ("/large", "oversized"),
-            ] {
+            for _ in 0..2 {
                 let (mut socket, _) = listener.accept().await.unwrap();
-                let mut request = vec![0; 8192];
+                let mut request = [0; 2048];
                 let count = socket.read(&mut request).await.unwrap();
-                assert!(String::from_utf8_lossy(&request[..count])
-                    .starts_with(&format!("GET {path} HTTP/1.1")));
-                socket
-                    .write_all(
-                        format!(
-                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                            body.len(),
-                            body
-                        )
-                        .as_bytes(),
-                    )
-                    .await
-                    .unwrap();
+                assert!(request[..count].starts_with(b"GET /profile HTTP/1.1"));
+                socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 12\r\nConnection: close\r\n\r\nprofile-data").await.unwrap();
             }
         });
-        let release = super::latest_release(&base, true).await.unwrap();
-        assert_eq!(release.tag_name, "v1.1.0");
         assert_eq!(
-            super::latest_release(&base, false).await.unwrap().tag_name,
-            "v1.1.0"
-        );
-        assert_eq!(
-            super::release_by_version(&base, "1.1.0-alpha.1")
-                .await
-                .unwrap()
-                .tag_name,
-            "v1.1.0-alpha.1"
-        );
-        assert_eq!(
-            super::download_bytes(&format!("{base}/profile"), 32)
-                .await
-                .unwrap(),
+            super::download_bytes(&url, 32).await.unwrap(),
             b"profile-data"
         );
         assert_eq!(
-            super::download_bytes(&format!("{base}/large"), 3)
-                .await
-                .unwrap_err()
-                .code,
+            super::download_bytes(&url, 4).await.unwrap_err().code,
             "download_too_large"
         );
         server.await.unwrap();

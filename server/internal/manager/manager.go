@@ -303,7 +303,7 @@ func (m Manager) mutate(ctx context.Context, input command) error {
 		return m.checkUpdate(ctx, input.Target, input.Background)
 	}
 	if input.Kind == "installUpdate" {
-		return m.startUpdate(input.Target)
+		return startUpdate(input.Target, "", "")
 	}
 	state, err := readState()
 	if err != nil {

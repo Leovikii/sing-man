@@ -5,11 +5,11 @@
 sb::require_openwrt_package() {
     if ! apk info --exists sing-box >/dev/null 2>&1 &&
         { sys::has_cmd sing-box || [[ -e "$SB_INIT_FILE" || -L "$SB_INIT_FILE" ]]; }; then
-        log::err "检测到非 APK 安装的 Sing-box，请先备份并自行迁移，脚本不会覆盖现有核心或服务。"
+        log::err "检测到非 APK 安装的 sing-box。请先备份并迁移。"
         return 1
     fi
     if sys::has_cmd sing-box && [[ "$(command -v sing-box)" != "$SB_BINARY_FILE" ]]; then
-        log::err "PATH 中存在其他 Sing-box 核心，请先解决路径冲突。"; return 1
+        log::err "PATH 中有另一个 sing-box。请先解决路径冲突。"; return 1
     fi
 }
 
@@ -18,7 +18,7 @@ sb::sync_openwrt_config_path() {
     configured=$(uci -q get sing-box.main.conffile) || configured=""
     configured="${configured:-/etc/sing-box/config.json}"
     if [[ "$configured" != /* ]]; then
-        log::err "UCI conffile 必须是绝对路径，无法安全管理配置。"; return 1
+        log::err "UCI 的 conffile 必须是绝对路径。"; return 1
     fi
     SB_CONFIG_FILE="$configured"
     SB_CONFIG_DIR=$(dirname "$configured")
@@ -65,6 +65,12 @@ sb::openwrt_release_version() {
     printf '%s\n' "$version"
 }
 
+sb::openwrt_release() {
+    local url="$SB_RELEASE_URL"
+    if [[ $# -ne 0 ]]; then url="${url%/latest}/tags/v$1"; fi
+    net::fetch "$url" 8
+}
+
 # The server runs this entry under its own transaction lock.
 sb::openwrt_worker() {
     local release version
@@ -75,14 +81,14 @@ sb::openwrt_worker() {
                 *) return 2 ;;
             esac ;;
         check)
-            release=$(net::fetch "$SB_RELEASE_URL") || return 1
+            release=$(sb::openwrt_release) || return 1
             version=$(sb::openwrt_release_version "$release") || return 1
             sb::openwrt_asset "$release" "$version" >/dev/null || return 1
             printf '%s\n' "$version" ;;
         download)
             version="${2:-}"
             version::is_valid "$version" && ! version::is_prerelease "$version" && [[ "${3:-}" == /* ]] || return 1
-            release=$(net::fetch "https://api.github.com/repos/SagerNet/sing-box/releases/tags/v$version") || return 1
+            release=$(sb::openwrt_release "$version") || return 1
             sb::download_openwrt_apk "$release" "$version" "$3" ;;
         *) return 2 ;;
     esac
@@ -92,7 +98,7 @@ sb::restore_openwrt_package() {
     local version="$1" was_active="$2" release
     local previous="$TMP_DIR/sing-box-previous.apk"
     log::warn "正在尝试通过原生 APK 恢复上一正式版 v$version..."
-    release=$(net::fetch "https://api.github.com/repos/SagerNet/sing-box/releases/tags/v$version") &&
+    release=$(sb::openwrt_release "$version") &&
         sb::download_openwrt_apk "$release" "$version" "$previous" &&
         apk add --allow-untrusted "$previous" || {
         log::err "原生 APK 回滚失败，配置已保留，请检查 $(svc::log_hint) 并手动恢复核心。"; return 1
@@ -111,10 +117,10 @@ sb::install_openwrt() {
         log::err "当前环境缺少原生 procd / ubus，无法安装服务。"; return 1
     fi
     local release version current="" had_package=0 was_active=0 autostart=""
-    log::info "正在检查 Sing-box 官方 GitHub 最新正式版..."
-    release=$(net::fetch "$SB_RELEASE_URL") || return 1
+    log::info "正在检查 sing-box 正式版…"
+    release=$(sb::openwrt_release) || return 1
     version=$(sb::openwrt_release_version "$release") || {
-        log::err "GitHub 未返回有效的正式版 Release。"; return 1;
+        log::err "GitHub 未返回有效的正式版。"; return 1;
     }
     if apk info --exists sing-box >/dev/null 2>&1; then
         had_package=1
@@ -177,9 +183,9 @@ sb::install_openwrt() {
             return 1
         fi
     fi
-    log::info "Sing-box v$version 已通过官方 OpenWrt APK 安装，使用包自带 procd / UCI 服务。"
+    log::info "已安装 sing-box v$version。"
     if [[ "$new_config" -eq 1 ]]; then
-        log::info "已使用不监听端口的基础配置，请更新实际配置；网络及防火墙设置需自行完成。"
+        log::info "基础配置未监听端口。请应用实际配置，并设置网络及防火墙。"
     fi
 }
 

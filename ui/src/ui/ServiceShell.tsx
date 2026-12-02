@@ -380,7 +380,6 @@ export function ServiceDashboard({ panel, active, status, action, notice, tools,
       : dashboardMessages[panel.state]
     return <DashboardPanel active={active} url={ready?.url ?? null} session={ready?.session} loading={loading} notice={notice} tools={tools}
       message={t(message)}
-      description={!loading ? t('sing-box is running.') : undefined}
       action={(retry || canOpen) && <div className="service-settings-actions">
         {retry && <Button appearance="primary" onClick={retry}>{t(retryDownload ? 'Restart core and retry download' : 'Check dashboard again')}</Button>}
         {canOpen && <Button appearance={retry ? 'secondary' : 'primary'} onClick={onOpen}>{t('Open in browser')}</Button>}
