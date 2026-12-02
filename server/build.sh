@@ -41,7 +41,7 @@ install -D -m 0644 "$pack/keep.conf" "$staging/apk/lib/upgrade/keep.d/sing-man"
 install -D -m 0644 LICENSE "$staging/apk/usr/share/licenses/sing-man/LICENSE"
 mkdir -p "$staging/apk/lib/apk/packages"
 printf '%s\n' 'sing-man:sing-man' > "$staging/apk/lib/apk/packages/sing-man.rusers"
-asset=sing-man-openwrt-x86_64.apk
+asset="sing-man-openwrt-x86_64-$version.apk"
 "$fakeroot" -l "$sdk/staging_dir/host/lib/libfakeroot.so" -f "$sdk/staging_dir/host/bin/faked" -- \
     sh -c 'chown -R 0:0 "$1" && shift && exec "$@"' sh "$staging/apk" \
     "$apk" mkpkg --info "name:sing-man" --info "version:$apk_version" --info "arch:x86_64" \
@@ -70,17 +70,19 @@ Priority: optional
 Description: Sing Man management server
  HTTPS WebUI for managing sing-box.
 EOF
-dpkg-deb --root-owner-group --build "$staging/deb" "$output/sing-man-debian-amd64.deb"
+dpkg-deb --root-owner-group --build "$staging/deb" "$output/sing-man-debian-amd64-$version.deb"
 install -m 0644 LICENSE "$staging/LICENSE"
 printf '%s\n' "$version" > "$staging/VERSION"
 tar -czf "$output/sing-man-linux-x64.tar.gz" -C "$staging" sing-man LICENSE VERSION
-for asset in sing-man-openwrt-x86_64.apk sing-man-debian-amd64.deb sing-man-linux-x64.tar.gz; do
-    arch=x86_64
-    [[ "$asset" == *.deb ]] && arch=amd64
-    [[ "$asset" == *.tar.gz ]] && arch=x64
+for name in sing-man-openwrt-x86_64.apk sing-man-debian-amd64.deb sing-man-linux-x64.tar.gz; do
+    case "$name" in
+        *.apk) arch=x86_64; asset="${name%.apk}-$version.apk" ;;
+        *.deb) arch=amd64; asset="${name%.deb}-$version.deb" ;;
+        *) arch=x64; asset=$name ;;
+    esac
     digest=$(sha256sum "$output/$asset")
     printf '%s %s %s %s %s\n' "$version" "$arch" "$asset" "${digest%% *}" \
-        "$(stat -c %s "$output/$asset")" > "$output/$asset.manifest"
+        "$(stat -c %s "$output/$asset")" > "$output/$name.manifest"
 done
 core_manifest=sing-box-openwrt-x86_64.manifest
 read -r core_version core_arch core_asset core_digest core_size extra < "$root/server/packaging/$core_manifest"

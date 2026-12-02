@@ -16,11 +16,11 @@ Release 上传以下三个安装包。
 
 | 平台 | 附件 |
 | --- | --- |
-| Windows x64 | `sing-man-windows-x64-setup.exe` |
-| Debian amd64 | `sing-man-debian-amd64.deb` |
-| OpenWrt x86_64 | `sing-man-openwrt-x86_64.apk` |
+| Windows x64 | `sing-man-windows-x64-<version>-setup.exe` |
+| Debian amd64 | `sing-man-debian-amd64-<version>.deb` |
+| OpenWrt x86_64 | `sing-man-openwrt-x86_64-<version>.apk` |
 
-供安装器和更新器读取的签名元数据放在仓库的版本化路径。更新说明使用 Release 正文。诊断归档和构建校验表留在 CI。Shell 脚本和它们的签名材料由 `shell/downloads/` 提供。GitHub 自动生成的源码归档由平台提供。 [脚本构建](../shell/README.md#build-and-verify)
+供安装器和更新器读取的签名元数据放在仓库的版本化路径。DEB 和 APK 的清单使用固定名称，签名内容绑定带版本号的安装包文件名。更新说明使用 Release 正文。诊断归档和构建校验表留在 CI。Shell 脚本和它们的签名材料由 `shell/downloads/` 提供。GitHub 自动生成的源码归档由平台提供。 [脚本构建](../shell/README.md#build-and-verify)
 
 ## 签名
 

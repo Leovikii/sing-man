@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.0-alpha.6
+
+- Adds version numbers to the Windows, Debian and OpenWrt installer filenames.
+- Upgrade from Alpha 5 by installing Alpha 6 once. On Debian and OpenWrt, download the latest WebUI installer and run `sh install-sing-man.sh install --version 0.1.0-alpha.6`.
+
 ## 0.1.0-alpha.5
 
 - Publishes only the Windows, Debian and OpenWrt installers. Update metadata and standalone scripts are available from the repository.

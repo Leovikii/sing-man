@@ -23,13 +23,13 @@ checkout=$(git rev-parse --show-toplevel)
 repo="repos/$GITHUB_REPOSITORY"
 release_url="https://github.com/$GITHUB_REPOSITORY"
 branch='release-metadata'
-windows=sing-man-windows-x64-setup.exe
-debian=sing-man-debian-amd64.deb
-openwrt=sing-man-openwrt-x86_64.apk
+windows="sing-man-windows-x64-$version-setup.exe"
+debian="sing-man-debian-amd64-$version.deb"
+openwrt="sing-man-openwrt-x86_64-$version.apk"
 assets=("$windows" "$debian" "$openwrt")
 expected_assets=$(printf '%s\n' "${assets[@]}" | sort)
 metadata=(latest.json)
-for name in "$debian" "$openwrt" sing-box-openwrt-x86_64; do
+for name in sing-man-debian-amd64.deb sing-man-openwrt-x86_64.apk sing-box-openwrt-x86_64; do
     metadata+=("$name.manifest" "$name.manifest.sig")
 done
 

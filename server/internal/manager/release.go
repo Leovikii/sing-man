@@ -262,8 +262,11 @@ func verifyManifest(_ context.Context, file, signature, arch string) (release, e
 		return release{}, errors.New("release manifest signature verification failed")
 	}
 	fields := strings.Fields(string(data))
-	if len(fields) != 5 || !validVersion(fields[0]) || fields[1] != arch ||
-		fields[2] != platform.Asset(arch) || len(fields[3]) != sha256.Size*2 {
+	if len(fields) != 5 || !validVersion(fields[0]) || fields[1] != arch || len(fields[3]) != sha256.Size*2 {
+		return release{}, errors.New("release manifest does not match this platform and architecture")
+	}
+	extension := platform.Extension()
+	if fields[2] != strings.TrimSuffix(platform.Asset(arch), extension)+"-"+fields[0]+extension {
 		return release{}, errors.New("release manifest does not match this platform and architecture")
 	}
 	size, err := strconv.ParseInt(fields[4], 10, 64)

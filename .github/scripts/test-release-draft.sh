@@ -20,6 +20,12 @@ git config user.name 'Release test'
 git config user.email release-test@example.invalid
 git remote add origin https://github.com/Leovikii/sing-man.git
 git add .
+printf '0.0.0\n' > VERSION
+git add VERSION
+git commit -qm 'Create previous release source'
+base=$(git rev-parse HEAD)
+cp "$root"/VERSION .
+git add VERSION
 git commit -qm 'Create source'
 export RELEASE_SHA
 RELEASE_SHA=$(git rev-parse HEAD)
@@ -71,7 +77,10 @@ case "$*" in
             draft '[]'
         fi ;;
     'api --method PATCH '*)
-        if [[ ! -f "$RELEASE_FIXTURE/resume" ]]; then touch "$RELEASE_FIXTURE/reached-publish"; exit 1; fi
+        if [[ ! -f "$RELEASE_FIXTURE/allow-publish" ]]; then
+            touch "$RELEASE_FIXTURE/reached-publish"
+            exit 1
+        fi
         git --git-dir="$RELEASE_FIXTURE/remote" update-ref "refs/tags/$tag" "$RELEASE_SHA"
         touch "$RELEASE_FIXTURE/published" ;;
     *) echo "Unexpected fixture request: $*" >&2; exit 1 ;;
@@ -90,10 +99,23 @@ else
 fi
 SH
 chmod +x "$work/bin/"*
-for file in sing-man-windows-x64-setup.exe{,.sig} sing-man-debian-amd64.deb{,.manifest,.manifest.sig} \
-    sing-man-openwrt-x86_64.apk{,.manifest,.manifest.sig} sing-box-openwrt-x86_64.manifest{,.sig}; do
+bash "$root/.github/scripts/release.sh" plan "$base"
+grep -Fx 'publish=true' "$GITHUB_OUTPUT"
+grep -Fx "sha=$RELEASE_SHA" "$GITHUB_OUTPUT"
+version=${tag#v}
+for file in "sing-man-windows-x64-$version-setup.exe"{,.sig} \
+    "sing-man-debian-amd64-$version.deb" "sing-man-openwrt-x86_64-$version.apk" \
+    sing-man-debian-amd64.deb.manifest{,.sig} sing-man-openwrt-x86_64.apk.manifest{,.sig} \
+    sing-box-openwrt-x86_64.manifest{,.sig}; do
     printf '%s\n' "$file" > "$work/build/$file"
 done
+
+if [[ "${1:-}" == fresh ]]; then
+    touch "$work/allow-publish"
+    bash "$root/.github/scripts/release.sh" publish "$work/build"
+    test -f "$work/published"
+    exit 0
+fi
 
 if bash "$root/.github/scripts/release.sh" publish "$work/build"; then
     echo 'The injected publication failure should be reported' >&2
@@ -103,7 +125,7 @@ test -f "$work/reached-publish"
 test -f "$work/stale"
 test ! -f "$work/published"
 
-touch "$work/resume"
+touch "$work/resume" "$work/allow-publish"
 bash "$root/.github/scripts/release.sh" repair-plan "$tag"
 grep -Fx 'publish=true' "$GITHUB_OUTPUT"
 REPAIR_TAG="$tag" bash "$root/.github/scripts/release.sh" publish "$work/build"

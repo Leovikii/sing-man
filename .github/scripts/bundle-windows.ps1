@@ -26,7 +26,8 @@ $installer = Get-Item -LiteralPath $installerPath
 if ($installer.VersionInfo.ProductVersion -ne $version) { throw "Expected NSIS product version $version" }
 if ((Test-Path -LiteralPath $signature) -eq $Unsigned.IsPresent) { throw 'Unexpected updater signature state' }
 $assets = New-Item -ItemType Directory -Force 'output/windows'
-Copy-Item -LiteralPath $installer.FullName -Destination (Join-Path $assets.FullName 'sing-man-windows-x64-setup.exe')
+$asset = Join-Path $assets.FullName "sing-man-windows-x64-$version-setup.exe"
+Copy-Item -LiteralPath $installer.FullName -Destination $asset
 if (!$Unsigned) {
-    Copy-Item -LiteralPath $signature -Destination (Join-Path $assets.FullName 'sing-man-windows-x64-setup.exe.sig')
+    Copy-Item -LiteralPath $signature -Destination "$asset.sig"
 }
