@@ -204,7 +204,8 @@ export default function App() {
             maximize={{ label: t(maximized ? 'Restore window' : 'Maximize'), maximized,
               onClick: () => void nativeWindow.toggleMaximize().then(() => nativeWindow.isMaximized()).then(setMaximized).catch(reportBackendError) }}
             close={{ label: t('Close'), onClick: requestQuit }} />}
-      dashboard={<DesktopDashboard active={settingsView === null} portOverridePending={portOverride.busy} status={status} action={action} notice={statusNotice} />}
+      dashboard={<DesktopDashboard active={settingsView === null} portOverridePending={portOverride.busy} status={status} action={action}
+        notice={statusNotice} onOpenLogs={() => setSettingsView('logs')} />}
       tab={settingsView} onTab={setSettingsView} settingsNotice={statusNotice}
       notification={app.showErrorAlert && !serviceControlsOpen ? {
         message: app.errorAlertMessage, intent: 'error', onDismiss: () => app.setErrorAlert(''),

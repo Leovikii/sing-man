@@ -151,7 +151,7 @@ const fixture = (scenario, dashboardUrl, systemLanguage = 'en') => {
   const emit = (event, payload) => window.__TAURI_INTERNALS__.invoke('plugin:event|emit', { event, payload })
   const calls = []
   const profileMutations = []
-  const version = '0.1.0-alpha.2'
+  const version = '0.1.0-alpha.3'
   const addIds = []
   window.desktopTest = { calls, emit, profileMutations, addIds, state }
   mockWindows('main')
@@ -210,13 +210,13 @@ const fixture = (scenario, dashboardUrl, systemLanguage = 'en') => {
       case 'check_program_update': {
         if (scenario === 'app-update') {
           await new Promise(resolve => { window.desktopTest.finishCheck = resolve })
-          return { version: '0.1.0-alpha.3', changelog: '## New in Sing Man\n\n' + 'Release notes fixture.\n\n'.repeat(20) }
+          return { version: '0.1.0-alpha.4', changelog: '## New in Sing Man\n\n' + 'Release notes fixture.\n\n'.repeat(20) }
         }
         if (scenario === 'manual-app-update') {
           if (window.desktopTest.holdCheck) await new Promise(resolve => { window.desktopTest.finishCheck = resolve })
           if (!window.desktopTest.newVersion) throw new Error('Update check failed')
         }
-        return window.desktopTest.newVersion ? { version: '0.1.0-alpha.3', changelog: '' } : { version, changelog: '' }
+        return window.desktopTest.newVersion ? { version: '0.1.0-alpha.4', changelog: '' } : { version, changelog: '' }
       }
       case 'update_program':
         await emit('download-progress', 40)
@@ -738,7 +738,7 @@ try {
   await review.getByRole('button', { name: 'Settings', exact: true }).click()
   await review.getByRole('tab', { name: 'Application', exact: true }).click()
   const reviewVersion = review.locator('.setting-row').filter({ hasText: 'App version' })
-  await reviewVersion.getByText('0.1.0-alpha.2', { exact: true }).waitFor()
+  await reviewVersion.getByText('0.1.0-alpha.3', { exact: true }).waitFor()
   assert.equal(await review.evaluate(() => window.desktopTest.calls.includes('check_program_update')), false)
   await review.close()
   console.log('PASS standalone review displays the application version without an update check')
@@ -902,6 +902,7 @@ try {
   const heading = name => statusPage.getByRole('heading', { name, exact: true })
   const emit = (name, payload) => statusPage.evaluate(([name, payload]) => window.desktopTest.emit(name, payload), [name, payload])
   await heading('Ready to start').waitFor()
+  assert.equal(await statusButton('View logs').count(), 0)
   await emit('startup-status', 'Detecting')
   await heading('Checking network').waitFor()
   assert.equal(await statusButton('Start').isEnabled(), true)
@@ -921,8 +922,17 @@ try {
   await emit('service-failure', 'startupFailed')
   await emit('status', false)
   await heading('Auto-start failed').waitFor()
+  await statusButton('View logs').waitFor()
+  await emit('service-failure', 'startFailed')
+  await heading('Could not start sing-box').waitFor()
+  const [startBox, logsBox] = await Promise.all([statusButton('Start').boundingBox(), statusButton('View logs').boundingBox()])
+  assert.deepEqual([startBox.width, startBox.height], [logsBox.width, logsBox.height])
+  await statusButton('View logs').press('Enter')
+  await statusPage.getByRole('tabpanel', { name: 'Logs', exact: true }).and(statusPage.locator(':focus')).waitFor()
+  await statusButton('Back to dashboard').click()
   await emit('service-failure', 'coreExited')
   await heading('sing-box stopped unexpectedly').waitFor()
+  await statusButton('View logs').waitFor()
   await statusButton('Service controls').click()
   await statusButton('Settings').click()
   const statusSettings = statusPage.getByRole('region', { name: 'Sing Man settings' })
@@ -1081,7 +1091,7 @@ try {
   await update.getByRole('button', { name: 'Service controls' }).click()
   await update.getByRole('button', { name: 'Settings', exact: true }).click()
   await update.getByRole('tab', { name: 'Application', exact: true, selected: true }).waitFor()
-  await update.getByRole('button', { name: 'View update 0.1.0-alpha.3', exact: true }).click()
+  await update.getByRole('button', { name: 'View update 0.1.0-alpha.4', exact: true }).click()
   await versionDialog.getByRole('button', { name: 'Update now' }).click()
   await update.getByRole('progressbar', { name: 'Application download' }).waitFor()
   await update.waitForFunction(() => typeof window.desktopTest.finishInstall === 'function')

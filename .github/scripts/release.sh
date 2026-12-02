@@ -4,6 +4,20 @@ set -euo pipefail
 source shell/src/lib/version.sh
 version=$(cat VERSION)
 version::is_valid "$version"
+
+release_notes() {
+    awk -v heading="## $version" '
+        /^## / { if (found) exit; found = ($0 == heading); next }
+        found && /^- / { print; written = 1 }
+        END { if (!written) exit 1 }
+    ' docs/CHANGELOG.md || { echo "Missing changelog bullets for $version" >&2; return 1; }
+}
+
+if [[ "$1" == notes ]]; then
+    release_notes
+    exit 0
+fi
+
 tag="v$version"
 repo="repos/$GITHUB_REPOSITORY"
 release_url="https://github.com/$GITHUB_REPOSITORY"
@@ -61,24 +75,14 @@ fi
 
 sha=$(git rev-parse HEAD)
 [[ "$sha" == "$GITHUB_SHA" ]]
-key_digest=$(sha256sum server/packaging/release.pub | cut -d ' ' -f1)
-install_commands=$(sed -n '/^<!-- release-install-start -->$/,/^<!-- release-install-end -->$/{ /^<!-- release-install-/d; p; }' server/README.md)
-[[ -n "$install_commands" ]]
+notes=$(release_notes)
 prerelease=false
 if version::is_prerelease "$version"; then prerelease=true; fi
 latest=true
 if "$prerelease"; then latest=false; fi
 
 cd "$2"
-{
-    printf '## Sing Man %s\n\n' "$version"
-    printf '%s\n\n' 'Windows x64, OpenWrt 25.12.6 x86_64 and Debian 13 amd64.'
-    printf '%s\n\n' 'Windows includes a Tauri updater signature. Windows may show an unrecognized publisher.'
-    printf '[SSH installer](%s/blob/%s/server/packaging/install-sing-man.sh) · [Server public key](%s/blob/%s/server/packaging/release.pub) · [Source](%s/tree/%s)\n\n' \
-        "$release_url" "$tag" "$release_url" "$tag" "$release_url" "$tag"
-    printf 'Server public key SHA-256: `%s`\n' "$key_digest"
-    printf '\n%s\n' "$install_commands"
-} > release-notes.txt
+printf '%s\n' "$notes" > release-notes.txt
 jq -n --arg version "$version" --arg url "$release_url/releases/download/$tag/$windows" \
     --rawfile signature "$windows.sig" \
     '{version: $version, platforms: {"windows-x86_64-nsis": {url: $url, signature: ($signature | rtrimstr("\n") | rtrimstr("\r"))}}}' \

@@ -119,6 +119,7 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
       minimize={{ label: t('Minimize'), onClick: () => void windowControls.minimize().catch(reportWindowError) }}
       close={{ label: t('Close'), onClick: () => void windowControls.close().catch(reportWindowError) }} />}
     dashboard={<ServiceDashboard active={!settings} status={service} panel={snapshot.dashboard} action={action} notice={statusNotice}
+        onOpenLogs={() => setSettings('logs')}
         description={status === 'coreMissing' && coreUpdate?.state === 'installError' ? 'Download failed' : undefined}
         preservePanel={pending?.kind === 'mode'} onRetry={() => void execute({ kind: 'retry' })}
         onRetryDownload={() => void execute({ kind: 'restart' })}

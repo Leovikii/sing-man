@@ -60,6 +60,10 @@
 .service-dashboard-copy h1 { margin: 0; font-size: var(--ui-title-size); line-height: var(--ui-title-line); font-weight: 600; }
 .service-dashboard-copy p { margin: 0; color: var(--colorNeutralForeground2); }
 .service-dashboard-state .service-settings-actions { justify-content: center; }
+.service-dashboard-error-actions {
+  display: grid; inline-size: min(100%, calc(240px + var(--ui-gap))); gap: var(--ui-gap);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 120px), 1fr));
+}
 .service-inline-status { width: min(var(--ui-settings-width), 100%); margin-inline: auto; padding: var(--ui-section-gap) var(--ui-page-gutter) 0; }
 .service-inline-status .service-settings-actions { margin-block-start: var(--spacingVerticalS); }
 .service-settings { display: grid; grid-template-rows: auto minmax(0, 1fr); height: 100%; min-height: 0; }
