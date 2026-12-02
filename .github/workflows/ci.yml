@@ -33,6 +33,9 @@ jobs:
             git fetch --no-tags --depth=1 origin "$BASE"
           fi
           bash .github/scripts/check-versions.sh "$BASE"
+          if ! git diff --quiet "$BASE" HEAD -- .github/scripts/release.sh .github/scripts/test-release-draft.sh .github/workflows/release.yml; then
+            bash .github/scripts/test-release-draft.sh
+          fi
           changed() { ! git diff --quiet "$BASE" HEAD -- "$@"; }
           shared=false
           if changed .github .gitattributes VERSION LICENSE package.json pnpm-lock.yaml pnpm-workspace.yaml ui; then

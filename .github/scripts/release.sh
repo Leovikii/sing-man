@@ -34,7 +34,7 @@ for name in "$debian" "$openwrt" sing-box-openwrt-x86_64; do
 done
 
 published_release() {
-    gh api "$repo/releases/tags/$tag" |
+    gh api "$repo/releases/${1:-tags/$tag}" |
         jq -e --arg tag "$tag" 'select(.tag_name == $tag and .draft == false and .immutable == false)'
 }
 
@@ -56,7 +56,8 @@ release_state() {
 
 sha=$(git rev-parse HEAD)
 if [[ "$1" == repair-plan ]]; then
-    [[ "$2" == "$tag" && "$(release_state)" == published ]]
+    [[ "$2" == "$tag" ]]
+    release_state >/dev/null
     printf 'publish=true\nsha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
     exit 0
 fi
@@ -83,7 +84,7 @@ fi
 [[ "$1" == publish && "$sha" == "$RELEASE_SHA" ]]
 state=$(release_state)
 if [[ -n "${REPAIR_TAG:-}" ]]; then
-    [[ "$REPAIR_TAG" == "$tag" && "$state" == published ]]
+    [[ "$REPAIR_TAG" == "$tag" ]]
 elif [[ "$state" == published ]]; then
     echo "$tag is already published."
     exit 0
@@ -156,11 +157,11 @@ verify_metadata() {
 
 verify_public() {
     local asset
-    verify_assets "$(published_release)" || return 1
-    [[ $(git -C "$checkout" ls-remote --exit-code --refs origin "refs/tags/$tag" | cut -f1) == "$sha" ]] || return 1
+    verify_assets "$(published_release "${1:-}")" || return 1
     for asset in "${assets[@]}"; do
         download_public "$release_url/releases/download/$tag/$asset" | cmp - "$asset" || return 1
     done
+    [[ $(git -C "$checkout" ls-remote --exit-code --refs origin "refs/tags/$tag" | cut -f1) == "$sha" ]]
 }
 
 if [[ "$state" == published ]]; then
@@ -216,19 +217,40 @@ drafts=$(gh api --paginate --slurp "$repo/releases?per_page=100" |
     jq --arg tag "$tag" '[.[][] | select(.tag_name == $tag and .draft)]')
 case "$(jq 'length' <<< "$drafts")" in
     0)
-        gh release create "$tag" --target "$sha" --draft --title "Sing Man $version" \
-            --notes-file "$work/notes" --prerelease="$prerelease" --latest="$latest"
+        draft_id=$(gh api --method POST "$repo/releases" -f tag_name="$tag" \
+            -f target_commitish="$sha" -f name="Sing Man $version" -F body=@"$work/notes" \
+            -F draft=true -F prerelease="$prerelease" -f make_latest="$latest" |
+            jq -er '.id | numbers')
         ;;
     1)
-        [[ "$(jq -r '.[0].target_commitish' <<< "$drafts")" == "$sha" ]]
+        if [[ "$(jq -r '.[0].target_commitish' <<< "$drafts")" != "$sha" ]]; then
+            echo "::error::Draft $tag belongs to a different commit"
+            exit 1
+        fi
+        draft_id=$(jq -er '.[0].id | numbers' <<< "$drafts")
         ;;
     *) echo "Multiple drafts found for $tag" >&2; exit 1 ;;
 esac
 
-gh release upload "$tag" "${assets[@]}" --clobber
-draft=$(gh api --paginate --slurp "$repo/releases?per_page=100" |
-    jq -e --arg tag "$tag" --arg sha "$sha" 'first(.[][] | select(.tag_name == $tag and .draft and .target_commitish == $sha))')
-verify_assets "$draft"
+echo "Verifying draft $draft_id for $tag at $sha"
+draft_matches() {
+    local draft
+    draft=$(gh api "$repo/releases/$draft_id") &&
+        jq -e --arg tag "$tag" --arg sha "$sha" '.draft and .tag_name == $tag and .target_commitish == $sha' <<< "$draft" >/dev/null &&
+        verify_assets "$draft"
+}
+
+if ! draft_matches; then
+    gh release upload "$tag" "${assets[@]}" --clobber
+    for attempt in 1 2 3 4 5; do
+        if draft_matches; then break; fi
+        if [[ "$attempt" == 5 ]]; then
+            echo "::error::Draft $draft_id did not match the source commit and expected asset hashes"
+            exit 1
+        fi
+        sleep 2
+    done
+fi
 mkdir -p "$dest/$folder"
 cp -- "${metadata[@]}" "$dest/$folder/"
 publish_metadata Publish
@@ -236,5 +258,5 @@ verify_metadata
 
 # A tag created while the draft was being staged must not claim it.
 [[ "$(release_state)" == missing ]]
-gh release edit "$tag" --draft=false --notes-file "$work/notes" --prerelease="$prerelease" --latest="$latest"
-verify_public
+gh api --method PATCH "$repo/releases/$draft_id" -F draft=false -f make_latest="$latest" --silent
+verify_public "$draft_id"
