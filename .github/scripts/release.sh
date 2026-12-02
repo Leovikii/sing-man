@@ -232,6 +232,7 @@ case "$(jq 'length' <<< "$drafts")" in
     *) echo "Multiple drafts found for $tag" >&2; exit 1 ;;
 esac
 
+echo "Verifying draft $draft_id for $tag at $sha"
 draft_matches() {
     local draft
     draft=$(gh api "$repo/releases/$draft_id") &&
