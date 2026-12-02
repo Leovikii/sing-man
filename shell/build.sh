@@ -24,7 +24,7 @@ CHECK_ONLY=0
 [[ "${1:-}" == "--check" ]] && CHECK_ONLY=1
 
 # 颜色
-G='\033[32m'; Y='\033[33m'; R='\033[31m'; N='\033[0m'
+G='\033[32m'; R='\033[31m'; N='\033[0m'
 info() { printf '%b[build]%b %s\n' "$G" "$N" "$1"; }
 die()  { printf '%b[build]%b %s\n' "$R" "$N" "$1" >&2; exit 1; }
 
