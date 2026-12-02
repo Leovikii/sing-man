@@ -2,7 +2,7 @@ use crate::core::CoreProcess;
 use crate::models::{
     AppearancePreferences, DataSnapshot, Profile, DEFAULT_MIXED_CONFIG, DEFAULT_TUN_CONFIG,
 };
-use crate::native_api::{Dashboard, PreparedApi, MANAGED_DASHBOARD_PATH};
+use crate::native_api::{Dashboard, DashboardDownload, PreparedApi, MANAGED_DASHBOARD_PATH};
 use crate::paths::AppPaths;
 use crate::platform::windows::{
     configure_hidden_command, get_uwp_apps as platform_get_uwp_apps, owns_tcp_listener,
@@ -37,7 +37,7 @@ const MAX_UPDATE_BYTES: u64 = 512 * 1024 * 1024;
 const HTTP_USER_AGENT: &str = "sing-box";
 const PROGRAM_REPOSITORY: &str = "https://github.com/Leovikii/sing-man";
 const PROGRAM_REPOSITORY_API: &str = "https://api.github.com/repos/Leovikii/sing-man";
-const PRODUCT_RELEASE_PREFIX: &str = "sing-man-v";
+const PRODUCT_RELEASE_PREFIX: &str = "v";
 
 #[derive(Debug, Serialize)]
 pub struct AppError {
@@ -1632,10 +1632,41 @@ pub async fn open_dashboard(
 )]
 pub enum DashboardPanelDto {
     Loading,
+    Downloading,
     Disabled,
     BrowserOnly,
-    Unavailable { can_open_in_browser: bool },
-    Ready { url: String, managed: bool },
+    Unavailable {
+        can_open_in_browser: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<DashboardIssue>,
+    },
+    Ready {
+        url: String,
+        managed: bool,
+        session: u32,
+    },
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DashboardIssue {
+    Download,
+    Api,
+}
+
+fn missing_dashboard(download: DashboardDownload) -> DashboardPanelDto {
+    match download {
+        DashboardDownload::Waiting => DashboardPanelDto::Loading,
+        DashboardDownload::Downloading => DashboardPanelDto::Downloading,
+        DashboardDownload::Failed => DashboardPanelDto::Unavailable {
+            can_open_in_browser: false,
+            reason: Some(DashboardIssue::Download),
+        },
+        DashboardDownload::Complete => DashboardPanelDto::Unavailable {
+            can_open_in_browser: false,
+            reason: None,
+        },
+    }
 }
 
 #[tauri::command]
@@ -1645,31 +1676,49 @@ pub async fn get_dashboard_panel(
     let Some(core) = runtime.core().await else {
         return Ok(DashboardPanelDto::Unavailable {
             can_open_in_browser: false,
+            reason: None,
         });
     };
-    let (dashboard, pid) = {
+    let (dashboard, pid, download) = {
         let process = core.lock().await;
-        (process.dashboard.clone(), process.id())
+        let download = if matches!(
+            &process.dashboard,
+            Dashboard::Configured {
+                managed_secret: Some(_),
+                ..
+            }
+        ) {
+            process.dashboard_download(&runtime.paths().kernel_log)
+        } else {
+            DashboardDownload::Waiting
+        };
+        (process.dashboard.clone(), process.id(), download)
     };
-    let (address, url, managed) = match dashboard {
+    let (address, url, secret) = match dashboard {
         Dashboard::Disabled => return Ok(DashboardPanelDto::Disabled),
         Dashboard::Invalid(_) => {
             return Ok(DashboardPanelDto::Unavailable {
                 can_open_in_browser: false,
+                reason: None,
             })
         }
         Dashboard::Configured {
             address,
             url,
             managed_secret,
-        } => (address, url, managed_secret.is_some()),
+        } => (address, url, managed_secret),
     };
     if !address.ip().is_loopback() {
         return Ok(DashboardPanelDto::BrowserOnly);
     }
     let unavailable = DashboardPanelDto::Unavailable {
         can_open_in_browser: true,
+        reason: None,
     };
+    let Some(pid) = pid.filter(|&pid| owns_tcp_listener(pid, address).unwrap_or_default()) else {
+        return Ok(unavailable);
+    };
+    let managed = secret.is_some();
     if managed
         && !runtime
             .paths()
@@ -1678,10 +1727,7 @@ pub async fn get_dashboard_panel(
             .join("index.html")
             .is_file()
     {
-        return Ok(DashboardPanelDto::Loading);
-    }
-    if !pid.is_some_and(|pid| owns_tcp_listener(pid, address).unwrap_or_default()) {
-        return Ok(unavailable);
+        return Ok(missing_dashboard(download));
     }
     let Ok(client) = Client::builder()
         .no_proxy()
@@ -1721,15 +1767,38 @@ pub async fn get_dashboard_panel(
             {
                 return Ok(DashboardPanelDto::BrowserOnly);
             }
+            if let Some(secret) = secret {
+                let connected =
+                    match crate::native_api::Api::new(format!("http://{address}"), Some(secret)) {
+                        Ok(api) => matches!(
+                            tokio::time::timeout(Duration::from_secs(3), api.version()).await,
+                            Ok(Ok(_))
+                        ),
+                        Err(_) => false,
+                    };
+                if !connected {
+                    return Ok(DashboardPanelDto::Unavailable {
+                        can_open_in_browser: true,
+                        reason: Some(DashboardIssue::Api),
+                    });
+                }
+            }
             if runtime
                 .core()
                 .await
                 .is_some_and(|current| Arc::ptr_eq(&current, &core))
             {
-                DashboardPanelDto::Ready { url, managed }
+                DashboardPanelDto::Ready {
+                    url,
+                    managed,
+                    session: pid,
+                }
             } else {
                 unavailable
             }
+        }
+        Ok(response) if response.status() == reqwest::StatusCode::NOT_FOUND => {
+            missing_dashboard(download)
         }
         _ => unavailable,
     })
@@ -2443,6 +2512,8 @@ async fn start_core_with_config(
     } else {
         None
     };
+    let dashboard_log_offset = (config["log"]["output"] == "box.log")
+        .then(|| fs::metadata(&runtime.paths().kernel_log).map_or(0, |file| file.len()));
     let mut process = CoreProcess::start(&storage.paths().core_dir)
         .await
         .map_err(|error| {
@@ -2460,6 +2531,7 @@ async fn start_core_with_config(
             .await;
     }
     process.dashboard = dashboard;
+    process.dashboard_log_offset = dashboard_log_offset;
     process.inbound_override = snapshot.settings.inbound_override;
     let mut last_output = None;
     let readiness = {
@@ -3633,32 +3705,32 @@ mod tests {
     #[test]
     fn program_update_endpoints_only_use_product_tags() {
         assert_eq!(
-            program_update_endpoint("sing-man-v3.0.1")
+            program_update_endpoint("v3.0.1")
                 .expect("stable endpoint")
                 .as_str(),
-            "https://github.com/Leovikii/sing-man/releases/download/sing-man-v3.0.1/latest.json"
+            "https://github.com/Leovikii/sing-man/releases/download/v3.0.1/latest.json"
         );
         assert_eq!(
-            program_update_endpoint("sing-man-v3.0.1-test.1")
+            program_update_endpoint("v3.0.1-test.1")
                 .expect("pre-release endpoint")
                 .as_str(),
-            "https://github.com/Leovikii/sing-man/releases/download/sing-man-v3.0.1-test.1/latest.json"
+            "https://github.com/Leovikii/sing-man/releases/download/v3.0.1-test.1/latest.json"
         );
-        assert!(program_update_endpoint("v3.0.1").is_err());
-        assert!(program_update_endpoint("sing-man-v../other").is_err());
+        assert!(program_update_endpoint("3.0.1").is_err());
+        assert!(program_update_endpoint("v../other").is_err());
     }
 
     #[test]
     fn desktop_updates_skip_other_products_and_releases_without_metadata() {
         let metadata = json!([{"name":"latest.json","browser_download_url":"https://example.invalid/latest.json"}]);
         let releases = json!([
-            {"tag_name":"v9.0.0","assets":metadata},
+            {"tag_name":"9.0.0","assets":metadata},
             {"tag_name":"webui-v9.0.0","assets":metadata},
-            {"tag_name":"sing-man-v9.0.0"},
-            {"tag_name":"sing-man-v3.1.0-rc.1","prerelease":true,"assets":metadata},
-            {"tag_name":"sing-man-v3.0.1","assets":metadata}
+            {"tag_name":"v9.0.0"},
+            {"tag_name":"v3.1.0-rc.1","prerelease":true,"assets":metadata},
+            {"tag_name":"v3.0.1","assets":metadata}
         ]);
-        for (preview, expected) in [(false, "sing-man-v3.0.1"), (true, "sing-man-v3.1.0-rc.1")] {
+        for (preview, expected) in [(false, "v3.0.1"), (true, "v3.1.0-rc.1")] {
             let releases = serde_json::from_value(releases.clone()).unwrap();
             assert_eq!(
                 highest_release(releases, preview, Some(PRODUCT_RELEASE_PREFIX))
@@ -3725,16 +3797,14 @@ mod tests {
     #[test]
     fn changelog_uses_matching_release_body_or_a_release_link() {
         let mut release: ReleaseInfo = serde_json::from_value(json!({
-            "tag_name": "sing-man-v3.0.0-alpha.2", "body": "Edited release notes"
+            "tag_name": "v3.0.0-alpha.2", "body": "Edited release notes"
         }))
         .unwrap();
         assert_eq!(
             program_changelog(&release, "3.0.0-alpha.2"),
             "Edited release notes"
         );
-        assert!(
-            program_changelog(&release, "3.0.0-alpha.3").contains("/tag/sing-man-v3.0.0-alpha.3")
-        );
+        assert!(program_changelog(&release, "3.0.0-alpha.3").contains("/tag/v3.0.0-alpha.3"));
         release.body = None;
         assert!(
             program_changelog(&release, "3.0.0-alpha.2").contains("Release notes are unavailable")

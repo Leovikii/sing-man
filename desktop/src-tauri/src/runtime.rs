@@ -208,6 +208,12 @@ impl RuntimeState {
         self.inner.core.lock().await.clone()
     }
 
+    pub fn with_current_core<T>(&self, read: impl FnOnce(&CoreProcess) -> T) -> Option<T> {
+        let current = self.inner.core.try_lock().ok()?;
+        let core = current.as_ref()?.try_lock().ok()?;
+        Some(read(&core))
+    }
+
     pub async fn set_core(&self, core: Arc<Mutex<CoreProcess>>) {
         *self.inner.core.lock().await = Some(core);
     }

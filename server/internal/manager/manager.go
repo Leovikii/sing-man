@@ -152,9 +152,11 @@ func (m Manager) snapshot(w http.ResponseWriter, ctx context.Context, problem er
 		status = "configMissing"
 	}
 	logs := make([]any, 0)
-	for _, line := range platform.Logs(ctx) {
+	coreLogs := platform.Logs(ctx)
+	for i, line := range coreLogs {
 		if line != "" {
 			line = logColor.ReplaceAllString(line, "")
+			coreLogs[i] = line
 			level := logLevel(line)
 			line = logURL.ReplaceAllString(line, "[URL]")
 			logs = append(logs, map[string]any{"time": "", "level": level, "message": map[string]string{"text": line}})
@@ -187,7 +189,7 @@ func (m Manager) snapshot(w http.ResponseWriter, ctx context.Context, problem er
 		"canManageProfiles": true, "canAdoptCore": err == nil && core.Package && !state.Adopted,
 		"externalConfigurationEdit": externalEdit,
 		"updates":                   m.updates(ctx, core, state),
-		"dashboard":                 dashboardStatus(ctx, core),
+		"dashboard":                 dashboardStatus(ctx, core, coreLogs),
 	}
 	if problem != nil {
 		result["notice"] = map[string]any{"intent": "error", "message": map[string]string{"text": problem.Error()}}

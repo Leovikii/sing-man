@@ -4,6 +4,8 @@ Sing Man manages sing-box on Windows, OpenWrt and Debian. The Windows desktop ap
 
 See the [Windows desktop guide](desktop/README.md), the [OpenWrt and Debian server installer](server/README.md), and the [release plan](DEVELOPMENT_PLAN.md#ci发布与回退).
 
+For servers, the SSH guide has copyable commands for [direct or accelerated installation](server/README.md#install-over-ssh) and instructions for [manual APK or DEB installation](server/README.md#install-packages-manually).
+
 ## Build and install `sm.sh`
 
 The standalone script is distributed as repository source. Clone the repository and run the build in a Bash environment. For a specific version, check out its reviewed commit or product tag before building.

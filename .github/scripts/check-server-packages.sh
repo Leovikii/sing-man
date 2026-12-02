@@ -33,3 +33,7 @@ for asset in sing-man-openwrt-x86_64.apk sing-man-debian-amd64.deb sing-man-linu
     [[ "$size" == "$(stat -c %s "$output/$asset")" ]]
     printf '%s  %s\n' "$digest" "$output/$asset" | sha256sum -c
 done
+core_manifest=sing-box-openwrt-x86_64.manifest
+read -r _ expected_core < "server/packaging/$core_manifest"
+read -r core_release actual_core < "$output/$core_manifest"
+[[ "$core_release" == "$version" && "$expected_core" == "$actual_core" ]]

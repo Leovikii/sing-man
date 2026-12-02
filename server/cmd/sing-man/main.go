@@ -62,6 +62,18 @@ func run(args []string) error {
 		return manager.Uninstall(context.Background())
 	case "recover-app":
 		return manager.RecoverApp(context.Background())
+	case "install-core":
+		if os.Geteuid() != 0 {
+			return errors.New("run install-core as root")
+		}
+		switch len(args) {
+		case 1:
+			return manager.InstallMissingCore(context.Background(), "", "")
+		case 3:
+			return manager.InstallMissingCore(context.Background(), args[1], args[2])
+		default:
+			return errors.New("usage: sing-man install-core [version verified-apk]")
+		}
 	case "apply-update":
 		if len(args) != 3 {
 			return errors.New("update target and task ID are required")

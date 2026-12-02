@@ -247,7 +247,43 @@ func fileDigest(path string) ([]byte, error) {
 	return hash.Sum(nil), nil
 }
 
-func installCore(ctx context.Context, version string) (result error) {
+func installCore(ctx context.Context, version string) error {
+	return installCorePackage(ctx, version, "")
+}
+
+// InstallMissingCore is the SSH installer entry point. A supplied APK must
+// already have been verified against the signed bootstrap manifest.
+func InstallMissingCore(ctx context.Context, version, verifiedAPK string) error {
+	lock, err := Lock()
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := CheckMaintenance(); err != nil {
+		return err
+	}
+	core, err := platform.Read(ctx)
+	if err != nil {
+		return err
+	}
+	if core.Version != "" || core.Package {
+		return nil
+	}
+	if platform.Debian() {
+		if version != "" || verifiedAPK != "" {
+			return errors.New("Debian installs sing-box from a signed APT source")
+		}
+		version, err = coreLatest(ctx)
+		if err != nil {
+			return err
+		}
+	} else if !versionRE.MatchString(version) || strings.Contains(version, "-") || !filepath.IsAbs(verifiedAPK) {
+		return errors.New("an absolute path to a verified stable sing-box APK is required")
+	}
+	return installCorePackage(ctx, version, verifiedAPK)
+}
+
+func installCorePackage(ctx context.Context, version, verifiedAPK string) (result error) {
 	state, err := readState()
 	if err != nil {
 		return err
@@ -272,9 +308,16 @@ func installCore(ctx context.Context, version string) (result error) {
 			os.RemoveAll(directory)
 		}
 	}()
-	candidate, err := fetchCore(ctx, channel, version, filepath.Join(directory, "incoming"))
-	if err != nil {
-		return err
+	candidate := filepath.Join(directory, "sing-box.apk")
+	if verifiedAPK != "" {
+		if err := commandOK(ctx, "/bin/cp", "--", verifiedAPK, candidate); err != nil {
+			return err
+		}
+	} else {
+		candidate, err = fetchCore(ctx, channel, version, filepath.Join(directory, "incoming"))
+		if err != nil {
+			return err
+		}
 	}
 	executable, err := coreBinary(ctx, channel, candidate)
 	if err != nil {

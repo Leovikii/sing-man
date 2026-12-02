@@ -1,9 +1,9 @@
-use std::io::{self, Error, ErrorKind};
+use std::io::{self, Error, ErrorKind, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
-    Arc,
+    Arc, Mutex,
 };
 use std::time::Duration;
 
@@ -12,6 +12,7 @@ use tokio::process::{Child, Command};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 
+use crate::native_api::DashboardDownload;
 use crate::platform::windows::{
     owns_tcp_listener, process_image_matches, request_graceful_exit, validate_core_executable,
 };
@@ -55,6 +56,8 @@ pub struct CoreProcess {
     child: Child,
     executable: PathBuf,
     output: Option<CoreOutput>,
+    dashboard_download: Arc<Mutex<DashboardDownload>>,
+    pub dashboard_log_offset: Option<u64>,
     pub dashboard: crate::native_api::Dashboard,
     pub inbound_override: bool,
 }
@@ -87,13 +90,24 @@ impl CoreProcess {
         let mut child = command.spawn()?;
         let (output_sender, receiver) = mpsc::channel(LOG_QUEUE_LINES);
         let dropped = Arc::new(AtomicUsize::new(0));
+        let dashboard_download = Arc::new(Mutex::new(DashboardDownload::default()));
         if let Some(stdout) = child.stdout.take() {
             let sender = output_sender.clone();
-            std::mem::drop(tokio::spawn(drain_output(stdout, sender, dropped.clone())));
+            std::mem::drop(tokio::spawn(drain_output(
+                stdout,
+                sender,
+                dropped.clone(),
+                dashboard_download.clone(),
+            )));
         }
         if let Some(stderr) = child.stderr.take() {
             let sender = output_sender.clone();
-            std::mem::drop(tokio::spawn(drain_output(stderr, sender, dropped.clone())));
+            std::mem::drop(tokio::spawn(drain_output(
+                stderr,
+                sender,
+                dropped.clone(),
+                dashboard_download.clone(),
+            )));
         }
         drop(output_sender);
 
@@ -101,6 +115,8 @@ impl CoreProcess {
             child,
             executable,
             output: Some(CoreOutput { receiver, dropped }),
+            dashboard_download,
+            dashboard_log_offset: None,
             dashboard: crate::native_api::Dashboard::default(),
             inbound_override: true,
         })
@@ -124,6 +140,16 @@ impl CoreProcess {
 
     pub fn take_output(&mut self) -> Option<CoreOutput> {
         self.output.take()
+    }
+
+    pub fn dashboard_download(&self, path: &Path) -> DashboardDownload {
+        if let Some(state) = self
+            .dashboard_log_offset
+            .and_then(|offset| dashboard_file_status(path, offset).ok().flatten())
+        {
+            return state;
+        }
+        *self.dashboard_download.lock().unwrap()
     }
 
     pub async fn wait_ready(
@@ -202,10 +228,24 @@ impl CoreProcess {
     }
 }
 
+fn dashboard_file_status(path: &Path, offset: u64) -> io::Result<Option<DashboardDownload>> {
+    const LIMIT: u64 = 32 * 1024;
+    let mut file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    let offset = if len < offset { 0 } else { offset };
+    let start = offset.max(len.saturating_sub(LIMIT));
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::new();
+    file.take(LIMIT).read_to_end(&mut bytes)?;
+    let text = String::from_utf8_lossy(&bytes);
+    Ok(text.lines().rev().find_map(DashboardDownload::from_log))
+}
+
 async fn drain_output<R>(
     mut reader: R,
     sender: mpsc::Sender<String>,
     dropped: Arc<AtomicUsize>,
+    dashboard_download: Arc<Mutex<DashboardDownload>>,
 ) -> io::Result<()>
 where
     R: AsyncRead + Unpin,
@@ -214,9 +254,15 @@ where
     let mut line = Vec::with_capacity(MAX_LOG_LINE_BYTES);
     let mut truncated = false;
     let send = |line: &[u8], truncated: bool| {
-        let mut text = String::from_utf8_lossy(line)
-            .trim_end_matches('\r')
-            .to_owned();
+        let line = String::from_utf8_lossy(line);
+        let line = line.trim_end_matches('\r');
+        if let Some(status) = DashboardDownload::from_log(line) {
+            *dashboard_download.lock().unwrap() = status;
+        }
+        if sender.is_closed() {
+            return;
+        }
+        let mut text = line.to_owned();
         if truncated {
             text.push_str(" [Sing Man: line truncated]");
         }
@@ -243,24 +289,65 @@ where
                 truncated = true;
             }
         }
-        if sender.is_closed() {
-            tokio::io::copy(&mut reader, &mut tokio::io::sink()).await?;
-            return Ok(());
-        }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dashboard_log_status_excludes_previous_core_session() {
+        use super::*;
+        let path =
+            std::env::temp_dir().join(format!("sing-man-panel-log-{}", uuid::Uuid::new_v4()));
+        let earlier = "ERROR service/api[0]: update dashboard: status 503\n";
+        std::fs::write(&path, earlier).unwrap();
+        let offset = earlier.len() as u64;
+        assert_eq!(dashboard_file_status(&path, offset).unwrap(), None);
+        let latest = "INFO service/api[0]: updating dashboard from URL: https://example.test\n";
+        std::fs::write(&path, format!("{earlier}{latest}")).unwrap();
+        assert_eq!(
+            dashboard_file_status(&path, offset).unwrap(),
+            Some(DashboardDownload::Downloading)
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn dashboard_download_survives_the_startup_log_reader() {
+        use super::*;
+        let (sender, receiver) = mpsc::channel(1);
+        drop(receiver);
+        let dashboard = Arc::new(Mutex::new(DashboardDownload::default()));
+        let logs = b"INFO service/api[0]: updating dashboard from URL: https://example.test\nERROR service/api[0]: update dashboard: status 503\n";
+        drain_output(
+            logs.as_slice(),
+            sender,
+            Arc::new(AtomicUsize::new(0)),
+            dashboard.clone(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(*dashboard.lock().unwrap(), DashboardDownload::Failed);
+        assert_eq!(
+            DashboardDownload::from_log("INFO service/api[0]: dashboard: updated"),
+            Some(DashboardDownload::Complete)
+        );
+        assert_eq!(
+            DashboardDownload::from_log("other: update dashboard: status 503"),
+            None
+        );
+    }
+
     #[tokio::test]
     async fn log_bursts_and_unterminated_lines_are_bounded_without_blocking_reader() {
         use super::*;
         let (sender, receiver) = mpsc::channel(LOG_QUEUE_LINES);
         let dropped = Arc::new(AtomicUsize::new(0));
+        let dashboard = Arc::new(Mutex::new(DashboardDownload::default()));
         let burst = "line\n".repeat(LOG_QUEUE_LINES * 4);
         timeout(
             Duration::from_secs(2),
-            drain_output(burst.as_bytes(), sender, dropped.clone()),
+            drain_output(burst.as_bytes(), sender, dropped.clone(), dashboard.clone()),
         )
         .await
         .unwrap()
@@ -277,9 +364,14 @@ mod tests {
         let (sender, mut receiver) = mpsc::channel(4);
         let mut long = vec![b'x'; MAX_LOG_LINE_BYTES * 100];
         long.extend_from_slice(b"\nnext\nlast");
-        drain_output(long.as_slice(), sender, Arc::new(AtomicUsize::new(0)))
-            .await
-            .unwrap();
+        drain_output(
+            long.as_slice(),
+            sender,
+            Arc::new(AtomicUsize::new(0)),
+            dashboard.clone(),
+        )
+        .await
+        .unwrap();
         let truncated = receiver.recv().await.unwrap();
         assert!(truncated.ends_with("[Sing Man: line truncated]"));
         assert!(truncated.len() < MAX_LOG_LINE_BYTES + 64);
@@ -290,9 +382,14 @@ mod tests {
         let (sender, receiver) = mpsc::channel(1);
         drop(receiver);
         let mut remaining = long.as_slice();
-        drain_output(&mut remaining, sender, Arc::new(AtomicUsize::new(0)))
-            .await
-            .unwrap();
+        drain_output(
+            &mut remaining,
+            sender,
+            Arc::new(AtomicUsize::new(0)),
+            dashboard.clone(),
+        )
+        .await
+        .unwrap();
         assert!(remaining.is_empty());
     }
     use super::*;
@@ -550,6 +647,8 @@ mod tests {
             child,
             executable,
             output: None,
+            dashboard_download: Arc::default(),
+            dashboard_log_offset: None,
             dashboard: crate::native_api::Dashboard::default(),
             inbound_override: true,
         }

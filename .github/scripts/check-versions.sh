@@ -25,6 +25,10 @@ shell_version=$(sed -n 's/^SCRIPT_VERSION="\([^"]*\)"$/\1/p' shell/src/config.sh
 installer=server/packaging/install-sing-man.sh
 installer_version=$(sh "$installer" --version)
 version::is_valid "$installer_version"
+diff -u server/packaging/release.pub <(sed -n "/^RELEASE_KEY='/,/'$/p" "$installer" | sed "1s/^RELEASE_KEY='//;\$s/'\$//")
+installer_hash=$(sha256sum "$installer" | cut -d ' ' -f 1)
+test "$(grep -Fc "$installer_hash" server/README.md)" = 2
+test "$(grep -Fc "/v$version/server/packaging/install-sing-man.sh" server/README.md)" = 2
 if git cat-file -e "$base:$installer" 2>/dev/null && ! git diff --quiet "$base" HEAD -- "$installer"; then
     old_installer_version=$(git show "$base:$installer" | sed -n "s/^INSTALLER_VERSION='\([^']*\)'$/\1/p")
     if [[ -n "$old_installer_version" ]]; then

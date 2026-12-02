@@ -187,7 +187,7 @@ func releaseBase(ctx context.Context, client *http.Client, current string) (stri
 	}
 	best := ""
 	for _, item := range releases {
-		version, ok := strings.CutPrefix(item.Tag, "sing-man-v")
+		version, ok := strings.CutPrefix(item.Tag, "v")
 		if !ok || !validVersion(version) || item.Draft || (item.Prerelease && !strings.Contains(current, "-")) {
 			continue
 		}
@@ -198,7 +198,7 @@ func releaseBase(ctx context.Context, client *http.Client, current string) (stri
 	if best == "" {
 		return "", errors.New("no Sing Man server release is available")
 	}
-	return releaseRepository + "sing-man-v" + best + "/", nil
+	return releaseRepository + "v" + best + "/", nil
 }
 
 func signatureBytes(file string) ([]byte, error) {
@@ -259,7 +259,7 @@ func fetchRelease(ctx context.Context, current, directory string) (release, erro
 	}
 	record, err := verifyManifest(ctx, name, name+".sig", arch)
 	record.Base = base
-	if strings.HasPrefix(base, releaseRepository) && base != releaseRepository+"sing-man-v"+record.Version+"/" {
+	if strings.HasPrefix(base, releaseRepository) && base != releaseRepository+"v"+record.Version+"/" {
 		return release{}, errors.New("unexpected signed release version")
 	}
 	if err == nil {

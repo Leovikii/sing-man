@@ -339,7 +339,21 @@ export function ServiceControls({ running, busy, powerBusy = busy, pendingMode, 
   </div>
 }
 
-export function ServiceDashboard({ panel, active, status, action, notice, tools, preservePanel = false, onRetry, onOpen, description }: {
+const dashboardMessages: Record<DashboardStatus['state'], string> = {
+  loading: 'Waiting for dashboard…',
+  downloading: 'Downloading dashboard…',
+  disabled: 'Dashboard disabled',
+  browserOnly: 'Dashboard in browser',
+  unavailable: 'Dashboard unavailable',
+  ready: 'Loading dashboard…',
+}
+
+const dashboardErrors = {
+  download: 'Dashboard download failed',
+  api: 'Could not connect to the dashboard API',
+}
+
+export function ServiceDashboard({ panel, active, status, action, notice, tools, preservePanel = false, onRetry, onRetryDownload, onOpen, description }: {
   panel: DashboardStatus
   active: boolean
   status: ServiceStatus
@@ -348,6 +362,7 @@ export function ServiceDashboard({ panel, active, status, action, notice, tools,
   tools?: ReactNode
   preservePanel?: boolean
   onRetry?(): void
+  onRetryDownload?(): void
   onOpen?(): void
   description?: string
 }) {
@@ -355,15 +370,19 @@ export function ServiceDashboard({ panel, active, status, action, notice, tools,
   const ready = panel.state === 'ready' ? panel : null
   const transitioning = status.operation === 'starting' || status.operation === 'stopping' || status.operation === 'restarting'
   if ((preservePanel && ready) || (status.state === 'running' && !transitioning)) {
-    const loading = panel.state === 'loading'
-    const canRetry = panel.state === 'unavailable' && onRetry
+    const loading = panel.state === 'loading' || panel.state === 'downloading'
+    const retryDownload = panel.state === 'unavailable' && panel.reason === 'download' && onRetryDownload
+    const retry = panel.state === 'unavailable' && (retryDownload || onRetry)
     const canOpen = (panel.state === 'browserOnly' || (panel.state === 'unavailable' && panel.canOpenInBrowser)) && onOpen
-    return <DashboardPanel active={active} url={ready?.url ?? null} loading={loading} notice={notice} tools={tools}
-      message={t(loading ? 'Loading dashboard…' : panel.state === 'disabled' ? 'Dashboard disabled' : panel.state === 'browserOnly' ? 'Dashboard in browser' : 'Dashboard unavailable')}
+    const message = panel.state === 'unavailable' && panel.reason
+      ? dashboardErrors[panel.reason]
+      : dashboardMessages[panel.state]
+    return <DashboardPanel active={active} url={ready?.url ?? null} session={ready?.session} loading={loading} notice={notice} tools={tools}
+      message={t(message)}
       description={!loading ? t('sing-box is running.') : undefined}
-      action={(canRetry || canOpen) && <div className="service-settings-actions">
-        {canRetry && <Button appearance="primary" onClick={onRetry}>{t('Retry dashboard')}</Button>}
-        {canOpen && <Button appearance={canRetry ? 'secondary' : 'primary'} onClick={onOpen}>{t('Open in browser')}</Button>}
+      action={(retry || canOpen) && <div className="service-settings-actions">
+        {retry && <Button appearance="primary" onClick={retry}>{t(retryDownload ? 'Restart core and retry download' : 'Check dashboard again')}</Button>}
+        {canOpen && <Button appearance={retry ? 'secondary' : 'primary'} onClick={onOpen}>{t('Open in browser')}</Button>}
       </div>} />
   }
   const content = serviceStatusContent(status)
@@ -372,8 +391,9 @@ export function ServiceDashboard({ panel, active, status, action, notice, tools,
     description={detail && t(detail)} action={action} />
 }
 
-export function DashboardPanel({ url, active, loading, message, description, action, notice, tools }: {
+export function DashboardPanel({ url, session, active, loading, message, description, action, notice, tools }: {
   url: string | null
+  session?: number
   active: boolean
   loading: boolean
   message: string
@@ -388,7 +408,7 @@ export function DashboardPanel({ url, active, loading, message, description, act
       {notice && <div className="service-inline-status">{notice}</div>}
       {tools && <div className="service-dashboard-tools">{tools}</div>}
     </div>}
-    {url ? <DashboardFrame key={url} url={url} />
+    {url ? <DashboardFrame key={`${url}:${session ?? ''}`} url={url} />
       : <DashboardPlaceholder loading={loading} message={message} description={description} action={action} />}
   </section>
 }

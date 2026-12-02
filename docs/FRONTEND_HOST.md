@@ -74,7 +74,9 @@ Windows 通过共享外观提供器调用 Tauri `set_window_theme`，DWM 确认�
 
 Windows 优先使用已配置的原生 `/dashboard/`，其次使用 Clash API 的 `/ui/`。两者缺少且未显式禁用官方面板时，运行配置补一个使用随机端口和密钥的 `127.0.0.1` 原生 API。资源在 `core/sing-man-dashboard` 缓存，由 sing-box 后台下载。用户原有服务和订阅文件保持原样。
 
-宿主核对回环端口属于当前核心并检查页面可用性，符合条件时在 WebView2 的沙箱 iframe 中加载。非回环地址或有嵌入限制的页面提供浏览器入口。资源未就绪或加载失败时仍显示内核运行状态。每次启动内核会为自动补齐的面板生成地址和密钥，用户可复制密钥并在官方界面连接。面板地址和日志不含密钥。 [官方面板配置](https://sing-box.sagernet.org/configuration/service/api/#dashboard)
+宿主核对回环端口属于当前核心并检查页面可用性，符合条件时自动打开内嵌面板。共享界面根据宿主状态显示等待资源、下载中、下载失败或 API 不可用。下载期间自动重新探测。资源准备好后，宿主为受管面板检查当前核心 API。内核会话变化时重新加载面板。
+
+Windows 每次启动内核时为受管面板生成地址和密钥。WebView2 只为该面板发往当前核心的同源原生 API 请求附加认证。外部浏览器仍可使用复制密钥的方式连接。非回环地址或有嵌入限制的页面提供浏览器入口。服务器使用现有的 HTTPS 会话和同源代理。 [官方面板配置](https://sing-box.sagernet.org/configuration/service/api/#dashboard)
 
 ## 前端预览
 

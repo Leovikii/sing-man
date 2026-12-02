@@ -1,24 +1,67 @@
 # Sing Man server
 
-The `0.1.0-alpha.1` preview targets OpenWrt 25.12.6 x86_64 and Debian 13 amd64. Sing Man serves the shared browser UI over HTTPS. Its management process and sing-box have independent lifecycle controls.
+The `0.1.0-alpha.2` preview targets OpenWrt 25.12.6 x86_64 and Debian 13 amd64. Sing Man serves the shared browser UI over HTTPS. Its management process and sing-box have independent lifecycle controls.
 
 ## Install
 
-Once the preview is published, use the `install-sing-man.sh` and `release.pub` source links in the matching GitHub Release. Both files come from that product tag under `server/packaging/`. Check the public key against the fingerprint in the release notes. Copy both files to the server. Then run the installer over SSH as root. Debian requires `openssl` for verification. [Sing Man Releases](https://github.com/Leovikii/sing-man/releases)
+Once Alpha.2 is published, paste either command into a root SSH session on the target. The installer verifies the release, installs Sing Man and a missing sing-box core, and walks you through HTTPS setup in the same session. [Sing Man Releases](https://github.com/Leovikii/sing-man/releases)
 
-For a version-pinned network install, the installer downloads the matching package and signed manifest.
+<!-- release-install-start -->
+### Install over SSH
 
-```sh
-sh install-sing-man.sh install --version 0.1.0-alpha.1 --key release.pub
-```
-
-For offline package delivery, copy the APK or DEB for your host and its `.manifest` and `.manifest.sig` from the same Release to the directory holding the script and key. Run the installer there.
+**Direct download**
 
 ```sh
-sh install-sing-man.sh install --key release.pub
+(
+  set -e
+  work=$(mktemp -d)
+  trap 'rm -rf -- "$work"' EXIT
+  cd "$work"
+  url=https://raw.githubusercontent.com/Leovikii/sing-man/v0.1.0-alpha.2/server/packaging/install-sing-man.sh
+  if command -v curl >/dev/null; then curl -fsSL --proto '=https' --proto-redir '=https' "$url" -o install-sing-man.sh; else wget -O install-sing-man.sh "$url"; fi
+  printf '%s  install-sing-man.sh\n' 'c2f43a1e08b75808b675e718f0d8eb79bba6faef70d084e8beae0c82e72822c4' | sha256sum -c -
+  sh install-sing-man.sh install --version 0.1.0-alpha.2
+)
 ```
 
-Confirm the management IP, choose the HTTPS port, and enter the password twice. The default port is `8443`. For unattended setup, use `--bind 192.168.1.1:9443 --password-stdin` and pass the password on standard input. If installation ran without setup, run `sh install-sing-man.sh setup` over SSH. Open the printed HTTPS URL and sign in. Verify the generated certificate from `/etc/sing-man/https.crt` or provision a certificate and key for the chosen management name. Add extra access names with `--names` during setup.
+**Accelerated download**
+
+```sh
+(
+  set -e
+  work=$(mktemp -d)
+  trap 'rm -rf -- "$work"' EXIT
+  cd "$work"
+  mirror=https://gh-proxy.org
+  url=$mirror/https://raw.githubusercontent.com/Leovikii/sing-man/v0.1.0-alpha.2/server/packaging/install-sing-man.sh
+  if command -v curl >/dev/null; then curl -fsSL --proto '=https' --proto-redir '=https' "$url" -o install-sing-man.sh; else wget -O install-sing-man.sh "$url"; fi
+  printf '%s  install-sing-man.sh\n' 'c2f43a1e08b75808b675e718f0d8eb79bba6faef70d084e8beae0c82e72822c4' | sha256sum -c -
+  sh install-sing-man.sh install --version 0.1.0-alpha.2 --mirror "$mirror"
+)
+```
+<!-- release-install-end -->
+
+Both commands pin the script to the same release and verify its contents before running it. The acceleration address applies to GitHub downloads during that run. A custom HTTPS relay accepting the full GitHub URL as its path can be passed with `--mirror`. Debian installs sing-box from a signed APT source. OpenWrt downloads the upstream APK named in the signed Sing Man release manifest and uses its own package feeds for dependencies.
+
+Confirm the management IP and HTTPS port (default `8443`), then enter the administrator password twice. Open the printed HTTPS URL and verify the generated certificate against `/etc/sing-man/https.crt`. For unattended setup, pass `--bind 192.168.1.1:9443 --password-stdin` and supply the password on standard input. If sing-box installation fails, the installer still sets up the panel. Rerun the same command to retry. The installer keeps existing panel settings and existing sing-box installations. An installed core waits for a valid configuration before you start it.
+
+### Install packages manually
+
+Download the appropriate package and `SHA256SUMS` from the official release. In the download directory, verify only the package you are installing and run its package manager command as root.
+
+```sh
+# Debian
+grep '  sing-man-debian-amd64.deb$' SHA256SUMS | sha256sum -c - &&
+  apt install ./sing-man-debian-amd64.deb
+
+# OpenWrt
+grep '  sing-man-openwrt-x86_64.apk$' SHA256SUMS | sha256sum -c - &&
+  apk add --allow-untrusted ./sing-man-openwrt-x86_64.apk
+```
+
+The OpenWrt flag applies to this local file because the release signature is carried in a separate manifest. To verify the signature before installing, put the package, its `.manifest` and `.manifest.sig`, and the verified installer script in one directory, then run `sh install-sing-man.sh install`. This also records the verified package for WebUI rollback. For a package installed directly, run `sh install-sing-man.sh setup` and enable startup using the commands below. The panel can run without `release.pub`. To enable WebUI application updates, use the verified installer to register both the release key and the current rollback package.
+
+Install or adopt sing-box in the WebUI after manual package installation. If Debian has no sing-box candidate, configure the signed SagerNet APT source first. [SagerNet package instructions](https://sing-box.sagernet.org/installation/package-manager/)
 
 Manage the panel over SSH. Run `sh install-sing-man.sh passwd` to reset the administrator password and revoke old sessions. Run `sh install-sing-man.sh listen --bind 192.168.1.1:9443` to change the address or port. For a new IP or hostname, prepare a certificate that covers it before relocating the listener. [Panel setup and SSH administration](../docs/SERVER_DEVELOPMENT.md#面板初始化与-ssh-管理)
 
@@ -54,10 +97,10 @@ From the repository root, install the pinned pnpm workspace dependencies on Linu
 
 ```sh
 pnpm install --frozen-lockfile
-bash server/build.sh output/0.1.0-alpha.1 /path/to/sdk
+bash server/build.sh output/0.1.0-alpha.2 /path/to/sdk
 go -C server test ./...
 go -C server vet ./...
-bash server/sign-release.sh output/0.1.0-alpha.1 /path/to/sdk/staging_dir/host/bin/usign /path/to/test.sec /path/to/test.pub
+bash server/sign-release.sh output/0.1.0-alpha.2 /path/to/sdk/staging_dir/host/bin/usign /path/to/test.sec /path/to/test.pub
 ```
 
 The build uses the root `VERSION` and creates the OpenWrt APK, Debian DEB and Linux x64 diagnostic archive from the same executable. To verify a running host, pass the HTTPS origin, certificate, expected version and platform (`OpenWrt` or `Debian`) to `server/tests/integration/smoke.sh`, with the password on standard input. [Service design](../docs/SERVER_DEVELOPMENT.md) · [Shared UI rules](../docs/UI_DESIGN.md)

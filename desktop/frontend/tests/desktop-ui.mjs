@@ -10,10 +10,12 @@ const scenarios = ['ready', 'empty', 'missing', 'recovery', 'replacement']
 
 async function expectServiceDimensions(sheet, controlHeight, width) {
   const sizes = await sheet.evaluate(element => {
-    const measure = selector => [...element.querySelectorAll(selector)].map(control => {
-      const { width, height } = control.getBoundingClientRect()
-      return [Math.round(width), Math.round(height)]
-    })
+    const measure = selector => [...element.querySelectorAll(selector)]
+      .filter(control => !control.closest('[data-overflowing]'))
+      .map(control => {
+        const { width, height } = control.getBoundingClientRect()
+        return [Math.round(width), Math.round(height)]
+      })
     return {
       width: Math.round(element.getBoundingClientRect().width),
       heading: measure('.service-sheet-heading')[0][1],
@@ -149,7 +151,7 @@ const fixture = (scenario, dashboardUrl, systemLanguage = 'en') => {
   const emit = (event, payload) => window.__TAURI_INTERNALS__.invoke('plugin:event|emit', { event, payload })
   const calls = []
   const profileMutations = []
-  const version = '0.1.0-alpha.1'
+  const version = '0.1.0-alpha.2'
   const addIds = []
   window.desktopTest = { calls, emit, profileMutations, addIds, state }
   mockWindows('main')
@@ -208,13 +210,13 @@ const fixture = (scenario, dashboardUrl, systemLanguage = 'en') => {
       case 'check_program_update': {
         if (scenario === 'app-update') {
           await new Promise(resolve => { window.desktopTest.finishCheck = resolve })
-          return { version: '0.1.0-alpha.2', changelog: '## New in Sing Man\n\n' + 'Release notes fixture.\n\n'.repeat(20) }
+          return { version: '0.1.0-alpha.3', changelog: '## New in Sing Man\n\n' + 'Release notes fixture.\n\n'.repeat(20) }
         }
         if (scenario === 'manual-app-update') {
           if (window.desktopTest.holdCheck) await new Promise(resolve => { window.desktopTest.finishCheck = resolve })
           if (!window.desktopTest.newVersion) throw new Error('Update check failed')
         }
-        return window.desktopTest.newVersion ? { version: '0.1.0-alpha.2', changelog: '' } : { version, changelog: '' }
+        return window.desktopTest.newVersion ? { version: '0.1.0-alpha.3', changelog: '' } : { version, changelog: '' }
       }
       case 'update_program':
         await emit('download-progress', 40)
@@ -736,7 +738,7 @@ try {
   await review.getByRole('button', { name: 'Settings', exact: true }).click()
   await review.getByRole('tab', { name: 'Application', exact: true }).click()
   const reviewVersion = review.locator('.setting-row').filter({ hasText: 'App version' })
-  await reviewVersion.getByText('0.1.0-alpha.1', { exact: true }).waitFor()
+  await reviewVersion.getByText('0.1.0-alpha.2', { exact: true }).waitFor()
   assert.equal(await review.evaluate(() => window.desktopTest.calls.includes('check_program_update')), false)
   await review.close()
   console.log('PASS standalone review displays the application version without an update check')
@@ -985,10 +987,11 @@ try {
   assert.equal(await panelPage.locator('.service-dashboard iframe').count(), 0)
   await coreSwitch.click()
   await panelPage.getByRole('heading', { name: 'Ready to start' }).waitFor()
-  await panelStatus({ state: 'unavailable', canOpenInBrowser: true })
+  await panelStatus({ state: 'unavailable', reason: 'api', canOpenInBrowser: true })
   await panelPage.getByRole('button', { name: 'Start', exact: true }).click()
-  const retryPanel = panelPage.getByRole('button', { name: 'Retry dashboard' })
+  const retryPanel = panelPage.getByRole('button', { name: 'Check dashboard again' })
   await retryPanel.waitFor()
+  await panelPage.getByRole('heading', { name: 'Could not connect to the dashboard API' }).waitFor()
   assert(await coreSwitch.isChecked())
   const clashUrl = new URL('/ui/', dashboardUrl).href
   let finishDashboard
@@ -998,7 +1001,6 @@ try {
     await route.continue()
   })
   await panelStatus({ state: 'ready', url: clashUrl, managed: false })
-  await retryPanel.click()
   const iframe = panelPage.locator('.service-dashboard iframe')
   const dashboardLoading = panelPage.getByRole('heading', { name: 'Loading dashboard…' })
   try {
@@ -1015,14 +1017,25 @@ try {
   await panelPage.getByRole('heading', { name: 'Ready to start' }).waitFor()
   await panelStatus({ state: 'loading' })
   await panelPage.getByRole('button', { name: 'Start', exact: true }).click()
-  await panelPage.getByRole('heading', { name: 'Loading dashboard…' }).waitFor()
+  await panelPage.getByRole('heading', { name: 'Waiting for dashboard…' }).waitFor()
+  await panelStatus({ state: 'downloading' })
+  await panelPage.getByRole('heading', { name: 'Downloading dashboard…' }).waitFor()
+  await panelPage.clock.install()
+  await panelPage.clock.runFor(16000)
+  await panelPage.getByRole('heading', { name: 'Downloading dashboard…' }).waitFor()
+  assert.equal(await retryPanel.count(), 0)
   assert(await coreSwitch.isChecked())
+  await panelStatus({ state: 'unavailable', reason: 'download', canOpenInBrowser: false })
+  await panelPage.clock.runFor(8000)
+  await panelPage.getByRole('heading', { name: 'Dashboard download failed' }).waitFor()
+  await panelPage.getByRole('button', { name: 'Restart core and retry download' }).waitFor()
   await panelStatus({ state: 'ready', url: dashboardUrl, managed: true })
+  await panelPage.clock.runFor(8000)
   await panelPage.getByRole('button', { name: 'Copy dashboard key' }).click()
   await panelPage.waitForFunction(() => window.copiedDashboardKey === 'managed-fixture-key')
   assert.equal(await iframe.getAttribute('src'), dashboardUrl)
   await panelPage.close()
-  console.log('PASS dashboard placeholder until iframe load, disable, browser fallback, retry, Clash iframe and managed authentication')
+  console.log('PASS dashboard download feedback, automatic recovery, browser fallback, Clash iframe and managed authentication')
 
   const appearance = await openScenario('appearance', { width: 400, height: 480 })
   const desktopPalette = appearance.locator('#app > .app-provider')
@@ -1068,7 +1081,7 @@ try {
   await update.getByRole('button', { name: 'Service controls' }).click()
   await update.getByRole('button', { name: 'Settings', exact: true }).click()
   await update.getByRole('tab', { name: 'Application', exact: true, selected: true }).waitFor()
-  await update.getByRole('button', { name: 'View update 0.1.0-alpha.2', exact: true }).click()
+  await update.getByRole('button', { name: 'View update 0.1.0-alpha.3', exact: true }).click()
   await versionDialog.getByRole('button', { name: 'Update now' }).click()
   await update.getByRole('progressbar', { name: 'Application download' }).waitFor()
   await update.waitForFunction(() => typeof window.desktopTest.finishInstall === 'function')
@@ -1257,7 +1270,9 @@ try {
   await touchWeb.goto(browserUrl)
   assert(await touchWeb.evaluate(() => matchMedia('(pointer: coarse)').matches))
   await touchWeb.getByRole('button', { name: 'Service controls', exact: true }).tap()
-  await expectServiceDimensions(touchWeb.getByRole('dialog', { name: 'Service controls' }), 44, 424)
+  const touchSheet = touchWeb.getByRole('dialog', { name: 'Service controls' })
+  await touchSheet.getByRole('combobox', { name: 'Profile' }).and(touchWeb.locator(':enabled')).waitFor()
+  await expectServiceDimensions(touchSheet, 44, 424)
   await touchWeb.close()
   const webPage = await browser.newPage({ viewport: { width: 360, height: 540 }, locale: 'de-DE', reducedMotion: 'reduce' })
   await webPage.goto(browserUrl)

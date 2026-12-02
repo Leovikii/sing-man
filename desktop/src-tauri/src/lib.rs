@@ -4,6 +4,8 @@ compile_error!("Sing Man currently supports only Windows AMD64/x64");
 pub mod commands;
 #[cfg(windows)]
 pub mod core;
+#[cfg(windows)]
+mod dashboard_webview;
 pub mod handoff;
 pub mod models;
 pub mod native_api;
@@ -131,6 +133,9 @@ pub fn run() {
             let storage = Storage::new(paths);
             app.manage(runtime.clone());
             app.manage(storage.clone());
+            if let Some(window) = app.get_webview_window("main") {
+                dashboard_webview::install(&window, runtime.clone())?;
+            }
             let show_item = MenuItem::with_id(app, "show", "Show", true, None::<&str>)?;
             let separator_one = PredefinedMenuItem::separator(app)?;
             let mixed_item =

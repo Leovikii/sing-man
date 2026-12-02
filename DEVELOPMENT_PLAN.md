@@ -113,7 +113,7 @@ OpenWrt 与 Debian 共用 `install-sing-man.sh`，通过 SSH 引导设置面板�
 
 Commit 消息、PR 标题和正文遵循极简英文规范。 [开发规则](AGENTS.md)
 
-下列是 Alpha.1 的发布设计。仓库管理员的密钥与 GitHub 设置步骤见[首发准备](docs/RELEASE.md)。
+下列是 Sing Man 的发布设计。仓库管理员的密钥与 GitHub 设置步骤见[发布准备](docs/RELEASE.md)。
 
 | 变更范围 | 合并前检查 |
 | --- | --- |
@@ -130,14 +130,14 @@ Commit 消息、PR 标题和正文遵循极简英文规范。 [开发规则](AGE
 
 ### 产品版本与脚本交付
 
-- 根目录 `VERSION` 是 Windows、OpenWrt、Debian 和 `sm.sh` 共用的版本，对应 `sing-man-v<version>` 标签。首个 Alpha 为 `0.1.0-alpha.1`。CI 核对版本字段及 APK、DEB 包版本映射。
-- `server/packaging/install-sing-man.sh` 为 OpenWrt 和 Debian 共用的仓库文件。Release 说明链接到同一产品 tag 下的脚本与 `server/packaging/release.pub`。脚本从 `1.0.0` 独立记版本，安装行为或命令接口变化时递增。独立的 `--version` 显示脚本版本，`install --version <version>` 选择目标产品版本。脚本更新随下一次产品发行交付。
-- `sm.sh` 退出独立的 `v*` Release 渠道，移除自更新和频道菜单。旧 Release 及对应 tag 已清理。独立用户从已审阅的提交或新产品 tag 构建并手动替换安装文件。 [构建与手动更新](README.md#build-and-install-smsh)
+- 根目录 `VERSION` 是 Windows、OpenWrt、Debian 和 `sm.sh` 共用的版本，对应 `v<version>` 发行标签。CI 核对版本字段及 APK、DEB 包版本映射。
+- `server/packaging/install-sing-man.sh` 为 OpenWrt 和 Debian 共用的仓库文件。Release 说明与服务器 README 提供同一产品 tag 的直连和 HTTPS 加速安装命令，并固定脚本 SHA-256。脚本独立记版本，安装行为或命令接口变化时递增。独立的 `--version` 显示脚本版本，`install --version <version>` 选择目标产品版本。
+- `sm.sh` 随仓库源码交付。独立用户从已审阅的提交或产品 tag 构建并手动替换安装文件。 [构建与手动更新](README.md#build-and-install-smsh)
 
 ### 合并后发布
 
-1. `release.yml` 只监听 `push` 到 `main`。轻量任务先比较推送前后的产品版本，再查精确的远端 `refs/tags/sing-man-v<version>`。版本未递增或同版本已完整公开时结束。首次导入统一版本视为首发。孤立 tag、草稿提交冲突或远端查询失败时报错。
-2. 需要发版时，从合并提交的 SHA 构建交付件。Windows 首发沿用 WinBox 的 Tauri Updater 签名流程，并用应用内置公钥验签。服务器先构建，再在 `release` 环境用一套 usign 密钥签 APK、DEB 与诊断归档的外部清单。只有发布任务需要 `contents: write`。签名任务只取得各自使用的凭据。
+1. `release.yml` 只监听 `push` 到 `main`。轻量任务先比较推送前后的产品版本，再查精确的远端 `refs/tags/v<version>`。版本未递增或同版本已完整公开时结束。首次导入统一版本视为首发。孤立 tag、草稿提交冲突或远端查询失败时报错。
+2. 需要发版时，从合并提交的 SHA 构建交付件。Windows 沿用 Tauri Updater 签名流程，并用应用内置公钥验签。服务器先构建，再在 `release` 环境用一套 usign 密钥签 APK、DEB、诊断归档和首次安装用的 OpenWrt 内核清单。只有发布任务需要 `contents: write`。签名任务只取得各自使用的凭据。
 3. 发布任务串行排队，写入前再查远端 tag。把资产上传到绑定本次合并 SHA 的草稿，验证文件清单、大小、签名、SHA-256 和更新 URL，再公开发布。失败时重跑原合并 SHA，可续用绑定同一 SHA 的草稿。公开后核对 tag、匿名下载及更新发现。 [GitHub Actions 触发规则](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#push) · [GitHub 并发设置](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#concurrency) · [GitHub 草稿发布](https://cli.github.com/manual/gh_release_create)
 
 每个候选包记录 Git 提交、产品版本、目标架构、依赖锁文件、SHA-256 和平台验收结果。发布候选覆盖 Windows 已安装版、Debian 13 与 OpenWrt 虚拟机的首次安装、签名更新、篡改拒绝及设置保留。公开后的修复通过递增产品版本发布。
@@ -146,20 +146,21 @@ Action 版本以实装时的上游最新版为准，引用固定完整 commit SH
 
 `sing-man` 和 `sing-ui` 仓库提供 GPLv3 文本，WinBox 主体源码为 MIT。建议组合产物按 GPLv3 的分发要求准备对应源码和构建材料，并保留 WinBox、NSIS 模板、图标及第三方依赖的适用声明。发布前核对各文件适用条款、源码提供方式和升级签名渠道。 [GPLv3](https://www.gnu.org/licenses/gpl-3.0.html) · [WinBox MIT 许可](https://github.com/Leovikii/WinBox/blob/3af7d1e9f33b5a9a6e63416bb2cac9a830891ccf/LICENSE) · [sing-ui 第三方许可](https://github.com/Leovikii/sing-ui/tree/52686b8a8bfd371a487f23a9c97586ac4ca39904/LICENSES)
 
-### `0.1.0-alpha.1` 预览发行
+### `0.1.0-alpha.2` 预览发行
 
-审查通过后，从同一份经审查的源码构建正式签名资产，再为对应提交创建 `sing-man-v0.1.0-alpha.1`。完整资产上传到 GitHub 草稿后核对签名、大小、SHA-256 和更新元数据，再以 `prerelease=true`、`make_latest=false` 公开发布。发布后检查下载与更新入口。 [GitHub Releases API](https://docs.github.com/en/rest/releases/releases#create-a-release)
+审查通过后，从同一份经审查的源码构建正式签名资产，再为对应提交创建 `v0.1.0-alpha.2`。完整资产上传到 GitHub 草稿后核对签名、大小、SHA-256 和更新元数据，再以 `prerelease=true`、`make_latest=false` 公开发布。发布后检查下载与更新入口。 [GitHub Releases API](https://docs.github.com/en/rest/releases/releases#create-a-release)
 
 | 目标 | 发行资产 |
 | --- | --- |
 | Windows x64 | `sing-man-windows-x64-setup.exe`、`sing-man-windows-x64-setup.exe.sig`、`latest.json` |
 | OpenWrt 25.12.6 x86_64 | `sing-man-openwrt-x86_64.apk` 及其 `.manifest`、`.manifest.sig` |
+| OpenWrt 首次安装内核 | `sing-box-openwrt-x86_64.manifest`、`sing-box-openwrt-x86_64.manifest.sig` |
 | Debian 13 amd64 | `sing-man-debian-amd64.deb` 及其 `.manifest`、`.manifest.sig` |
 | Linux x64 诊断 | `sing-man-linux-x64.tar.gz` 及其 `.manifest`、`.manifest.sig` |
 | 发布校验与说明 | `SHA256SUMS`、`release-notes.txt`。发行说明给出同 tag 的安装脚本、公钥及对应源码 |
 
-- Windows 在 `desktop/` 用生产配置执行 `node frontend/node_modules/@tauri-apps/cli/tauri.js build --target x86_64-pc-windows-msvc -- --locked`。受控环境通过 `TAURI_SIGNING_PRIVATE_KEY` 提供与生产配置公钥匹配的签名密钥。`latest.json` 的 `version` 为 `0.1.0-alpha.1`。`platforms.windows-x86_64-nsis.url` 指向此标签下的 NSIS 安装器，`signature` 为对应 `.exe.sig` 的文件内容。 [Tauri updater](https://v2.tauri.app/plugin/updater/)
-- 服务器从同一 ELF 打包三个交付件，再用发布私钥签清单。用 `release.pub` 对三份清单验签，逐份比对版本、架构、文件名、SHA-256 和大小。 [服务端构建与验签](server/README.md#build-and-verify)
+- Windows 在 `desktop/` 用生产配置执行 `node frontend/node_modules/@tauri-apps/cli/tauri.js build --target x86_64-pc-windows-msvc -- --locked`。受控环境通过 `TAURI_SIGNING_PRIVATE_KEY` 提供与生产配置公钥匹配的签名密钥。`latest.json` 的 `version` 为 `0.1.0-alpha.2`。`platforms.windows-x86_64-nsis.url` 指向此标签下的 NSIS 安装器，`signature` 为对应 `.exe.sig` 的文件内容。 [Tauri updater](https://v2.tauri.app/plugin/updater/)
+- 服务器从同一 ELF 打包三个交付件，再用发布私钥签清单。用 `release.pub` 对应用和首次安装用的内核清单验签，安装前核对版本、架构、文件名、SHA-256 和大小。 [服务端构建与验签](server/README.md#build-and-verify)
 
 | 回退场景 | 恢复路径 |
 | --- | --- |

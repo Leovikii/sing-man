@@ -84,3 +84,9 @@ for asset in sing-man-openwrt-x86_64.apk sing-man-debian-amd64.deb sing-man-linu
     printf '%s %s %s %s %s\n' "$version" "$arch" "$asset" "${digest%% *}" \
         "$(stat -c %s "$output/$asset")" > "$output/$asset.manifest"
 done
+core_manifest=sing-box-openwrt-x86_64.manifest
+read -r core_version core_arch core_asset core_digest core_size extra < "$root/server/packaging/$core_manifest"
+[[ "$core_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$core_arch" == x86_64 &&
+    "$core_asset" == "sing-box_${core_version}_openwrt_${core_arch}.apk" &&
+    "$core_digest" =~ ^[a-f0-9]{64}$ && "$core_size" =~ ^[1-9][0-9]*$ && -z "$extra" ]]
+printf '%s %s %s %s %s\n' "$version" "$core_arch" "$core_asset" "$core_digest" "$core_size" > "$output/$core_manifest"

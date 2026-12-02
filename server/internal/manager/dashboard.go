@@ -2,9 +2,13 @@ package manager
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -23,6 +27,7 @@ type dashboardEndpoint struct {
 	Address string
 	Path    string
 	Token   string
+	Managed bool
 }
 
 func dashboards(configuration []byte) ([]dashboardEndpoint, bool) {
@@ -52,7 +57,10 @@ func dashboards(configuration []byte) ([]dashboardEndpoint, bool) {
 		if service.Type != "api" || len(service.Dashboard) == 0 {
 			continue
 		}
-		var fields struct{ Enabled *bool }
+		var fields struct {
+			Enabled *bool
+			Path    string
+		}
 		json.Unmarshal(service.Dashboard, &fields)
 		if string(service.Dashboard) == "false" || fields.Enabled != nil && !*fields.Enabled {
 			disabled = true
@@ -61,13 +69,13 @@ func dashboards(configuration []byte) ([]dashboardEndpoint, bool) {
 		if !service.TLS.Enabled && service.Port != 0 {
 			address := net.JoinHostPort(service.Listen, strconv.Itoa(int(service.Port)))
 			if local, ok := loopback(address); ok {
-				result = append(result, dashboardEndpoint{local, "/dashboard/", service.Secret})
+				result = append(result, dashboardEndpoint{local, "/dashboard/", service.Secret, fields.Path == "sing-man-dashboard"})
 			}
 		}
 	}
 	clash := config.Experimental.Clash
 	if address, ok := loopback(clash.Address); ok && clash.UI != "" {
-		result = append(result, dashboardEndpoint{address, "/ui/", clash.Secret})
+		result = append(result, dashboardEndpoint{address, "/ui/", clash.Secret, false})
 	}
 	return result, disabled
 }
@@ -273,26 +281,124 @@ func allowedDashboardPath(panel, method, path string) bool {
 	return false
 }
 
-func dashboardStatus(ctx context.Context, core platform.Core) map[string]any {
+func dashboardStatus(ctx context.Context, core platform.Core, logs []string) map[string]any {
 	if core.PID == 0 {
 		return map[string]any{"state": "unavailable", "canOpenInBrowser": false}
 	}
 	endpoint, state := selectDashboard(core)
-	if state == "ready" {
-		dialCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
-		defer cancel()
-		client := &http.Client{Timeout: 500 * time.Millisecond, CheckRedirect: func(req *http.Request, via []*http.Request) error { return http.ErrUseLastResponse }}
-		request, _ := http.NewRequestWithContext(dialCtx, "GET", "http://"+endpoint.Address+endpoint.Path, nil)
-		if endpoint.Token != "" {
-			request.Header.Set("Authorization", "Bearer "+endpoint.Token)
-		}
-		if response, err := client.Do(request); err == nil {
-			response.Body.Close()
-			if response.StatusCode == http.StatusOK {
-				return map[string]any{"state": "ready", "url": endpoint.Path}
+	if state != "ready" {
+		return map[string]any{"state": state, "canOpenInBrowser": false}
+	}
+	client := &http.Client{Timeout: 500 * time.Millisecond, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return probeDashboard(ctx, client, endpoint, core.PID, logs)
+}
+
+func probeDashboard(ctx context.Context, client *http.Client, endpoint dashboardEndpoint, pid int, logs []string) map[string]any {
+	unavailable := map[string]any{"state": "unavailable", "canOpenInBrowser": false}
+	base := "http://" + endpoint.Address
+	request, _ := http.NewRequestWithContext(ctx, http.MethodGet, base+endpoint.Path, nil)
+	if endpoint.Token != "" {
+		request.Header.Set("Authorization", "Bearer "+endpoint.Token)
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		return unavailable
+	}
+	response.Body.Close()
+	if response.StatusCode == http.StatusNotFound {
+		if endpoint.Managed {
+			switch dashboardDownloadStatus(pid, logs) {
+			case "failed":
+				unavailable["reason"] = "download"
+				return unavailable
+			case "complete":
+				return unavailable
+			case "downloading":
+				return map[string]any{"state": "downloading"}
 			}
 		}
-		state = "loading"
+		return map[string]any{"state": "loading"}
 	}
-	return map[string]any{"state": state, "canOpenInBrowser": false}
+	contentType, _, _ := mime.ParseMediaType(response.Header.Get("Content-Type"))
+	if response.StatusCode != http.StatusOK || contentType != "text/html" {
+		return unavailable
+	}
+	if !dashboardAPIReady(ctx, client, endpoint) {
+		unavailable["reason"] = "api"
+		return unavailable
+	}
+	return map[string]any{"state": "ready", "url": endpoint.Path, "session": pid}
+}
+
+func dashboardDownloadStatus(pid int, logs []string) string {
+	pidPrefix := fmt.Sprintf("sing-box[%d]: ", pid)
+	for i := len(logs) - 1; i >= 0; i-- {
+		_, message, current := strings.Cut(logs[i], pidPrefix)
+		_, service, native := strings.Cut(message, "service/api[")
+		_, event, valid := strings.Cut(service, "]: ")
+		if !current || !native || !valid {
+			continue
+		}
+		switch {
+		case strings.HasPrefix(event, "updating dashboard from URL: "):
+			return "downloading"
+		case strings.HasPrefix(event, "update dashboard: "):
+			return "failed"
+		case event == "dashboard: updated":
+			return "complete"
+		}
+	}
+	return ""
+}
+
+func dashboardAPIReady(ctx context.Context, client *http.Client, endpoint dashboardEndpoint) bool {
+	base := "http://" + endpoint.Address
+	native := endpoint.Path == "/dashboard/"
+	request, _ := http.NewRequestWithContext(ctx, http.MethodGet, base+"/version", nil)
+	if native {
+		request, _ = http.NewRequestWithContext(ctx, http.MethodPost, base+"/daemon.StartedService/GetVersion", bytes.NewReader(make([]byte, 5)))
+		request.Header.Set("Content-Type", "application/grpc-web+proto")
+		request.Header.Set("x-grpc-web", "1")
+	}
+	if endpoint.Token != "" {
+		request.Header.Set("Authorization", "Bearer "+endpoint.Token)
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		return false
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return false
+	}
+	if !native {
+		var version struct{ Version string }
+		return json.NewDecoder(io.LimitReader(response.Body, 4096)).Decode(&version) == nil && version.Version != ""
+	}
+	contentType, _, _ := mime.ParseMediaType(response.Header.Get("Content-Type"))
+	if contentType != "application/grpc-web+proto" && contentType != "application/grpc-web" {
+		return false
+	}
+	if status := response.Header.Get("Grpc-Status"); status != "" && status != "0" {
+		return false
+	}
+	body, err := io.ReadAll(io.LimitReader(response.Body, 4096))
+	if err != nil || len(body) < 10 || body[0] != 0 {
+		return false
+	}
+	messageSize := uint64(binary.BigEndian.Uint32(body[1:5]))
+	if messageSize == 0 || messageSize > uint64(len(body)-10) {
+		return false
+	}
+	trailers := body[5+messageSize:]
+	if trailers[0] != 128 || uint64(binary.BigEndian.Uint32(trailers[1:5])) != uint64(len(trailers)-5) {
+		return false
+	}
+	for _, line := range strings.Split(string(trailers[5:]), "\n") {
+		key, value, found := strings.Cut(line, ":")
+		if found && strings.EqualFold(key, "grpc-status") {
+			return strings.TrimSpace(value) == "0"
+		}
+	}
+	return false
 }

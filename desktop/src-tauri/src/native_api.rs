@@ -8,6 +8,30 @@ use std::time::Duration;
 const MAX_FRAME: usize = 64 * 1024;
 pub const MANAGED_DASHBOARD_PATH: &str = "sing-man-dashboard";
 
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum DashboardDownload {
+    #[default]
+    Waiting,
+    Downloading,
+    Failed,
+    Complete,
+}
+
+impl DashboardDownload {
+    pub fn from_log(line: &str) -> Option<Self> {
+        let (_, message) = line.split_once("service/api[")?.1.split_once("]: ")?;
+        if message.starts_with("updating dashboard from URL: ") {
+            Some(Self::Downloading)
+        } else if message.starts_with("update dashboard: ") {
+            Some(Self::Failed)
+        } else if message == "dashboard: updated" {
+            Some(Self::Complete)
+        } else {
+            None
+        }
+    }
+}
+
 pub struct Api {
     client: reqwest::Client,
     base: String,
