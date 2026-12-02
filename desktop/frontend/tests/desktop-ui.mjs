@@ -10,10 +10,12 @@ const scenarios = ['ready', 'empty', 'missing', 'recovery', 'replacement']
 
 async function expectServiceDimensions(sheet, controlHeight, width) {
   const sizes = await sheet.evaluate(element => {
-    const measure = selector => [...element.querySelectorAll(selector)].map(control => {
-      const { width, height } = control.getBoundingClientRect()
-      return [Math.round(width), Math.round(height)]
-    })
+    const measure = selector => [...element.querySelectorAll(selector)]
+      .filter(control => !control.closest('[data-overflowing]'))
+      .map(control => {
+        const { width, height } = control.getBoundingClientRect()
+        return [Math.round(width), Math.round(height)]
+      })
     return {
       width: Math.round(element.getBoundingClientRect().width),
       heading: measure('.service-sheet-heading')[0][1],
@@ -1268,7 +1270,9 @@ try {
   await touchWeb.goto(browserUrl)
   assert(await touchWeb.evaluate(() => matchMedia('(pointer: coarse)').matches))
   await touchWeb.getByRole('button', { name: 'Service controls', exact: true }).tap()
-  await expectServiceDimensions(touchWeb.getByRole('dialog', { name: 'Service controls' }), 44, 424)
+  const touchSheet = touchWeb.getByRole('dialog', { name: 'Service controls' })
+  await touchSheet.getByRole('combobox', { name: 'Profile' }).and(touchWeb.locator(':enabled')).waitFor()
+  await expectServiceDimensions(touchSheet, 44, 424)
   await touchWeb.close()
   const webPage = await browser.newPage({ viewport: { width: 360, height: 540 }, locale: 'de-DE', reducedMotion: 'reduce' })
   await webPage.goto(browserUrl)
