@@ -353,7 +353,7 @@ const dashboardErrors = {
   api: 'Could not connect to the dashboard API',
 }
 
-export function ServiceDashboard({ panel, active, status, action, notice, tools, preservePanel = false, onRetry, onRetryDownload, onOpen, description }: {
+export function ServiceDashboard({ panel, active, status, action, notice, tools, preservePanel = false, onRetry, onRetryDownload, onOpen, onOpenLogs, description }: {
   panel: DashboardStatus
   active: boolean
   status: ServiceStatus
@@ -364,6 +364,7 @@ export function ServiceDashboard({ panel, active, status, action, notice, tools,
   onRetry?(): void
   onRetryDownload?(): void
   onOpen?(): void
+  onOpenLogs(): void
   description?: string
 }) {
   const { t } = useLanguage()
@@ -387,8 +388,10 @@ export function ServiceDashboard({ panel, active, status, action, notice, tools,
   }
   const content = serviceStatusContent(status)
   const detail = description ?? content.description
+  const logs = content.offerLogs && <Button appearance={action ? 'secondary' : 'primary'} onClick={onOpenLogs}>{t('View logs')}</Button>
   return <DashboardPanel active={active} url={null} loading={Boolean(content.loading)} message={t(content.title)}
-    description={detail && t(detail)} action={action} />
+    description={detail && t(detail)} action={logs && action
+      ? <div className="service-dashboard-error-actions">{action}{logs}</div> : logs || action} />
 }
 
 export function DashboardPanel({ url, session, active, loading, message, description, action, notice, tools }: {

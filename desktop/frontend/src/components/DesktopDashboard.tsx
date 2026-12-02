@@ -26,12 +26,13 @@ function ManagedDashboardTools({ url }: { url: string }) {
   </>
 }
 
-export default function DesktopDashboard({ active, portOverridePending, status, action, notice }: {
+export default function DesktopDashboard({ active, portOverridePending, status, action, notice, onOpenLogs }: {
   active: boolean
   portOverridePending: boolean
   status: ServiceStatus
   action?: ReactNode
   notice?: ReactNode
+  onOpenLogs(): void
 }) {
   const app = useApp()
   const profile = app.activeProfile?.id
@@ -72,6 +73,6 @@ export default function DesktopDashboard({ active, portOverridePending, status, 
     tools={ready?.managed && <ManagedDashboardTools key={ready.session ?? ready.url} url={ready.url} />}
     description={status.issue === 'coreMissing' && !status.operation && app.updateState === 'installError' ? 'Download failed' : undefined}
     onRetry={() => setAttempt(current => current + 1)} onRetryDownload={() => void app.handleRestartCore()}
-    onOpen={() => void Backend.OpenDashboard().catch(report)}
+    onOpen={() => void Backend.OpenDashboard().catch(report)} onOpenLogs={onOpenLogs}
     action={installing ? <UpdateProgress kind="kernel" progress={app.downloadProgress} /> : action} />
 }

@@ -17,9 +17,9 @@ const serviceIssueCopy: Record<ServiceIssue, readonly [title: string, descriptio
   networkTimeout: ['Network check timed out', 'Check your connection.'],
   networkUnverified: ['Could not verify the network', 'Check your connection or sign in.'],
   permissionRequired: ['Administrator permission needed'],
-  startupFailed: ['Auto-start failed', 'See Logs for details.'],
-  startFailed: ['Could not start sing-box', 'See Logs for details.'],
-  coreExited: ['sing-box stopped unexpectedly', 'See Logs for details.'],
+  startupFailed: ['Auto-start failed'],
+  startFailed: ['Could not start sing-box'],
+  coreExited: ['sing-box stopped unexpectedly'],
   recoveryFailed: ['System proxy recovery failed', 'Restore the system proxy to continue.'],
 }
 
@@ -49,7 +49,8 @@ export function serviceStatusContent(status: ServiceStatus) {
   if (operation) return { title: operationLabels[operation], loading: operation !== 'installingCore' }
   if (issue) {
     const [title, description] = serviceIssueCopy[issue]
-    return { title, description, loading: issue === 'detecting' }
+    const offerLogs = issue === 'startupFailed' || issue === 'startFailed' || issue === 'coreExited'
+    return { title, description, loading: issue === 'detecting', offerLogs }
   }
   if (state === 'running') return { title: 'Running' }
   return { title: 'Ready to start', description: 'Start sing-box to see connections and traffic.' }

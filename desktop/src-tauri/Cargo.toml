@@ -1,6 +1,6 @@
 [package]
 name = "sing-man"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 description = "Sing Man desktop backend"
 authors = ["WinBox contributors"]
 edition = "2021"

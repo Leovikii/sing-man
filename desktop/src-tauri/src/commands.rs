@@ -4010,14 +4010,15 @@ mod tests {
 }
 
 fn config_needs_admin(config: &Value) -> bool {
-    config
-        .get("inbounds")
-        .and_then(Value::as_array)
-        .is_some_and(|inbounds| {
-            inbounds
+    let has_type = |field: &str, kind: &str| {
+        config[field].as_array().is_some_and(|entries| {
+            entries
                 .iter()
-                .any(|inbound| inbound.get("type").and_then(Value::as_str) == Some("tun"))
+                .any(|entry| entry["type"].as_str() == Some(kind))
         })
+    };
+    // On Windows the bridge outbound opens a WinDivert injection handle at startup.
+    has_type("inbounds", "tun") || has_type("outbounds", "bridge")
 }
 
 fn config_enables_system_proxy(config: &Value) -> bool {
@@ -4166,16 +4167,23 @@ pub async fn continue_handoff(app: AppHandle) -> Result<(), AppError> {
 
 #[cfg(test)]
 mod privilege_tests {
+    use serde_json::json;
+
     #[test]
-    fn generated_inbound_controls_privilege_requirement() {
-        assert!(!super::config_needs_admin(
-            &serde_json::json!({"inbounds":[{"type":"mixed"}]})
-        ));
-        assert!(super::config_needs_admin(
-            &serde_json::json!({"inbounds":[{"type":"mixed"},{"type":"tun"}]})
-        ));
-        assert!(!super::config_needs_admin(
-            &serde_json::json!({"outbounds":[{"type":"tun"}]})
-        ));
+    fn effective_config_detects_tun_and_bridge_privilege_requirements() {
+        for config in [
+            json!({"inbounds":[{"type":"mixed"},{"type":"tun"}]}),
+            json!({"inbounds":[{"type":"mixed"}],"outbounds":[{"type":"bridge","tag":"BR"}]}),
+            json!({"outbounds":[{"type":"bridge","tag":"custom"}]}),
+        ] {
+            assert!(super::config_needs_admin(&config), "{config}");
+        }
+        for config in [
+            json!({"inbounds":[{"type":"mixed"}],"outbounds":[{"type":"direct","tag":"BR"}]}),
+            json!({"inbounds":[{"type":"bridge"}],"outbounds":[{"type":"tun"}]}),
+            json!({}),
+        ] {
+            assert!(!super::config_needs_admin(&config), "{config}");
+        }
     }
 }

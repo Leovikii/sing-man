@@ -1,6 +1,6 @@
 # Sing Man 前端设计规范
 
-本规范是所有 Sing Man 前端变更的合并要求。全平台共用 `ui/` 中的响应式界面、组件、尺寸、主题、动效、文案和品牌资源。宿主通过类型化接口提供能力、数据和操作，新增能力须同时更新共享契约、适配器及回归。布局随可用空间与输入方式调整。发布评审统一使用 `sing-man-frontend.html`。设计以 Windows 指南和 WinUI 3 模板为依据，交互使用 Fluent UI React v9 的公开组件、slot 和令牌。 [宿主接入](FRONTEND_HOST.md) · [WinUI 3](https://learn.microsoft.com/en-us/windows/apps/winui) · [Fluent UI React v9](https://github.com/microsoft/fluentui/blob/master/apps/public-docsite-v9/src/Concepts/Theming.mdx)
+全平台共用 `ui/` 的界面、控件、令牌、动效和文案。使用 Fluent UI React v9 公开组件和 slot，按视口与输入方式适配。 [宿主接入](FRONTEND_HOST.md) · [WinUI 3](https://learn.microsoft.com/en-us/windows/apps/winui)
 
 ## 交互规范
 
@@ -8,7 +8,7 @@
 | --- | --- |
 | 顶栏 | 启停、重启、齿轮固定同组。启停显示已确认状态，服务操作期间防止重复提交。Windows 默认窗口 `1040×720`，系统按钮独立分组并保留拖拽、系统菜单、双击及关闭反馈。 |
 | 服务浮层 | 宽窗用齿轮锚定非模态浮层，点外部、再点齿轮或按 Esc 关闭。窄屏用底部模态面板，右上角保留设置及关闭。键盘打开时聚焦首个可用配置控件，无可用配置控件时聚焦后续操作。关闭后回到齿轮，鼠标点外部时保持外部目标的焦点。进入设置时聚焦目标标题。 |
-| 配置与设置 | 分页依次为「配置」「应用设置」「日志」。浮窗的配置卡和字段跨宿主共用。多档案提供下拉选择和支持的操作，单来源以等高的只读地址字段展示。配置页复用同一字段与配置覆盖卡。两处「更新配置」共用当前档案的状态。按钮平时直接显示刷新图标和上次成功更新的简短时间，更新中原位显示加载指示，成功后短暂显示勾标和「刚刚」。失败保留上次成功时间，完整时间在配置预览查看。「代理所有端口」共用开关。切换保留确认值，失败就地提示。预览、编辑及删除确认使用共享弹窗并显示目标名称。删除当前配置须停机，成功后清空选择。未保存修改及入站重置在同一弹窗内确认。日志保留复制、清空和旧日志滚动位置。 |
+| 配置与设置 | 页签为「配置」「应用设置」「日志」。浮窗和配置页共用字段、端口开关和更新状态。更新按钮原位显示进度，失败保留上次成功时间。预览、编辑和删除确认使用共享弹窗并显示目标名称。删除当前档案须停机。日志提供复制和清空，保留旧日志滚动位置。 |
 | Dashboard | 主区域嵌入官方 Dashboard 或已配置的 Clash 面板，切换设置页时保留已挂载的面板。停机时保留设置，面板失联时提供重试。自动补齐的官方面板提供 API 地址和复制密钥。 [Dashboard 接入](FRONTEND_HOST.md#dashboard-接入) |
 
 ### 模式切换滑块
@@ -25,7 +25,7 @@
 
 | 位置 | 展示规则 |
 | --- | --- |
-| 主页中央 | Dashboard 未显示时，使用标题、一句原因或下一步、一个主要操作。初始化失败可重试，缺少内核可下载并查看进度，缺少配置可添加或更新，正常停机可直接启动。智能检测、待机、检测超时、无法确认网络、启动失败和内核异常退出使用专用文案。智能检测期间及检测结束后可手动启动。 |
+| 主页中央 | Dashboard 未显示时，提供状态标题及对应操作。缺少内核可下载并查看进度，缺少配置可添加或更新。智能检测期间及结束后可手动启动。启动失败和异常退出时可直接打开日志。 |
 | 顶栏 | 启停开关使用宿主确认的运行状态，旁边显示简短状态。服务操作期间防止重复提交。窄窗可收起可见文字，开关保留可访问状态，关键原因和操作仍在内容区。齿轮上的应用更新徽标包含可访问名称，浮层的设置入口直达应用分页。 |
 | 页内消息条 | 待授权、启动失败、内核异常退出、代理恢复失败和重启后生效在相关页面持续显示。取消授权后可再次发起。恢复成功时清除对应错误。核心运行而面板未就绪时，主页说明面板状态，允许重试。模式或端口变更期间保留已挂载的 Dashboard，错误反馈靠近操作。 |
 | 应用通知 | 桌面和浏览器共用底部通知。成功通知自动收起，错误可以手动关闭。通知应避开顶栏及设置页签。 |
@@ -73,14 +73,7 @@
 
 组件和宿主设置模块共用 `ui/` 的尺寸令牌。嵌入的 Dashboard 管理内部样式，外壳负责容器尺寸与焦点边界。
 
-### Microsoft 依据
-
-| 来源 | 尺寸依据 |
-| --- | --- |
-| Windows 布局 | XAML 以有效像素计量，采用 4 epx 网格。小尺寸到 640 epx，中尺寸从 641 epx 开始。页面边缘推荐小窗 12 epx、大窗 24 epx。 [响应式布局](https://learn.microsoft.com/en-us/windows/apps/design/layout/screen-sizes-and-breakpoints-for-responsive-design) · [对齐与间距](https://learn.microsoft.com/en-us/windows/apps/design/layout/alignment-margin-padding) |
-| Windows 触控 | 实际命中区至少 40×40 epx。宽度至少 120 epx 时，允许高度为 32 epx。触控优化建议采用 44×44 epx，目标之间至少留 4 epx 可见间距。 [触控命中区](https://learn.microsoft.com/en-us/windows/apps/develop/input/touch-interactions#hit-targets) |
-| WinUI 控件模板 | `ComboBox` 最小高 32 epx，`ToggleSwitch` 可见轨道 40×20 epx、默认圆点直径 12 epx，`ContentDialog` 最大宽 548 epx、内距 24 epx、操作间距 8 epx。 [ComboBox](https://github.com/microsoft/microsoft-ui-xaml/blob/main/controls/dev/ComboBox/ComboBox_themeresources.xaml) · [ToggleSwitch](https://github.com/microsoft/microsoft-ui-xaml/blob/main/controls/dev/CommonStyles/ToggleSwitch_themeresources.xaml) · [ContentDialog](https://github.com/microsoft/microsoft-ui-xaml/blob/main/controls/dev/CommonStyles/ContentDialog_themeresources.xaml) |
-| Windows 排版与标题栏 | Windows 字体梯度中的小字为 12/16、正文为 14/20、副标题为 20/28 epx。带交互内容的高型标题栏以 48 epx 为基线，系统绘制的窗口按钮区域按实际系统内边距预留。 [排版](https://learn.microsoft.com/en-us/windows/apps/design/signature-experiences/typography#type-ramp) · [标题栏定制](https://learn.microsoft.com/en-us/windows/apps/develop/title-bar?tabs=winui3) |
+尺寸和触控目标以 Windows 指南为依据。 [响应式布局](https://learn.microsoft.com/en-us/windows/apps/design/layout/screen-sizes-and-breakpoints-for-responsive-design) · [触控目标](https://learn.microsoft.com/en-us/windows/apps/develop/input/touch-interactions#hit-targets)
 
 ### 共享令牌
 
@@ -114,7 +107,6 @@
 | 窄屏外框 | 宽度填满视口，向上进入、向下退出。顶部至少留 `48`，底边贴合可用视口。内容避开侧边安全区，底部内距为 `16` 加底部安全区。软键盘改变可用高度时同步收缩。 |
 | 标题与正文 | 标题常驻，左侧为标题，右侧为「设置」，窄屏再放关闭按钮。标题上下内距各 `8`，最小高 `48 / 60`。标题区和正文水平内距宽窗 `16`、窄屏 `12`。正文顶部内距 `12`、底部内距 `16`，卡片间距 `12`。面板短窗时仅正文滚动。 |
 | 两张卡片 | 卡片内距 `12`，行距 `8`。配置卡第一行左标题、右新建。第二行左侧下拉，右侧按编辑、删除、更新顺序组成一组，组内间距 `4`。下拉宽 `160`，距操作组至少 `8`。新建和更新按钮同宽 `120`、同高并右缘对齐。空间不足时操作组移到下一行，整组靠右。 |
-| 320 px 宽度核算 | 窄屏正文与卡片分别扣除两侧 `12`，再为面板和卡片描边各扣 `2`，余 `268`。下拉 `160`、组距 `8`、更新按钮 `120`、两枚 `32 / 44` 图标按钮及两处 `4` 间距共需 `360 / 384`。操作组整组换至下一行。 |
 | 端口、模式 | 端口开关在上，模式在下。模式标题左对齐，滑块在右，轨道首选宽 `232`，最小 `168`。两者间距 `8`。标题放大后空间不足时，轨道另起一行铺满卡片。两行各按能力显示，只有一行时移除行间距，两行都缺省时隐藏卡片。 |
 | 分段滑块 | 三段等宽，槽内边距 `4`、段间距 `4`，每段最小宽 `44`、最小高 `32 / 44`，槽最小外高 `40 / 52`，槽描边以内描方式绘制。标签水平内距 `4`，放大文字可在段内换行，同组各段随最长标签等高。按实际段宽和间距定位滑块，使滑块底面与命中区域对齐。选中标记宽 `12`、高 `2`，距滑块底部 `2`。 |
 

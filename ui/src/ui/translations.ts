@@ -99,7 +99,7 @@ const chinese: Readonly<Record<string, string>> = {
   "Administrator permission needed": "需要管理员权限",
   "Authorize": "授权",
   "Auto-start failed": "自动启动失败",
-  "See Logs for details.": "详情见日志",
+  "View logs": "查看日志",
   "Start failed": "启动失败",
   "Could not start sing-box": "sing-box 启动失败",
   "Core exited": "内核异常退出",
