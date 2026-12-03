@@ -7,13 +7,13 @@ select_version() {
     [ "$channel" = stable ] || endpoint="$RELEASE_API?per_page=20"
     github_download "$endpoint" "$tmp/releases.json" 12 || return "$?"
     [ -s "$tmp/releases.json" ] || return 1
-    if ! version=$(jq -r --arg asset "$1" --arg installed "$2" --arg channel "$channel" "$version_order"'
+    if ! version=$(jq -r --arg stem "${1%.*}" --arg ext "${1##*.}" --arg installed "$2" --arg channel "$channel" "$version_order"'
         (if type == "array" then . elif type == "object" and has("tag_name") then [.] else error("invalid release response") end)
-        | map(select(.draft == false and ($channel != "stable" or .prerelease == false)
-            and any(.assets[]; .name == $asset))
-            | .tag_name | select(startswith("v")) | ltrimstr("v")
-            | select($channel != "stable" or (contains("-") | not))
-            | . as $version | {version: $version, order: order}
+        | map(select(.draft == false and ($channel != "stable" or .prerelease == false))
+            | (.tag_name | select(startswith("v")) | ltrimstr("v")) as $version
+            | select(($channel != "stable" or ($version | contains("-") | not))
+                and any(.assets[]; .name == ($stem + "-" + $version + "." + $ext)))
+            | {version: $version, order: ($version | order)}
             | select($installed == "" or .order > ($installed | order)))
         | max_by(.order) | .version // empty
     ' "$tmp/releases.json"); then return 1; fi

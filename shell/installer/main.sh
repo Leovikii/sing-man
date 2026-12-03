@@ -283,7 +283,10 @@ fi
 asset="sing-man-$platform-$arch.$extension"
 if [ -n "$file" ]; then
     [ -z "$version$mirror" ] || die 'Choose a release or a local package.'
-    manifest=${manifest:-$file.manifest}
+    if [ -z "$manifest" ]; then
+        manifest="$file.manifest"
+        [ -f "$manifest" ] || manifest="$(dirname -- "$file")/$asset.manifest"
+    fi
     signature=${signature:-$manifest.sig}
     cp -- "$manifest" "$tmp/local.manifest"
     cp -- "$signature" "$tmp/local.manifest.sig"
@@ -347,9 +350,10 @@ else
 fi
 verified="$tmp/verified.$extension"
 verify_manifest "$manifest" "$signature" || die "Invalid release signature."
-read_manifest "$manifest" "$arch" && [ "$name" = "$asset" ] || die "Invalid package manifest."
+read_manifest "$manifest" "$arch" && valid_version "$release" &&
+    [ "$name" = "${asset%.*}-$release.$extension" ] || die "Invalid package manifest."
 if [ -z "$file" ]; then
-    github_download "$base/$asset" "$verified"
+    github_download "$base/$name" "$verified"
 else
     cp -- "$file" "$verified"
 fi

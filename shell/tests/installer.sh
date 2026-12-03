@@ -83,9 +83,9 @@ chmod +x "$work/bin/"*
 
 cat > "$work/releases.json" <<'EOF'
 [
-  {"tag_name":"v0.1.0-alpha.9","draft":false,"prerelease":true,"assets":[{"name":"sing-man-openwrt-x86_64.apk"}]},
-  {"tag_name":"v0.1.0-alpha.10","draft":false,"prerelease":true,"assets":[{"name":"sing-man-openwrt-x86_64.apk"}]},
-  {"tag_name":"v0.1.0","draft":true,"prerelease":false,"assets":[{"name":"sing-man-openwrt-x86_64.apk"}]}
+  {"tag_name":"v0.1.0-alpha.9","draft":false,"prerelease":true,"assets":[{"name":"sing-man-openwrt-x86_64-0.1.0-alpha.9.apk"}]},
+  {"tag_name":"v0.1.0-alpha.10","draft":false,"prerelease":true,"assets":[{"name":"sing-man-openwrt-x86_64-0.1.0-alpha.10.apk"}]},
+  {"tag_name":"v0.1.0","draft":true,"prerelease":false,"assets":[{"name":"sing-man-openwrt-x86_64-0.1.0.apk"}]}
 ]
 EOF
 
@@ -93,7 +93,7 @@ EOF
 printf '0.1.0-alpha.3\n' > "$work/installed"
 printf '5\n0\n' | TERM=xterm NO_COLOR=1 script -qec "sh '$work/installer'" /dev/null > "$work/menu"
 grep -Eq '^  Installed app +0\.1\.0-alpha\.3' "$work/menu"
-grep -Eq '^  Installer +0\.1\.0-alpha\.5' "$work/menu"
+grep -Eq '^  Installer +0\.1\.0-alpha\.6' "$work/menu"
 grep -Eq '^  Update channel +Stable only' "$work/menu"
 grep -Eq '^  Update channel +Include previews' "$work/menu"
 if grep -Fq $'\e' "$work/menu"; then exit 1; fi
@@ -102,7 +102,7 @@ printf '\nn\n' | script -qec "sh '$work/installer' install" /dev/null > "$work/n
 grep -Fq 'Install a preview release? [y/N]' "$work/no-stable"
 sh "$work/installer" update --channel preview --mirror https://relay.example
 diff -u <(printf 'update\napp\n0.1.0-alpha.10\nhttps://relay.example\n') "$work/app-update"
-printf '%s\n' '{"tag_name":"v0.1.0","draft":false,"prerelease":false,"assets":[{"name":"sing-man-openwrt-x86_64.apk"}]}' > "$work/stable.json"
+printf '%s\n' '{"tag_name":"v0.1.0","draft":false,"prerelease":false,"assets":[{"name":"sing-man-openwrt-x86_64-0.1.0.apk"}]}' > "$work/stable.json"
 sh "$work/installer" update
 diff -u <(printf 'update\napp\n0.1.0\n\n') "$work/app-update"
 
@@ -114,9 +114,9 @@ sign_asset() {
     "$usign" -S -s "$work/key.sec" -m "$work/assets/$manifest.manifest"
 }
 
-printf '0.1.0-alpha.10\n' > "$work/assets/sing-man-openwrt-x86_64.apk"
+printf '0.1.0-alpha.10\n' > "$work/assets/sing-man-openwrt-x86_64-0.1.0-alpha.10.apk"
 printf 'fixture-core\n' > "$work/assets/sing-box_1.14.7_openwrt_x86_64.apk"
-sign_asset sing-man-openwrt-x86_64.apk sing-man-openwrt-x86_64.apk x86_64
+sign_asset sing-man-openwrt-x86_64-0.1.0-alpha.10.apk sing-man-openwrt-x86_64.apk x86_64
 sign_asset sing-box_1.14.7_openwrt_x86_64.apk sing-box-openwrt-x86_64 x86_64
 printf '%s\n' fixture-password | sh "$work/installer" install --channel preview --bind 127.0.0.1:8443 --password-stdin
 cmp "$work/installed" "$work/state/app-current.apk"
@@ -124,6 +124,8 @@ test -f "$work/core-installed"
 diff -u <(printf 'enable\nrestart\n') "$work/service-actions"
 sh "$work/installer" install
 test "$(cat "$work/installed")" = 0.1.0-alpha.10
+sh "$work/installer" install --file "$work/assets/sing-man-openwrt-x86_64-0.1.0-alpha.10.apk"
+cmp "$work/installed" "$work/state/app-current.apk"
 sh "$work/installer" uninstall
 test ! -f "$work/installed"
 test -f "$work/config/host.json"

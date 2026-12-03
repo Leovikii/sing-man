@@ -33,7 +33,7 @@ bash server/tests/integration/smoke.sh <https-origin> <certificate> <version> <O
 
 ## 发布
 
-新产品版本使用可编辑 Release。公开附件仅包含 Windows 安装器、Debian DEB 和 OpenWrt APK。安装和更新所需的签名元数据从仓库获取，变更说明使用 Release 正文。脚本从 `main` 上的 `shell/downloads/` 交付，脚本版本在各自的源码目录维护。 [发布手册](RELEASE.md) · [脚本构建](../shell/README.md#build-and-verify) · [实施计划](RELEASE_PLAN.md)
+产品版本和脚本版本分别维护。 [发布手册](RELEASE.md) · [脚本构建](../shell/README.md#build-and-verify)
 
 ## 不限端口覆盖
 

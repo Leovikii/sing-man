@@ -12,7 +12,7 @@ Run the commands as root over SSH.
 
 ### WebUI installer
 
-For Debian and OpenWrt.
+For Debian 13 amd64 and OpenWrt 25.12.6 x86_64.
 
 **Direct**
 

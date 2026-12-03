@@ -3125,10 +3125,11 @@ fn program_changelog(release: &ReleaseInfo, version: &str) -> String {
 }
 
 fn release_has_program_installer(release: &ReleaseInfo) -> bool {
-    release
-        .assets
-        .iter()
-        .any(|asset| asset.name == "sing-man-windows-x64-setup.exe")
+    let Some(version) = release_tag_version(&release.tag_name) else {
+        return false;
+    };
+    let installer = format!("sing-man-windows-x64-{version}-setup.exe");
+    release.assets.iter().any(|asset| asset.name == installer)
 }
 
 fn http_client() -> Result<Client, AppError> {
@@ -3626,7 +3627,7 @@ mod tests {
         let current: ReleaseInfo = serde_json::from_value(json!({
             "tag_name":"v3.0.0-alpha.1",
             "prerelease":true,
-            "assets":[{"name":"sing-man-windows-x64-setup.exe","browser_download_url":"https://example.invalid/sing-man-windows-x64-setup.exe"}]
+            "assets":[{"name":"sing-man-windows-x64-3.0.0-alpha.1-setup.exe","browser_download_url":"https://example.invalid/setup.exe"}]
         }))
         .expect("updater release");
         assert!(release_has_program_installer(&current));
