@@ -4,9 +4,9 @@ Download the generated [WebUI installer](https://raw.githubusercontent.com/Leovi
 
 ## WebUI installer
 
-Run `sh install-sing-man.sh` and choose **Install or repair**. The menu also updates and uninstalls Sing Man. **Change update channel** controls which program packages are offered. If no stable release is available, the installer asks before installing a preview. Use `sh install-sing-man.sh self-update` to update the installer itself.
+Run `sh install-sing-man.sh` to open the menu. **Change update channel** selects stable or preview application packages. Use `sh install-sing-man.sh self-update` to update the installer itself. [Installation and recovery](../docs/SERVER.md#install)
 
-The installer offers direct GitHub downloads and a custom HTTPS relay that accepts the full GitHub URL as its path. Debian installs sing-box from a signed APT source. OpenWrt verifies the official APK with a signed manifest and uses its own feeds for dependencies.
+For accelerated downloads, use an HTTPS relay that accepts the full GitHub URL as its path.
 
 For unattended setup, pass `--bind 192.168.1.1:9443 --password-stdin` and provide the administrator password on standard input. For SSH administration and recovery, see the [server guide](../docs/SERVER.md).
 
@@ -18,7 +18,7 @@ The toolkit runs independently. Sing Man application builds, packages and runtim
 
 On OpenWrt, first run `apk update && apk add bash curl ca-bundle`. Run `bash sm.sh` and choose **更新脚本** to update the toolkit.
 
-Both scripts display their own version with `--version`. Self-update reads the latest signed manifest from this repository and replaces the local script when a newer version passes verification. For copies downloaded before the repository-based updater was introduced, download the current script again once.
+Both scripts display their version with `--version` and verify the signed repository manifest before updating.
 
 ## Build and verify
 

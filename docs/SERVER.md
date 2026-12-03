@@ -6,13 +6,13 @@ The preview targets OpenWrt 25.12.6 x86_64 and Debian 13 amd64. Sing Man serves 
 
 ### Install over SSH
 
-Download the [WebUI installer](https://raw.githubusercontent.com/Leovikii/sing-man/main/shell/downloads/install-sing-man.sh) and choose **Install or repair**. [Installer options](../shell/README.md#webui-installer)
+Download the current installer and run it as root via SSH. Choose **Install or repair** for a fresh install. To upgrade from Alpha 5, download the current installer again and run `sh install-sing-man.sh install --version 0.1.0-alpha.6`. [Download commands](../README.md#webui-installer)
 
 Confirm the management IP and HTTPS port (default `8443`), then enter the administrator password twice. Open the printed HTTPS URL and verify the generated certificate against `/etc/sing-man/https.crt`. If sing-box installation fails, the installer still sets up the panel. Rerun the same command to retry. The installer keeps existing panel settings and existing sing-box installations. An installed core waits for a valid configuration before you start it.
 
 ### Install packages manually
 
-Download the package for your platform from [GitHub Releases](https://github.com/Leovikii/sing-man/releases) and the corresponding `.manifest` and `.manifest.sig` from its version directory under `releases/` in the [release-metadata branch](https://github.com/Leovikii/sing-man/tree/release-metadata/releases). Put the three files in one directory and run `sh install-sing-man.sh install --file PACKAGE` as root, replacing `PACKAGE` with the local filename. The installer verifies the signature and package contents and records a copy for WebUI rollback.
+Download the versioned DEB or APK and its matching `.manifest` and `.manifest.sig` from that version’s metadata directory. The metadata filenames omit the version, for example `sing-man-openwrt-x86_64.apk.manifest`. Put all three files together and run `sh install-sing-man.sh install --file PACKAGE` as root. The installer verifies the package and saves a copy for rollback. [Packages](https://github.com/Leovikii/sing-man/releases) · [Signed metadata](https://github.com/Leovikii/sing-man/tree/release-metadata/releases)
 
 Install or adopt sing-box in the WebUI after manual package installation. If Debian has no sing-box candidate, configure the signed SagerNet APT source first. [SagerNet package instructions](https://sing-box.sagernet.org/installation/package-manager/)
 

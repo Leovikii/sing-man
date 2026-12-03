@@ -1,14 +1,12 @@
 # 发布
 
-`VERSION` 是产品版本，对应唯一的 `v<version>` 标签。Alpha、Beta 和 RC 标为预发行。同步各程序平台版本，在变更日志记录用户可见的改动，并将该版本内容发布到 GitHub Release 正文。 [变更日志](CHANGELOG.md)
+`VERSION` 对应 `v<version>` 标签。同步各平台版本并填写变更日志，CD 将该版本的条目写入 Release 正文。Alpha、Beta 和 RC 标为预发行。 [变更日志](CHANGELOG.md)
 
-正常发布由 `main` 上的版本递增触发。各平台从同一提交构建，签名和草稿资产验收通过后公开。需要续跑未公开发行或修复可编辑发行时，在 `main` 手动运行 Release，填写目标标签和源提交 SHA。工作流使用当前 `main` 的发布逻辑构建指定提交，复用绑定到该提交的草稿，并重新验证程序包和签名元数据。 [实施计划](RELEASE_PLAN.md)
+合并到 `main` 并递增版本后，CD 从同一提交构建、签名并验收草稿附件，再公开发行。续跑草稿或修复可编辑发行时，在 `main` 手动运行 Release，填写目标标签和源提交 SHA。工作流复用绑定到该提交的草稿。
 
 ## 发行设置
 
-正式版和预发行均使用可编辑的 GitHub Release。仓库设置中的 Release immutability 必须关闭。程序和安装脚本继续使用各自的签名验证。
-
-历史不可变发行仍受 GitHub 原有锁定约束。关闭设置只影响后续发行。删除历史不可变发行后，原标签名也无法重用。 [GitHub 发行规则](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)
+正式版和预发行均使用可编辑的 GitHub Release。仓库的 Release immutability 必须关闭。历史不可变发行的标签仍受 GitHub 锁定。 [GitHub 发行规则](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)
 
 ## 公开附件
 
@@ -20,7 +18,7 @@ Release 上传以下三个安装包。
 | Debian amd64 | `sing-man-debian-amd64-<version>.deb` |
 | OpenWrt x86_64 | `sing-man-openwrt-x86_64-<version>.apk` |
 
-供安装器和更新器读取的签名元数据放在仓库的版本化路径。DEB 和 APK 的清单使用固定名称，签名内容绑定带版本号的安装包文件名。更新说明使用 Release 正文。诊断归档和构建校验表留在 CI。Shell 脚本和它们的签名材料由 `shell/downloads/` 提供。GitHub 自动生成的源码归档由平台提供。 [脚本构建](../shell/README.md#build-and-verify)
+更新索引、签名清单和 OpenWrt 首装内核清单存放在 `release-metadata` 分支的 `releases/v<version>/`。DEB 和 APK 的固定名称清单签署带版本号的包名。脚本和脚本签名由 `main` 的 `shell/downloads/` 提供。诊断归档留在 CI。 [脚本构建](../shell/README.md#build-and-verify)
 
 ## 签名
 
