@@ -8,7 +8,9 @@ The preview targets OpenWrt 25.12.6 x86_64 and Debian 13 amd64. Sing Man serves 
 
 Download the current installer and run it as root via SSH. Choose **Install or repair** for a fresh install or **Update Sing Man** to update an existing installation. [Download commands](../README.md#webui-installer)
 
-Confirm the management IP and HTTPS port (default `8443`), then enter the administrator password twice. Open the printed HTTPS URL and verify the generated certificate against `/etc/sing-man/https.crt`. If sing-box installation fails, the installer still sets up the panel. Rerun the same command to retry. The installer keeps existing panel settings and existing sing-box installations. An installed core waits for a valid configuration before you start it.
+Choose whether to allow public WebUI access, confirm the HTTPS port (default `8443`), then enter the administrator password twice. The default listens on `127.0.0.1`. Choose **Yes** to listen on `::` across network interfaces. Reachability still follows the host firewall. For a loopback-only panel, run `ssh -L 8443:127.0.0.1:8443 USER@HOST` from your computer, then open `https://127.0.0.1:8443/`. Verify the site's certificate against `/etc/sing-man/https.crt`.
+
+If sing-box installation fails, the installer still sets up the panel. Rerun the same command to retry. The installer keeps existing panel settings and existing sing-box installations. An installed core waits for a valid configuration before you start it.
 
 Choose **Change update channel** for application previews or **Change kernel channel** for sing-box previews. Both default to stable. Choose **Update installer** to update the script. An HTTPS download relay must accept the full GitHub URL as its path. For unattended setup, pass `--bind 192.168.1.1:9443 --password-stdin` and provide the administrator password on standard input.
 

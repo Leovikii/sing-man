@@ -4,7 +4,8 @@
 
 - Add menu-driven OpenWrt root expansion and resume kernel installation after a reboot.
 - Unify sing-box downloads and proxy selection across Windows, Debian and OpenWrt, with verified packages and rollback.
-- Install WebView2 offline on Windows and prepare required script dependencies on demand.
+- Keep the Windows installer small by downloading WebView2 only when needed. Prepare script dependencies on demand.
+- Make public WebUI access opt-in during setup and support the IPv6 wildcard listener.
 - Reduce background polling and prevent stale requests from overwriting current state.
 
 ## 0.1.0-alpha.6

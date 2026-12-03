@@ -13,6 +13,10 @@ on:
         description: Full SHA of a commit on main
         required: true
         type: string
+      replace_release_id:
+        description: Existing editable release ID to delete and replace after the new packages pass validation
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -151,6 +155,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_SHA: ${{ needs.plan.outputs.sha }}
           REPAIR_TAG: ${{ inputs.tag }}
+          REPLACE_RELEASE_ID: ${{ inputs.replace_release_id }}
         run: |
           set -euo pipefail
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then

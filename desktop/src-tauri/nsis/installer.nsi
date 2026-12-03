@@ -58,10 +58,10 @@ ${StrLoc}
 !define ADDITIONALPLUGINSPATH "{{additional_plugins_path}}"
 !define ALLOWDOWNGRADES "{{allow_downgrades}}"
 !define DISPLAYLANGUAGESELECTOR "{{display_language_selector}}"
-!define INSTALLWEBVIEW2MODE "{{install_webview2_mode}}"
+!if "{{install_webview2_mode}}" != "downloadBootstrapper"
+  !error "Sing Man must download WebView2 on demand"
+!endif
 !define WEBVIEW2INSTALLERARGS "{{webview2_installer_args}}"
-!define WEBVIEW2BOOTSTRAPPERPATH "{{webview2_bootstrapper_path}}"
-!define WEBVIEW2INSTALLERPATH "{{webview2_installer_path}}"
 !define MINIMUMWEBVIEW2VERSION "{{minimum_webview2_version}}"
 !define UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCTNAME}"
 !define MANUKEY "Software\${MANUFACTURER}"
@@ -574,24 +574,38 @@ Section WebView2
     Goto webview2_done
   ${EndIf}
 
-  File "/oname=$TEMP\MicrosoftEdgeWebView2RuntimeInstaller.exe" "${WEBVIEW2INSTALLERPATH}"
+  InitPluginsDir
   install_webview2:
+    Delete "$PLUGINSDIR\MicrosoftEdgeWebview2Setup.exe"
+    DetailPrint "$(webview2Downloading)"
+    System::Call 'kernel32::SetEnvironmentVariableW(w "SING_MAN_WEBVIEW2_SETUP", w "$PLUGINSDIR\MicrosoftEdgeWebview2Setup.exe") i.r0'
+    ${If} $0 == 0
+      Goto webview2_failed
+    ${EndIf}
+    nsExec::ExecToLog "$\"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe$\" -NoProfile -NonInteractive -Command $\"$$ErrorActionPreference = 'Stop'; [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -UseBasicParsing -TimeoutSec 45 -Uri 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $$env:SING_MAN_WEBVIEW2_SETUP$\""
+    Pop $0
+    System::Call 'kernel32::SetEnvironmentVariableW(w "SING_MAN_WEBVIEW2_SETUP", p 0)'
+    ${If} $0 != 0
+      DetailPrint "$(webview2DownloadError)"
+      Goto webview2_failed
+    ${EndIf}
     DetailPrint "$(installingWebview2)"
     ClearErrors
-    ExecWait '"$TEMP\MicrosoftEdgeWebView2RuntimeInstaller.exe" ${WEBVIEW2INSTALLERARGS} /install' $1
+    ExecWait '"$PLUGINSDIR\MicrosoftEdgeWebview2Setup.exe" ${WEBVIEW2INSTALLERARGS} /install' $1
     ${IfNot} ${Errors}
     ${AndIf} $1 = 0
       Call ReadWebView2Version
       ${If} $4 != ""
         DetailPrint "$(webview2InstallSuccess)"
-        Delete "$TEMP\MicrosoftEdgeWebView2RuntimeInstaller.exe"
+        Delete "$PLUGINSDIR\MicrosoftEdgeWebview2Setup.exe"
         Goto webview2_done
       ${EndIf}
     ${EndIf}
 
+    webview2_failed:
     DetailPrint "$(webview2InstallError)"
-    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(webview2InstallError)" /SD IDCANCEL IDRETRY install_webview2
-    Delete "$TEMP\MicrosoftEdgeWebView2RuntimeInstaller.exe"
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "WebView2 could not be prepared. Check your internet connection and retry to download and install it from Microsoft." /SD IDCANCEL IDRETRY install_webview2
+    Delete "$PLUGINSDIR\MicrosoftEdgeWebview2Setup.exe"
     SetErrorLevel 1
     Abort "$(webview2AbortError)"
   webview2_done:

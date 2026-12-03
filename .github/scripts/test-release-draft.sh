@@ -37,14 +37,22 @@ cat > "$work/bin/gh" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
 draft() {
-    local assets=$1 state=true
+    local assets=$1 state=true id=123
     if [[ -f "$RELEASE_FIXTURE/published" ]]; then state=false; fi
+    if [[ -f "$RELEASE_FIXTURE/replaced" ]]; then id=124; fi
     jq -n --arg tag "$tag" --arg sha "$RELEASE_SHA" --argjson draft "$state" \
-        --argjson assets "$assets" \
-        '{id:123, tag_name:$tag, target_commitish:$sha, draft:$draft, immutable:false, assets:$assets}'
+        --argjson assets "$assets" --argjson id "$id" \
+        '{id:$id, tag_name:$tag, target_commitish:$sha, draft:$draft, immutable:false, assets:$assets}'
 }
 case "$*" in
     'auth setup-git') ;;
+    "api repos/$GITHUB_REPOSITORY/releases/tags/$tag")
+        test -f "$RELEASE_FIXTURE/published"
+        draft "$(cat "$RELEASE_FIXTURE/assets")" ;;
+    "api --method DELETE repos/$GITHUB_REPOSITORY/releases/123 --silent")
+        test -f "$RELEASE_FIXTURE/published"
+        rm -- "$RELEASE_FIXTURE"/{published,created,assets,stale}
+        touch "$RELEASE_FIXTURE/replaced" ;;
     'api --paginate --slurp '*)
         if [[ -f "$RELEASE_FIXTURE/resume" ]]; then
             draft "$(cat "$RELEASE_FIXTURE/assets")" | jq -s '[.]'
@@ -66,7 +74,7 @@ case "$*" in
             jq -n --arg name "$asset" --arg digest "sha256:$digest" --argjson size "$(stat -c %s "$asset")" \
                 '{name:$name, digest:$digest, size:$size, state:"uploaded"}'
         done | jq -s . > "$RELEASE_FIXTURE/assets" ;;
-    "api repos/$GITHUB_REPOSITORY/releases/123")
+    "api repos/$GITHUB_REPOSITORY/releases/123"|"api repos/$GITHUB_REPOSITORY/releases/124")
         # The first read after upload intentionally has a stale asset list.
         if [[ -f "$RELEASE_FIXTURE/assets" && ! -f "$RELEASE_FIXTURE/stale" ]]; then
             touch "$RELEASE_FIXTURE/stale"
@@ -113,6 +121,19 @@ if [[ "${1:-}" == fresh ]]; then
     touch "$work/allow-publish"
     bash "$root/.github/scripts/release.sh" publish "$work/build"
     test -f "$work/published"
+
+    git commit -qm 'Prepare same-version replacement' --allow-empty
+    RELEASE_SHA=$(git rev-parse HEAD)
+    git push -q origin HEAD:refs/heads/main
+    if REPAIR_TAG="$tag" REPLACE_RELEASE_ID=999 bash "$root/.github/scripts/release.sh" publish "$work/build"; then
+        echo 'A mismatched release ID must not be replaced' >&2
+        exit 1
+    fi
+    test -f "$work/published"
+    REPAIR_TAG="$tag" REPLACE_RELEASE_ID=123 bash "$root/.github/scripts/release.sh" publish "$work/build"
+    test -f "$work/replaced"
+    test -f "$work/published"
+    [[ $(git --git-dir="$work/remote" rev-parse "refs/tags/$tag") == "$RELEASE_SHA" ]]
     exit 0
 fi
 

@@ -45,7 +45,9 @@ node desktop/frontend/tests/desktop-ui.mjs <playwright-core-path>
 cargo test --manifest-path desktop/src-tauri/Cargo.toml --locked
 ```
 
-NSIS 随包交付 Go 下载器及 WebView2 Evergreen 离线安装程序。已有可用 WebView2 时跳过安装。卸载前等待程序退出以清理内核和代理，保留共享 WebView2。重装原位替换，升级及被动卸载保留数据，交互卸载可取消数据清理。更新 Tauri 2.9.4 上游模板时保留 MIT / Apache-2.0 许可与版权头。 [模板](../desktop/src-tauri/nsis/installer.nsi) · [上游](https://github.com/tauri-apps/tauri/blob/tauri-bundler-v2.9.4/crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi)
+#### 安装包
+
+Windows 安装包不得捆绑 WebView2 运行库或引导程序。NSIS 复用系统已有 WebView2，缺失时从 Microsoft 下载安装并检查注册结果。下载或安装失败时显示联网要求并允许重试。验收已有运行库的断网安装，以及无运行库的联网首装。NSIS 随包交付 Go 下载器。卸载前等待程序退出以清理内核和代理，保留共享 WebView2。重装原位替换，升级及被动卸载保留数据，交互卸载可取消数据清理。更新上游 NSIS 模板时保留 MIT / Apache-2.0 许可与版权头。 [模板](../desktop/src-tauri/nsis/installer.nsi) · [上游](https://github.com/tauri-apps/tauri/blob/tauri-bundler-v2.9.4/crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi)
 
 ### Linux 打包与测试
 
@@ -128,6 +130,8 @@ bash shell/tests/autostart.sh
 ### 发行设置
 
 所有新发行使用可编辑的 GitHub Release，仓库关闭 Release immutability。历史不可变发行标签仍受 GitHub 锁定。保留 `main` 的 PR 合并保护和 `Main branch gate`。工作流默认只读，发布任务单独授予 `contents: write`。 [GitHub 发行规则](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)
+
+明确要求同版本重新发布时，从 `main` 手动运行 Release 并指定原标签、新源提交 SHA 和旧可编辑发行的 `replace_release_id`。签名与安装验证通过后，工作流删除指定旧发行及标签，并在新提交上用原版本号发布。若中断，可用相同参数续跑草稿。
 
 ### 公开附件
 

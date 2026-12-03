@@ -164,6 +164,18 @@ verify_public() {
     [[ $(git -C "$checkout" ls-remote --exit-code --refs origin "refs/tags/$tag" | cut -f1) == "$sha" ]]
 }
 
+if [[ -n "${REPLACE_RELEASE_ID:-}" ]]; then
+    [[ "${REPAIR_TAG:-}" == "$tag" && "$REPLACE_RELEASE_ID" =~ ^[0-9]+$ ]]
+    if [[ "$state" == published ]]; then
+        current_release=$(published_release)
+        jq -e --arg id "$REPLACE_RELEASE_ID" '(.id | tostring) == $id' <<< "$current_release" >/dev/null
+        previous_tag=$(git -C "$checkout" ls-remote --exit-code --refs origin "refs/tags/$tag" | cut -f1)
+        gh api --method DELETE "$repo/releases/$REPLACE_RELEASE_ID" --silent
+        git -C "$checkout" push --force-with-lease="refs/tags/$tag:$previous_tag" origin ":refs/tags/$tag"
+        state=missing
+    fi
+fi
+
 if [[ "$state" == published ]]; then
     old_release=$(published_release)
     old_metadata=$(git -C "$dest" rev-parse HEAD)
