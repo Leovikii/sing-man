@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -143,16 +144,26 @@ func WaitApp(ctx context.Context, desired string) error {
 	if !roots.AppendCertsFromPEM(certificate) {
 		return errors.New("invalid management certificate")
 	}
+	authority, dialAddress, err := site.Access()
+	if err != nil {
+		return err
+	}
+	dialer := net.Dialer{}
 	client := http.Client{
-		Timeout:   2 * time.Second,
-		Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}},
+		Timeout: 2 * time.Second,
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
+			DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+				return dialer.DialContext(ctx, network, dialAddress)
+			},
+		},
 	}
 	defer client.CloseIdleConnections()
 	ctx, cancel := context.WithTimeout(ctx, 18*time.Second)
 	defer cancel()
 	var lastErr error
 	for {
-		request, err := http.NewRequestWithContext(ctx, "GET", "https://"+site.Bind+"/api/v1/health", nil)
+		request, err := http.NewRequestWithContext(ctx, "GET", "https://"+authority+"/api/v1/health", nil)
 		if err != nil {
 			return err
 		}

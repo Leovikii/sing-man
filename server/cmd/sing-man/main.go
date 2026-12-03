@@ -47,7 +47,7 @@ var commands = [...]struct{ name, arguments, description string }{
 	{"restart", "", "Restart the WebUI and worker"},
 	{"enable", "", "Enable startup at boot"},
 	{"disable", "", "Disable startup at boot"},
-	{"health", "", "Check that the WebUI is ready"},
+	{"health", " [--url]", "Check that the WebUI is ready"},
 	{"version", "", "Show the installed version"},
 	{"setup", " [--bind IP:PORT] [--names NAMES]", "Initialize the WebUI using a password from stdin"},
 	{"passwd", "", "Reset the WebUI password from stdin"},
@@ -115,7 +115,17 @@ func run(args []string) error {
 	case "serve":
 		return serve()
 	case "health":
-		return manager.WaitApp(context.Background(), version)
+		if len(args) != 1 && (len(args) != 2 || args[1] != "--url") {
+			return errors.New(usage)
+		}
+		if err := manager.WaitApp(context.Background(), version); err != nil || len(args) == 1 {
+			return err
+		}
+		site, err := store.Read[server.Site](filepath.Join(manager.ConfigDir, "host.json"))
+		if err != nil {
+			return err
+		}
+		return printSiteURL(site)
 	case "worker":
 		return worker()
 	case "boot":
@@ -161,7 +171,7 @@ func run(args []string) error {
 	case "setup":
 		options := flag.NewFlagSet("setup", flag.ContinueOnError)
 		options.SetOutput(io.Discard)
-		bind := options.String("bind", "127.0.0.1:8443", "")
+		bind := options.String("bind", "[::]:8443", "")
 		names := options.String("names", "", "")
 		if err := options.Parse(args[1:]); err != nil {
 			return fmt.Errorf("%w\n%s", err, usage)
@@ -305,7 +315,15 @@ func changeSite(change func(*server.Site) error) error {
 		}
 		return errors.Join(err, restart)
 	}
-	fmt.Println("https://" + site.Bind + "/")
+	return printSiteURL(site)
+}
+
+func printSiteURL(site server.Site) error {
+	authority, _, err := site.Access()
+	if err != nil {
+		return err
+	}
+	fmt.Println("https://" + authority + "/")
 	return nil
 }
 

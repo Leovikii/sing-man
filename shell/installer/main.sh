@@ -101,22 +101,29 @@ password() {
 choose_bind() {
     [ -z "$bind" ] || return 0
     [ -t 0 ] || die "Set --bind to the management IP and HTTPS port."
-    suggested=''
-    if [ "$platform" = openwrt ]; then
-        suggested=$(ubus call network.interface.lan status 2>/dev/null | jsonfilter -e '@["ipv4-address"][0].address') || suggested=''
-    fi
-    if [ -z "$suggested" ] && [ -n "${SSH_CONNECTION:-}" ]; then
-        suggested=$(printf '%s\n' "$SSH_CONNECTION" | awk '{print $3}')
-    fi
-    while :; do
+    if [ "$action" != listen ]; then
+        while :; do
+            printf 'Allow public WebUI access? [Y/n] ' >&2
+            IFS= read -r public_access || die "Access selection cancelled."
+            case "$public_access" in
+                ''|y|Y|yes|YES) address='::'; break ;;
+                n|N|no|NO) address=127.0.0.1; break ;;
+                *) printf '%s\n' 'Enter y or n.' >&2 ;;
+            esac
+        done
+    else
+        suggested=''
+        if [ "$platform" = openwrt ]; then
+            suggested=$(ubus call network.interface.lan status 2>/dev/null | jsonfilter -e '@["ipv4-address"][0].address') || suggested=''
+        fi
+        if [ -z "$suggested" ] && [ -n "${SSH_CONNECTION:-}" ]; then
+            suggested=$(printf '%s\n' "$SSH_CONNECTION" | awk '{print $3}')
+        fi
         printf 'Management IP [%s]: ' "$suggested" >&2
         IFS= read -r address || die "Address input cancelled."
         address="${address:-$suggested}"
-        case "$address" in
-            ''|::|0.0.0.0) printf '%s\n' 'Enter a specific management IP.' >&2 ;;
-            *) break ;;
-        esac
-    done
+        [ -n "$address" ] || die 'Enter a management IP.'
+    fi
     while :; do
         printf 'HTTPS port [%s]: ' "$port" >&2
         IFS= read -r selected_port || die "Port input cancelled."
@@ -132,8 +139,8 @@ choose_bind() {
 }
 
 start_panel() {
-    sing-man restart
-    sing-man health
+    sing-man restart >&2 || return
+    sing-man health "$@"
 }
 
 setup_panel() {
@@ -142,12 +149,12 @@ setup_panel() {
         choose_bind
         if password setup --bind "$bind" --names "$names"; then break; fi
         [ -z "$selected_bind$password_stdin" ] && [ -t 0 ] || return 1
-        printf 'Retry WebUI setup with another address or port? [y/N] ' >&2
+        printf 'Retry WebUI setup with different access settings or port? [y/N] ' >&2
         IFS= read -r setup_answer || return 1
         case "$setup_answer" in y|Y) bind='' ;; *) return 1 ;; esac
     done
-    start_panel
-    printf 'Panel: https://%s/\n' "$bind"
+    panel_url=$(start_panel --url) || return
+    printf 'Panel: %s\n' "$panel_url"
 }
 
 installed() {

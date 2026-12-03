@@ -52,7 +52,7 @@ func Setup(dir, bind, password string, names []string, gid int) error {
 	if err := CheckListener(bind); err != nil {
 		return err
 	}
-	site := Site{Bind: bind, Names: managementNames(host, names)}
+	site := Site{Bind: bind, Names: managementNames(host, names, true)}
 	if err := site.ResetPassword(password); err != nil {
 		return err
 	}
@@ -99,8 +99,8 @@ func bindHost(bind string) (string, error) {
 		return "", errors.New("provide a management IP and HTTPS port")
 	}
 	address, err := netip.ParseAddr(host)
-	if err != nil || address.IsUnspecified() || address.IsMulticast() || address.Zone() != "" {
-		return "", errors.New("bind must name a specific management IP")
+	if err != nil || address.IsMulticast() || address.Zone() != "" {
+		return "", errors.New("bind must contain a valid unicast or wildcard IP")
 	}
 	number, err := strconv.Atoi(port)
 	if err != nil || number < 1 || number > 65535 {
@@ -130,15 +130,63 @@ func CheckListener(bind string) error {
 	return listener.Close()
 }
 
-func managementNames(host string, names []string) []string {
-	result := []string{host}
+func managementNames(host string, names []string, discover bool) []string {
+	address, _ := netip.ParseAddr(host)
+	var result []string
+	if !address.IsUnspecified() {
+		result = append(result, host)
+	}
 	for _, name := range names {
 		name = strings.TrimSpace(name)
-		if name != "" && !slicesEqualFold(result, name) {
+		ip, _ := netip.ParseAddr(name)
+		if name != "" && !ip.IsUnspecified() && !slicesEqualFold(result, name) {
 			result = append(result, name)
 		}
 	}
+	if len(result) != 0 {
+		return result
+	}
+	if discover {
+		interfaces, _ := net.InterfaceAddrs()
+		for _, addr := range interfaces {
+			prefix, err := netip.ParsePrefix(addr.String())
+			if err != nil || !prefix.Addr().IsGlobalUnicast() || (address.Is4() && !prefix.Addr().Is4()) {
+				continue
+			}
+			name := prefix.Addr().String()
+			if !slicesEqualFold(result, name) {
+				result = append(result, name)
+			}
+		}
+	}
+	if len(result) == 0 {
+		result = append(result, wildcardLoopback(address))
+	}
 	return result
+}
+
+func wildcardLoopback(address netip.Addr) string {
+	if address.Is4() {
+		return "127.0.0.1"
+	}
+	return "::1"
+}
+
+// Access separates the HTTPS identity from the address used for local health checks.
+func (site Site) Access() (authority, dialAddress string, err error) {
+	host, err := bindHost(site.Bind)
+	if err != nil {
+		return "", "", err
+	}
+	address, _ := netip.ParseAddr(host)
+	if !address.IsUnspecified() {
+		return site.Bind, site.Bind, nil
+	}
+	if len(site.Names) == 0 {
+		return "", "", errors.New("wildcard listener requires a management name")
+	}
+	_, port, _ := net.SplitHostPort(site.Bind)
+	return net.JoinHostPort(site.Names[0], port), net.JoinHostPort(wildcardLoopback(address), port), nil
 }
 
 func (site *Site) SetListener(bind string, names []string) error {
@@ -147,14 +195,27 @@ func (site *Site) SetListener(bind string, names []string) error {
 		return err
 	}
 	if bind != site.Bind {
-		if err := CheckListener(bind); err != nil {
-			return err
+		oldHost, oldPort, _ := net.SplitHostPort(site.Bind)
+		_, port, _ := net.SplitHostPort(bind)
+		oldIP, _ := netip.ParseAddr(oldHost)
+		newIP, _ := netip.ParseAddr(host)
+		// A wildcard and a specific listener can overlap until the service restarts.
+		if port != oldPort || !(oldIP.IsUnspecified() || newIP.IsUnspecified()) {
+			if err := CheckListener(bind); err != nil {
+				return err
+			}
 		}
 	}
 	if names == nil && len(site.Names) > 0 {
-		names = site.Names[1:]
+		names = site.Names
+		oldHost, _, _ := net.SplitHostPort(site.Bind)
+		oldIP, _ := netip.ParseAddr(oldHost)
+		newIP, _ := netip.ParseAddr(host)
+		if !oldIP.IsUnspecified() && !newIP.IsUnspecified() {
+			names = names[1:]
+		}
 	}
-	site.Bind, site.Names = bind, managementNames(host, names)
+	site.Bind, site.Names = bind, managementNames(host, names, false)
 	return nil
 }
 

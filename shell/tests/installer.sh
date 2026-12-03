@@ -52,9 +52,21 @@ case "$1" in
         else printf 'Sing Man 0.1.0-alpha.4\n'; fi ;;
     update) printf '%s\n' "$@" > "$TEST_ROOT/app-update" ;;
     install-core) printf '%s\n' "$@" > "$TEST_ROOT/core-installed" ;;
-    setup) IFS= read -r password; [ "$password" = fixture-password ] && touch "$TEST_ROOT/config/host.json" ;;
+    setup)
+        IFS= read -r password
+        [ "$password" = fixture-password ] || exit 1
+        touch "$TEST_ROOT/config/host.json" || exit 1
+        printf '%s\n' "$3" > "$TEST_ROOT/setup" ;;
     enable|restart) printf '%s\n' "$1" >> "$TEST_ROOT/service-actions" ;;
-    health) test -f "$TEST_ROOT/config/host.json" ;;
+    health)
+        test -f "$TEST_ROOT/config/host.json" || exit 1
+        if [ "${2:-}" = --url ]; then
+            bind=$(cat "$TEST_ROOT/setup")
+            case "$bind" in
+                '[::]:'*) printf 'https://192.0.2.1:%s/\n' "${bind##*:}" ;;
+                *) printf 'https://%s/\n' "$bind" ;;
+            esac
+        fi ;;
     uninstall) rm -f "$TEST_ROOT/installed" ;;
     *) exit 1 ;;
 esac
@@ -129,9 +141,15 @@ echo 'OpenWrt setup called external stty' >&2
 exit 1
 EOF
 chmod +x "$work/bin/stty"
-printf 'fixture-password\nfixture-password\n' |
-    script -qec "bash '$work/installer' setup --bind 127.0.0.1:8443" /dev/null > "$work/interactive-setup"
+printf 'n\n\nfixture-password\nfixture-password\n' |
+    script -qec "bash '$work/installer' setup" /dev/null > "$work/interactive-setup"
+grep -Fq 'Allow public WebUI access? [Y/n]' "$work/interactive-setup"
 grep -Fq 'Panel: https://127.0.0.1:8443/' "$work/interactive-setup"
+grep -Fxq '127.0.0.1:8443' "$work/setup"
+printf '\n9443\nfixture-password\nfixture-password\n' |
+    script -qec "bash '$work/installer' setup" /dev/null > "$work/public-setup"
+grep -Fq 'Panel: https://192.0.2.1:9443/' "$work/public-setup"
+grep -Fxq '[::]:9443' "$work/setup"
 rm "$work/bin/stty"
 sh "$work/installer" install
 test "$(cat "$work/installed")" = 0.1.0-alpha.10
