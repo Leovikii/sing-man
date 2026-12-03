@@ -105,8 +105,7 @@ grep -Fx "sha=$RELEASE_SHA" "$GITHUB_OUTPUT"
 version=${tag#v}
 for file in "sing-man-windows-x64-$version-setup.exe"{,.sig} \
     "sing-man-debian-amd64-$version.deb" "sing-man-openwrt-x86_64-$version.apk" \
-    sing-man-debian-amd64.deb.manifest{,.sig} sing-man-openwrt-x86_64.apk.manifest{,.sig} \
-    sing-box-openwrt-x86_64.manifest{,.sig}; do
+    sing-man-debian-amd64.deb.manifest{,.sig} sing-man-openwrt-x86_64.apk.manifest{,.sig}; do
     printf '%s\n' "$file" > "$work/build/$file"
 done
 

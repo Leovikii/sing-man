@@ -3,9 +3,12 @@
 # ==============================================================================
 
 self::install_shortcut() {
-    [[ "$(realpath "$0")" == "$(realpath "$INSTALL_PATH" 2>/dev/null)" ]] && return 0
+    [[ "$0" -ef "$INSTALL_PATH" ]] && return 0
+    local staged
     mkdir -p "$(dirname "$INSTALL_PATH")" || return 1
-    if ! install -m 0755 "$0" "$INSTALL_PATH"; then
+    staged=$(mktemp "$INSTALL_PATH.setup.XXXXXXXX") || return 1
+    if ! { cp "$0" "$staged" && chmod 0755 "$staged" && mv -f "$staged" "$INSTALL_PATH"; }; then
+        rm -f "$staged"
         log::err "无法安装 $INSTALL_PATH。"
         return 1
     fi
@@ -21,8 +24,10 @@ self::update() (
     sys::has_cmd jq || dependencies+=(jq)
     if sys::is_openwrt; then
         sys::has_cmd usign || dependencies+=(usign)
+        [[ -s /etc/ssl/cert.pem || -s /etc/ssl/certs/ca-certificates.crt ]] || dependencies+=(ca-bundle)
     else
         sys::has_cmd openssl || dependencies+=(openssl)
+        [[ -s /etc/ssl/certs/ca-certificates.crt ]] || dependencies+=(ca-certificates)
     fi
     if ((${#dependencies[@]})); then
         pkg::update && pkg::install "${dependencies[@]}" || die '无法安装更新所需的依赖。'
@@ -44,7 +49,7 @@ self::update() (
 )
 
 self::uninstall() {
-    if sys::has_cmd sing-box; then
+    if sys::has_cmd sing-box && ! sys::core_managed; then
         if ui::confirm "卸载 sing-box？"; then
             sb::uninstall
         else

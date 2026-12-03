@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.0-alpha.7
+
+- Add menu-driven OpenWrt root expansion and resume kernel installation after a reboot.
+- Unify sing-box downloads and proxy selection across Windows, Debian and OpenWrt, with verified packages and rollback.
+- Install WebView2 offline on Windows and prepare required script dependencies on demand.
+- Reduce background polling and prevent stale requests from overwriting current state.
+
 ## 0.1.0-alpha.6
 
 - Adds version numbers to the Windows, Debian and OpenWrt installer filenames.

@@ -20,6 +20,8 @@ export interface HostUpdate {
   progress?: number
   notes?: string
   error?: string
+  mirror?: string
+  preview?: boolean
 }
 
 export interface ModeControl { label: string; options: readonly Mode[]; requiresInboundOverride?: boolean }
@@ -62,8 +64,8 @@ export type HostCommand = Operation
   | { kind: 'saveSettings'; settings: SettingsModel }
   | { kind: 'setInboundOverride'; enabled: boolean }
   | { kind: 'adoptCore' }
-  | { kind: 'checkUpdate'; target: UpdateTarget; background?: boolean }
-  | { kind: 'installUpdate'; target: UpdateTarget }
+  | { kind: 'checkUpdate'; target: UpdateTarget; background?: boolean; coreConnection?: string; corePreview?: boolean }
+  | { kind: 'installUpdate'; target: UpdateTarget; coreConnection?: string; corePreview?: boolean }
   | ProfileCommand
 
 export type ProfileCommand = { kind: 'saveProfile'; id: string | null; name: string; address: string; requestId?: string }

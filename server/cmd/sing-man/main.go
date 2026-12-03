@@ -33,6 +33,9 @@ var version = "dev"
 func main() {
 	if err := run(os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, err)
+		if len(os.Args) > 1 && os.Args[1] == "install-core" && errors.Is(err, syscall.ENOSPC) {
+			os.Exit(28)
+		}
 		os.Exit(1)
 	}
 }
@@ -52,7 +55,7 @@ var commands = [...]struct{ name, arguments, description string }{
 	{"update", " app VERSION [MIRROR]", "Update Sing Man to a published version"},
 	{"uninstall", "", "Uninstall Sing Man"},
 	{"recover-app", "", "Recover an interrupted update"},
-	{"install-core", " [VERSION VERIFIED-APK]", ""},
+	{"install-core", " [--preview] [--connection URL]", "Install the latest eligible sing-box package"},
 	{"apply-update", " TARGET TASK-ID", ""},
 	{"serve", "", ""}, {"worker", "", ""}, {"boot", "", ""}, {"relinquish", "", ""},
 }
@@ -127,14 +130,16 @@ func run(args []string) error {
 		if os.Geteuid() != 0 {
 			return errors.New("run install-core as root")
 		}
-		switch len(args) {
-		case 1:
-			return manager.InstallMissingCore(context.Background(), "", "")
-		case 3:
-			return manager.InstallMissingCore(context.Background(), args[1], args[2])
-		default:
+		options := flag.NewFlagSet("install-core", flag.ContinueOnError)
+		preview := options.Bool("preview", false, "include preview core packages")
+		connection := options.String("connection", "", "HTTP/SOCKS5 proxy or HTTPS download relay")
+		if err := options.Parse(args[1:]); err != nil {
+			return err
+		}
+		if options.NArg() != 0 {
 			return errors.New(usage)
 		}
+		return manager.InstallMissingCore(context.Background(), *connection, *preview)
 	case "apply-update":
 		if len(args) != 3 {
 			return errors.New(usage)

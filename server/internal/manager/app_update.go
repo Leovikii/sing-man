@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -149,21 +150,41 @@ func WaitApp(ctx context.Context, desired string) error {
 	defer client.CloseIdleConnections()
 	ctx, cancel := context.WithTimeout(ctx, 18*time.Second)
 	defer cancel()
+	var lastErr error
 	for {
-		request, _ := http.NewRequestWithContext(ctx, "GET", "https://"+site.Bind+"/api/v1/health", nil)
+		request, err := http.NewRequestWithContext(ctx, "GET", "https://"+site.Bind+"/api/v1/health", nil)
+		if err != nil {
+			return err
+		}
 		if response, err := client.Do(request); err == nil {
 			var payload struct {
 				Version string `json:"version"`
 			}
-			ready := response.StatusCode == 200 && json.NewDecoder(response.Body).Decode(&payload) == nil && payload.Version == desired
-			response.Body.Close()
-			if ready {
-				return nil
+			if response.StatusCode == http.StatusOK {
+				if err := json.NewDecoder(io.LimitReader(response.Body, 4096)).Decode(&payload); err != nil {
+					lastErr = errors.New("invalid management health response")
+				} else if payload.Version != desired {
+					lastErr = fmt.Errorf("management expected version %s, got %s", desired, payload.Version)
+				} else {
+					response.Body.Close()
+					return nil
+				}
+			} else {
+				body, _ := io.ReadAll(io.LimitReader(response.Body, 128))
+				switch strings.TrimSpace(string(body)) {
+				case "worker unavailable", "worker version unavailable", "frontend unavailable":
+					lastErr = errors.New(strings.TrimSpace(string(body)))
+				default:
+					lastErr = fmt.Errorf("management health returned HTTP %d", response.StatusCode)
+				}
 			}
+			response.Body.Close()
+		} else if ctx.Err() == nil || lastErr == nil {
+			lastErr = err
 		}
 		select {
 		case <-ctx.Done():
-			return errors.New("updated management service did not become ready")
+			return fmt.Errorf("management service did not become ready: %w", lastErr)
 		case <-time.After(500 * time.Millisecond):
 		}
 	}

@@ -124,7 +124,7 @@ pub fn run() {
             let runtime = RuntimeState::new(paths.clone());
             // Recover before exposing commands or starting any network/privilege flow.
             let proxy_recovery_failed =
-                tauri::async_runtime::block_on(runtime.restore_proxy_if_owned(app.handle())).is_err();
+                tauri::async_runtime::block_on(runtime.restore_proxy_if_owned(app.handle(), false)).is_err();
             if proxy_recovery_failed {
                 app.state::<std::sync::Mutex<startup::StartupWindow>>()
                     .lock().unwrap().request_show();

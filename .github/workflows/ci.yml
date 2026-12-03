@@ -45,7 +45,7 @@ jobs:
           for scope in windows server shell; do
             run=false
             case "$scope" in
-              windows) if "$shared" || changed desktop; then run=true; fi ;;
+              windows) if "$shared" || changed desktop server/go.mod server/cmd/sing-man-core-fetch server/internal/corefetch; then run=true; fi ;;
               server)  if "$shared" || changed server shell; then run=true; fi ;;
               shell)   if "$shared" || changed shell server/packaging; then run=true; fi ;;
             esac

@@ -46,7 +46,7 @@ asset="sing-man-openwrt-x86_64-$version.apk"
     sh -c 'chown -R 0:0 "$1" && shift && exec "$@"' sh "$staging/apk" \
     "$apk" mkpkg --info "name:sing-man" --info "version:$apk_version" --info "arch:x86_64" \
     --info "description:Sing Man management server" --info "license:GPL-3.0-or-later" \
-    --info "url:https://github.com/Leovikii/sing-man" --info "depends:ca-bundle flock" \
+    --info "url:https://github.com/Leovikii/sing-man" --info "depends:ca-bundle" \
     --script "post-install:$pack/post-install.sh" --script "post-upgrade:$pack/post-install.sh" \
     --files "$staging/apk" --output "$output/$asset"
 pack="$root/server/packaging/debian"
@@ -64,7 +64,7 @@ Package: sing-man
 Version: $deb_version
 Architecture: amd64
 Maintainer: Sing Man contributors <sing-man@users.noreply.github.com>
-Depends: adduser, ca-certificates, systemd, gpg
+Depends: adduser, ca-certificates, systemd
 Section: net
 Priority: optional
 Description: Sing Man management server
@@ -84,9 +84,3 @@ for name in sing-man-openwrt-x86_64.apk sing-man-debian-amd64.deb sing-man-linux
     printf '%s %s %s %s %s\n' "$version" "$arch" "$asset" "${digest%% *}" \
         "$(stat -c %s "$output/$asset")" > "$output/$name.manifest"
 done
-core_manifest=sing-box-openwrt-x86_64.manifest
-read -r core_version core_arch core_asset core_digest core_size extra < "$root/server/packaging/$core_manifest"
-[[ "$core_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$core_arch" == x86_64 &&
-    "$core_asset" == "sing-box_${core_version}_openwrt_${core_arch}.apk" &&
-    "$core_digest" =~ ^[a-f0-9]{64}$ && "$core_size" =~ ^[1-9][0-9]*$ && -z "$extra" ]]
-printf '%s %s %s %s %s\n' "$version" "$core_arch" "$core_asset" "$core_digest" "$core_size" > "$output/$core_manifest"

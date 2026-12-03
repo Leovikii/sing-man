@@ -28,7 +28,7 @@ fn default_mirror() -> String {
 }
 
 fn default_mirror_enabled() -> bool {
-    true
+    false
 }
 
 fn default_auto_connect_state() -> String {

@@ -30,10 +30,31 @@ type Core struct {
 }
 
 func Run(ctx context.Context, name string, args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, 35*time.Second)
+	budget := 35 * time.Second
+	if len(args) > 0 {
+		switch name {
+		case "/usr/bin/apt-get":
+			budget = 4 * time.Minute
+		case "/usr/bin/dpkg":
+			if args[0] == "--force-confold" || args[0] == "--remove" {
+				budget = 4 * time.Minute
+			}
+		case "/usr/bin/apk":
+			switch args[0] {
+			case "add", "del", "update", "fetch", "extract":
+				budget = 4 * time.Minute
+			}
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
-	return cmd.Output()
+	cmd.Env = append(os.Environ(), "LC_ALL=C")
+	output, err := cmd.Output()
+	if err != nil && ctx.Err() != nil {
+		return nil, fmt.Errorf("%s: %w", filepath.Base(name), ctx.Err())
+	}
+	return output, err
 }
 
 func do(ctx context.Context, name string, args ...string) error {
@@ -62,17 +83,31 @@ func Version(ctx context.Context, binary string) (string, error) {
 	return fields[2], nil
 }
 
-func Get(ctx context.Context, key string) string {
-	value, _ := Run(ctx, "/sbin/uci", "-q", "get", "sing-box.main."+key)
-	return strings.TrimSpace(string(value))
+func get(ctx context.Context, key string) (string, error) {
+	const uci = "/sbin/uci"
+	value, err := Run(ctx, uci, "get", "sing-box.main."+key)
+	if err == nil {
+		return strings.TrimSpace(string(value)), nil
+	}
+	var command *exec.ExitError
+	if errors.As(err, &command) && command.ExitCode() == 1 && strings.TrimSpace(string(command.Stderr)) == uci+": Entry not found" {
+		return "", nil
+	}
+	return "", fmt.Errorf("cannot read OpenWrt sing-box setting %s: %w", key, err)
 }
 
 func ConfigPaths(ctx context.Context) (config, workdir string, err error) {
-	config = Get(ctx, "conffile")
+	config, err = get(ctx, "conffile")
+	if err != nil {
+		return "", "", err
+	}
 	if config == "" {
 		config = "/etc/sing-box/config.json"
 	}
-	workdir = Get(ctx, "workdir")
+	workdir, err = get(ctx, "workdir")
+	if err != nil {
+		return "", "", err
+	}
 	if workdir == "" {
 		workdir = "/usr/share/sing-box"
 	}
@@ -93,12 +128,19 @@ func Enabled(ctx context.Context, script string) (bool, error) {
 	return err == nil, err
 }
 
-func allowsStart(ctx context.Context) bool {
-	switch Get(ctx, "enabled") {
-	case "1", "on", "true", "yes", "enabled":
-		return true
+func allowsStart(ctx context.Context) (bool, error) {
+	value, err := get(ctx, "enabled")
+	if err != nil {
+		return false, err
 	}
-	return false
+	switch value {
+	case "1", "on", "true", "yes", "enabled":
+		return true, nil
+	case "", "0", "off", "false", "no", "disabled":
+		return false, nil
+	default:
+		return false, errors.New("invalid OpenWrt sing-box enabled setting")
+	}
 }
 
 func Action(ctx context.Context, action string) error {
@@ -107,7 +149,11 @@ func Action(ctx context.Context, action string) error {
 		if err := do(ctx, "/sbin/uci", "-q", "export", "sing-box"); err != nil {
 			return err
 		}
-		if !allowsStart(ctx) {
+		allowed, err := allowsStart(ctx)
+		if err != nil {
+			return err
+		}
+		if !allowed {
 			// A manual start must not restore boot links disabled through UCI.
 			if action != "enable" {
 				if err := do(ctx, Init, "disable"); err != nil {
@@ -180,7 +226,9 @@ func Read(ctx context.Context) (core Core, err error) {
 		return core, err
 	}
 	core.Boot, err = Enabled(ctx, Init)
-	core.Boot = core.Boot && allowsStart(ctx)
+	if err == nil && core.Boot {
+		core.Boot, err = allowsStart(ctx)
+	}
 	return core, err
 }
 

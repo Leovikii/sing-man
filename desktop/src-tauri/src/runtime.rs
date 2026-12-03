@@ -43,10 +43,34 @@ struct RuntimeInner {
     permission_pending: AtomicBool,
     permission_notified: AtomicBool,
     busy: AtomicBool,
+    kernel_version: std::sync::Mutex<Option<CachedKernelVersion>>,
     app_log_lock: Mutex<()>,
     proxy_error: Mutex<Option<String>>,
     startup_status: Mutex<Option<StartupStatus>>,
     service_failure: Mutex<Option<ServiceFailure>>,
+}
+
+#[derive(PartialEq, Eq)]
+struct KernelBinaryStamp {
+    modified: std::time::SystemTime,
+    created: std::time::SystemTime,
+    size: u64,
+}
+
+impl KernelBinaryStamp {
+    fn read(path: &Path) -> io::Result<Self> {
+        let metadata = fs::metadata(path)?;
+        Ok(Self {
+            modified: metadata.modified()?,
+            created: metadata.created()?,
+            size: metadata.len(),
+        })
+    }
+}
+
+struct CachedKernelVersion {
+    stamp: KernelBinaryStamp,
+    version: String,
 }
 
 #[derive(Clone)]
@@ -86,6 +110,7 @@ impl RuntimeState {
                 permission_pending: AtomicBool::new(false),
                 permission_notified: AtomicBool::new(false),
                 busy: AtomicBool::new(false),
+                kernel_version: std::sync::Mutex::new(None),
                 app_log_lock: Mutex::new(()),
                 proxy_error: Mutex::new(None),
                 startup_status: Mutex::new(None),
@@ -96,6 +121,34 @@ impl RuntimeState {
 
     pub fn paths(&self) -> &AppPaths {
         &self.inner.paths
+    }
+
+    pub async fn displayed_kernel_version(&self, probe: fn(&Path) -> String) -> String {
+        let runtime = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let directory = &runtime.paths().core_dir;
+            let executable = directory.join("sing-box.exe");
+            let Ok(mut cached) = runtime.inner.kernel_version.lock() else {
+                return probe(directory);
+            };
+            let stamp = KernelBinaryStamp::read(&executable).ok();
+            if let Some(previous) = cached.as_ref() {
+                if stamp.as_ref() == Some(&previous.stamp) {
+                    return previous.version.clone();
+                }
+            }
+            let version = probe(directory);
+            *cached = stamp
+                .filter(|stamp| KernelBinaryStamp::read(&executable).ok().as_ref() == Some(stamp))
+                .filter(|_| semver::Version::parse(version.trim_start_matches('v')).is_ok())
+                .map(|stamp| CachedKernelVersion {
+                    stamp,
+                    version: version.clone(),
+                });
+            version
+        })
+        .await
+        .unwrap_or_else(|_| "Unknown".to_owned())
     }
 
     pub fn request_exit(&self) -> bool {
@@ -247,10 +300,31 @@ impl RuntimeState {
         self.inner.proxy_error.lock().await.clone()
     }
 
-    pub async fn restore_proxy_if_owned(&self, app: &AppHandle) -> io::Result<()> {
+    pub async fn owns_proxy_before_stop(&self) -> bool {
+        let paths = self.inner.paths.clone();
+        tokio::task::spawn_blocking(move || {
+            let Ok(Some(state)) = load_proxy_state(&paths) else {
+                return false;
+            };
+            read_system_proxy().is_ok_and(|current| current == state.owned)
+        })
+        .await
+        .unwrap_or(false)
+    }
+
+    pub async fn restore_proxy_if_owned(
+        &self,
+        app: &AppHandle,
+        stopped_while_owned: bool,
+    ) -> io::Result<()> {
         let paths = self.inner.paths.clone();
         let result = tokio::task::spawn_blocking(move || {
-            recover_proxy(&paths, read_system_proxy, restore_system_proxy)
+            recover_proxy(
+                &paths,
+                stopped_while_owned,
+                read_system_proxy,
+                restore_system_proxy,
+            )
         })
         .await
         .map_err(io::Error::other)
@@ -326,7 +400,7 @@ impl RuntimeState {
 
             let _operation = state.operation().await;
             if state.clear_core_if(&core).await {
-                if let Err(error) = state.restore_proxy_if_owned(&app).await {
+                if let Err(error) = state.restore_proxy_if_owned(&app, false).await {
                     let _ = state
                         .append_app_log(
                             &app,
@@ -365,13 +439,25 @@ fn load_proxy_state(paths: &AppPaths) -> io::Result<Option<PersistedProxyState>>
 
 fn recover_proxy(
     paths: &AppPaths,
+    stopped_while_owned: bool,
     read: impl FnOnce() -> io::Result<SystemProxySettings>,
     restore: impl FnOnce(&SystemProxySettings) -> io::Result<()>,
 ) -> io::Result<()> {
-    let Some(state) = load_proxy_state(paths)? else {
+    let Some(mut state) = load_proxy_state(paths)? else {
         return Ok(());
     };
-    if read()? == state.owned {
+    let current = read()?;
+    // sing-box disables its proxy on graceful exit while leaving the address and bypass list.
+    if stopped_while_owned
+        && state.owned.enabled == Some(true)
+        && current.enabled == Some(false)
+        && current.server == state.owned.server
+        && current.override_list == state.owned.override_list
+    {
+        state.owned = current.clone();
+        persist_proxy_state(paths, &state)?;
+    }
+    if current == state.owned {
         restore(&state.restore)?;
     }
     // Keep the recovery record on failure so a retry cannot lose the original settings.
@@ -440,6 +526,43 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[tokio::test]
+    async fn displayed_kernel_version_reuses_probe_until_binary_changes() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static PROBES: AtomicUsize = AtomicUsize::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "sing-man-version-cache-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let runtime = RuntimeState::new(AppPaths::from_data_dir(&root));
+        let core_dir = &runtime.paths().core_dir;
+        fs::create_dir_all(core_dir).unwrap();
+        let binary = core_dir.join("sing-box.exe");
+        let probe = |directory: &std::path::Path| {
+            PROBES.fetch_add(1, Ordering::Relaxed);
+            fs::read_to_string(directory.join("sing-box.exe")).unwrap_or_default()
+        };
+        fs::write(&binary, "1.14.7").unwrap();
+        assert_eq!(runtime.displayed_kernel_version(probe).await, "1.14.7");
+        assert_eq!(runtime.displayed_kernel_version(probe).await, "1.14.7");
+        assert_eq!(PROBES.load(Ordering::Relaxed), 1);
+        fs::write(&binary, "1.15.0-alpha.16").unwrap();
+        assert_eq!(
+            runtime.displayed_kernel_version(probe).await,
+            "1.15.0-alpha.16"
+        );
+        assert_eq!(PROBES.load(Ordering::Relaxed), 2);
+        fs::remove_file(binary).unwrap();
+        assert!(runtime.displayed_kernel_version(probe).await.is_empty());
+        fs::remove_dir(core_dir).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+
+    #[tokio::test]
     async fn quit_cancels_pending_download_and_releases_operation_lock() {
         let runtime = RuntimeState::new(AppPaths::from_data_dir(std::env::temp_dir()));
         let download = async {
@@ -491,6 +614,7 @@ mod tests {
 
         assert!(super::recover_proxy(
             &paths,
+            false,
             || Err(std::io::Error::other("registry read failed")),
             |_| panic!("must not restore without reading current settings")
         )
@@ -500,6 +624,7 @@ mod tests {
         // Failed recovery must preserve the marker across a process restart.
         assert!(super::recover_proxy(
             &paths,
+            false,
             || Ok(state.owned.clone()),
             |_| { Err(std::io::Error::other("registry write failed")) }
         )
@@ -508,6 +633,7 @@ mod tests {
         let mut restored = false;
         super::recover_proxy(
             &paths,
+            false,
             || Ok(state.owned.clone()),
             |previous| {
                 assert_eq!(previous, &state.restore);
@@ -519,10 +645,42 @@ mod tests {
         assert!(restored);
         assert!(!paths.system_proxy_file().exists());
 
+        let mut disabled = state.owned.clone();
+        disabled.enabled = Some(false);
+        persist_proxy_state(&paths, &state).unwrap();
+        super::recover_proxy(
+            &paths,
+            false,
+            || Ok(disabled.clone()),
+            |_| panic!("must preserve a proxy disabled outside an orderly stop"),
+        )
+        .unwrap();
+        persist_proxy_state(&paths, &state).unwrap();
+        assert!(super::recover_proxy(
+            &paths,
+            true,
+            || Ok(disabled.clone()),
+            |_| Err(std::io::Error::other("registry write failed")),
+        )
+        .is_err());
+        assert_eq!(load_proxy_state(&paths).unwrap().unwrap().owned, disabled);
+        super::recover_proxy(
+            &paths,
+            false,
+            || Ok(disabled),
+            |previous| {
+                assert_eq!(previous, &state.restore);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(!paths.system_proxy_file().exists());
+
         // A newer setting owned by another app must remain untouched.
         persist_proxy_state(&paths, &state).unwrap();
         super::recover_proxy(
             &paths,
+            true,
             || Ok(state.restore.clone()),
             |_| panic!("must not overwrite another proxy"),
         )
@@ -533,6 +691,7 @@ mod tests {
         fs::write(paths.system_proxy_file(), b"invalid json").unwrap();
         assert!(super::recover_proxy(
             &paths,
+            false,
             || panic!("invalid marker"),
             |_| panic!("invalid marker")
         )

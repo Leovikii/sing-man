@@ -30,16 +30,18 @@ wget -O install-sing-man.sh https://cdn.jsdelivr.net/gh/Leovikii/sing-man@main/s
 
 ### Bash toolkit
 
-For Debian and OpenWrt 25+ (APK). [Requirements](shell/README.md#bash-toolkit)
+For Debian and OpenWrt 25+ (APK). The toolkit runs independently and manages sing-box configuration and services. Debian also supports UFW and TCP tuning.
+
+The toolkit prepares its own dependencies. Choose **更新脚本** in the toolkit to update it.
 
 **Direct**
 
 ```sh
-wget -O sm.sh https://raw.githubusercontent.com/Leovikii/sing-man/main/shell/downloads/sm.sh && bash sm.sh
+wget -O sm.sh https://raw.githubusercontent.com/Leovikii/sing-man/main/shell/downloads/sm.sh && sh sm.sh
 ```
 
 **CDN**
 
 ```sh
-wget -O sm.sh https://cdn.jsdelivr.net/gh/Leovikii/sing-man@main/shell/downloads/sm.sh && bash sm.sh
+wget -O sm.sh https://cdn.jsdelivr.net/gh/Leovikii/sing-man@main/shell/downloads/sm.sh && sh sm.sh
 ```

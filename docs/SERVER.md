@@ -6,15 +6,17 @@ The preview targets OpenWrt 25.12.6 x86_64 and Debian 13 amd64. Sing Man serves 
 
 ### Install over SSH
 
-Download the current installer and run it as root via SSH. Choose **Install or repair** for a fresh install. To upgrade from Alpha 5, download the current installer again and run `sh install-sing-man.sh install --version 0.1.0-alpha.6`. [Download commands](../README.md#webui-installer)
+Download the current installer and run it as root via SSH. Choose **Install or repair** for a fresh install or **Update Sing Man** to update an existing installation. [Download commands](../README.md#webui-installer)
 
 Confirm the management IP and HTTPS port (default `8443`), then enter the administrator password twice. Open the printed HTTPS URL and verify the generated certificate against `/etc/sing-man/https.crt`. If sing-box installation fails, the installer still sets up the panel. Rerun the same command to retry. The installer keeps existing panel settings and existing sing-box installations. An installed core waits for a valid configuration before you start it.
+
+Choose **Change update channel** for application previews or **Change kernel channel** for sing-box previews. Both default to stable. Choose **Update installer** to update the script. An HTTPS download relay must accept the full GitHub URL as its path. For unattended setup, pass `--bind 192.168.1.1:9443 --password-stdin` and provide the administrator password on standard input.
 
 ### Install packages manually
 
 Download the versioned DEB or APK and its matching `.manifest` and `.manifest.sig` from that version’s metadata directory. The metadata filenames omit the version, for example `sing-man-openwrt-x86_64.apk.manifest`. Put all three files together and run `sh install-sing-man.sh install --file PACKAGE` as root. The installer verifies the package and saves a copy for rollback. [Packages](https://github.com/Leovikii/sing-man/releases) · [Signed metadata](https://github.com/Leovikii/sing-man/tree/release-metadata/releases)
 
-Install or adopt sing-box in the WebUI after manual package installation. If Debian has no sing-box candidate, configure the signed SagerNet APT source first. [SagerNet package instructions](https://sing-box.sagernet.org/installation/package-manager/)
+Install or adopt sing-box in the WebUI after manual package installation. Sing Man fetches and verifies the official SagerNet package. In **Settings → Application**, enable kernel previews or enter an HTTPS relay before checking or downloading the kernel. [Official sing-box releases](https://github.com/SagerNet/sing-box/releases)
 
 Manage the panel over SSH. Run `sh install-sing-man.sh passwd` to reset the administrator password and revoke old sessions. Run `sh install-sing-man.sh listen --bind 192.168.1.1:9443` to change the address or port. For a new IP or hostname, prepare a certificate that covers it before relocating the listener.
 

@@ -38,6 +38,8 @@ export function useHost(client: FrontendHost) {
   }, [client])
 
   useEffect(() => {
+    setPending(null)
+    setNotice(null)
     void refresh()
     const visibleRefresh = () => { if (!document.hidden) void refresh() }
     const unsubscribe = client.subscribe?.(visibleRefresh)
@@ -51,17 +53,17 @@ export function useHost(client: FrontendHost) {
       window.removeEventListener('online', visibleRefresh)
       reading.current?.abort()
       reading.current = null
+      writing.current?.controller.abort()
+      writing.current = null
       refreshQueued.current = false
     }
   }, [client, refresh])
-
-  useEffect(() => () => { writing.current?.controller.abort() }, [client])
 
   const execute = useCallback(async (command: HostCommand): Promise<boolean> => {
     const current = writing.current
     if (current) {
       if (command.kind !== 'start' || current.command.kind !== 'mode') return false
-      if (!await current.result || writing.current) return false
+      if (!await current.result || current.controller.signal.aborted || writing.current) return false
     }
     const controller = new AbortController()
     const request: NonNullable<typeof writing.current> = { controller, command }
@@ -85,8 +87,8 @@ export function useHost(client: FrontendHost) {
         }
         return false
       } finally {
-        writing.current = null
-        if (!controller.signal.aborted) {
+        if (writing.current === request) {
+          writing.current = null
           setPending(null)
           if (refreshQueued.current) {
             refreshQueued.current = false

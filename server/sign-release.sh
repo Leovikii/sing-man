@@ -10,7 +10,7 @@ output=$1
 usign=$2
 private_key=$3
 public_key=$4
-for name in sing-man-openwrt-x86_64.apk.manifest sing-man-debian-amd64.deb.manifest sing-man-linux-x64.tar.gz.manifest sing-box-openwrt-x86_64.manifest; do
+for name in sing-man-openwrt-x86_64.apk.manifest sing-man-debian-amd64.deb.manifest sing-man-linux-x64.tar.gz.manifest; do
     manifest="$output/$name"
     signature="$manifest.sig"
     "$usign" -S -s "$private_key" -m "$manifest" -x "$signature"

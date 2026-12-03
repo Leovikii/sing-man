@@ -12,6 +12,26 @@ import (
 
 type workerTransport func(*http.Request) (*http.Response, error)
 
+func TestLoginSchedulesEachSourceAndBoundsConcurrentWork(t *testing.T) {
+	var web Web
+	now := time.Now()
+	if !web.beginLogin("192.0.2.1:6000", now) {
+		t.Fatal("first source was blocked")
+	}
+	if web.beginLogin("[::ffff:192.0.2.1]:6001", now) {
+		t.Fatal("a different source port or mapped IP bypassed the source limit")
+	}
+	if !web.beginLogin("192.0.2.2:6000", now) || web.beginLogin("192.0.2.3:6000", now) {
+		t.Fatal("another source should be admitted up to the global concurrency limit")
+	}
+	web.endLogin()
+	web.endLogin()
+	if web.beginLogin("192.0.2.1:6000", now) || !web.beginLogin("192.0.2.1:6000", now.Add(2*time.Second)) {
+		t.Fatal("the source cooldown was not enforced")
+	}
+	web.endLogin()
+}
+
 func (send workerTransport) RoundTrip(request *http.Request) (*http.Response, error) {
 	return send(request)
 }

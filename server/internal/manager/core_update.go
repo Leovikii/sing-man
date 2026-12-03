@@ -9,18 +9,17 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"syscall"
 
+	"github.com/Leovikii/sing-man/server/internal/corefetch"
 	"github.com/Leovikii/sing-man/server/internal/platform"
 	"github.com/Leovikii/sing-man/server/internal/platform/openwrt"
 	"github.com/Leovikii/sing-man/server/internal/store"
 )
 
 var corePending = StateDir + "/core.pending"
-var coreCache = StateDir + "/core-current.deb"
-var debVersion = regexp.MustCompile(`^[0-9][0-9A-Za-z.+:~\-]*$`)
+var coreCache = StateDir + "/core-current" + platform.Extension()
 
 const defaultCoreConfig = `{"inbounds":[],"outbounds":[{"type":"direct","tag":"direct"}]}`
 
@@ -59,85 +58,34 @@ func removePackage(ctx context.Context, name string) error {
 	return apk(ctx, "del", name)
 }
 
-func coreChannel(ctx context.Context, core platform.Core, state State) string {
-	if platform.Debian() {
-		if core.Version == "" && !core.Package || core.Package && state.Adopted {
-			return "apt"
-		}
-		return ""
+func canManageCore(core platform.Core, state State) bool {
+	if core.Version != "" || core.Package {
+		return core.Version != "" && core.Package && state.Adopted
 	}
-	if core.Version == "" && core.Package {
-		return ""
+	if !platform.Debian() {
+		_, err := os.Lstat(openwrt.Init)
+		return errors.Is(err, os.ErrNotExist)
 	}
-	if core.Version == "" {
-		if _, err := os.Lstat(openwrt.Init); errors.Is(err, os.ErrNotExist) {
-			return "upstream"
-		}
-	}
-	if core.Package && state.Adopted {
-		if state.Managed {
-			return "upstream"
-		}
-		return "repository"
-	}
-	return ""
+	return true
 }
 
-func coreLatest(ctx context.Context, channel string) (string, error) {
-	switch channel {
-	case "apt":
-		if fileExists("/etc/apt/sources.list.d/sing-man-sagernet.list") {
-			if err := commandOK(ctx, "/usr/bin/apt-get", "-o", "Dir::Etc::sourcelist=/etc/apt/sources.list.d/sing-man-sagernet.list", "-o", "Dir::Etc::sourceparts=-", "-o", "APT::Update::Error-Mode=any", "update"); err != nil {
-				return "", errors.New("sing-box APT release source unavailable")
-			}
-		}
-		data, err := platform.Run(ctx, "/usr/bin/apt-cache", "policy", "sing-box")
-		if err == nil {
-			for _, line := range strings.Split(string(data), "\n") {
-				if version, ok := strings.CutPrefix(strings.TrimSpace(line), "Candidate: "); ok && debVersion.MatchString(version) {
-					return version, nil
-				}
-			}
-		}
-		return "", errors.New("no sing-box candidate in the configured APT sources")
-	case "upstream":
-		record, err := fetchUpstreamCore(ctx, "")
-		return record.Version, err
-	case "repository":
-		if err := apk(ctx, "update"); err != nil {
-			return "", errors.New("OpenWrt repositories unavailable")
-		}
-		data, err := platform.Run(ctx, "/usr/bin/apk", "search", "--exact", "sing-box")
-		if err != nil {
-			return "", err
-		}
-		for _, line := range strings.Fields(string(data)) {
-			if version, ok := strings.CutPrefix(line, "sing-box-"); ok && versionRE.MatchString(version) {
-				return version, nil
-			}
-		}
-		return "", errors.New("no sing-box package in the configured software sources")
+func coreClient(ctx context.Context, version, connection string, preview bool) (*corefetch.Client, error) {
+	arch, err := platform.Arch(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("could not read the sing-box package architecture: %w", err)
 	}
-	return "", errors.New("no supported core update channel")
+	return corefetch.New(corefetch.Options{
+		Platform: platform.ID, Arch: arch, Version: version, Preview: preview, Connection: connection,
+	})
 }
 
-func coreCurrent(ctx context.Context, core platform.Core, channel string) string {
-	if channel == "apt" && core.Package {
-		output, err := platform.Run(ctx, "/usr/bin/dpkg-query", "-W", "-f=${Version}", "sing-box")
-		if err == nil {
-			return strings.TrimSpace(string(output))
-		}
+func coreLatest(ctx context.Context, connection string, preview bool) (corefetch.Asset, error) {
+	client, err := coreClient(ctx, "", connection, preview)
+	if err != nil {
+		return corefetch.Asset{}, err
 	}
-	if channel == "repository" {
-		output, _ := platform.Run(ctx, "/usr/bin/apk", "list", "--installed", "sing-box")
-		fields := strings.Fields(string(output))
-		if len(fields) > 0 {
-			if version, ok := strings.CutPrefix(fields[0], "sing-box-"); ok {
-				return version
-			}
-		}
-	}
-	return core.Version
+	defer client.Close()
+	return client.Resolve(ctx)
 }
 
 func diskSpace(path string, needed int64) error {
@@ -145,75 +93,53 @@ func diskSpace(path string, needed int64) error {
 	if err := syscall.Statfs(path, &stat); err != nil {
 		return err
 	}
-	if stat.Bavail*uint64(stat.Bsize) < uint64(needed) {
-		return errors.New("insufficient space for installation and rollback")
+	available := stat.Bavail * uint64(stat.Bsize)
+	if available < uint64(needed) {
+		return fmt.Errorf("%w: %s needs %d bytes, %d available", syscall.ENOSPC, path, needed, available)
 	}
 	return nil
 }
 
-func fetchCore(ctx context.Context, channel, version, directory string) (string, error) {
-	if channel == "apt" {
-		if !debVersion.MatchString(version) {
-			return "", errors.New("invalid Debian core package version")
-		}
-		if err := os.Mkdir(directory, 0o700); err != nil {
-			return "", err
-		}
-		if cached, err := platform.Run(ctx, "/usr/bin/dpkg-deb", "--field", coreCache, "Version"); err == nil && strings.TrimSpace(string(cached)) == version {
-			file := filepath.Join(directory, "sing-box.deb")
-			return file, commandOK(ctx, "/bin/cp", "--", coreCache, file)
-		}
-		cmd := exec.CommandContext(ctx, "/usr/bin/apt-get", "download", "sing-box="+version)
-		cmd.Dir = directory
-		if err := cmd.Run(); err != nil {
-			return "", errors.New("exact sing-box package unavailable from APT")
-		}
-		packages, err := filepath.Glob(filepath.Join(directory, "*.deb"))
-		if err != nil || len(packages) != 1 {
-			return "", errors.New("invalid downloaded sing-box package")
-		}
-		return packages[0], nil
+func fetchCore(ctx context.Context, version, connection string, preview bool, directory string) (corefetch.Asset, string, error) {
+	client, err := coreClient(ctx, version, connection, preview)
+	if err != nil {
+		return corefetch.Asset{}, "", err
 	}
-	if !versionRE.MatchString(version) {
-		return "", errors.New("invalid core package version")
+	defer client.Close()
+	asset, err := client.Resolve(ctx)
+	if err != nil {
+		return corefetch.Asset{}, "", err
 	}
-	if err := os.Mkdir(directory, 0o700); err != nil {
-		return "", err
+	if err := diskSpace(directory, asset.Size); err != nil {
+		return corefetch.Asset{}, "", err
 	}
-	if channel == "upstream" {
-		file := filepath.Join(directory, "sing-box.apk")
-		record, err := fetchUpstreamCore(ctx, version)
-		if err != nil {
-			return "", err
-		}
-		if err := record.download(ctx, file); err != nil {
-			return "", fmt.Errorf("upstream core APK: %w", err)
-		}
-		return file, nil
+	path := filepath.Join(directory, asset.Name)
+	if err := client.Download(ctx, asset, path, nil); err != nil {
+		return corefetch.Asset{}, "", err
 	}
-	if err := apk(ctx, "fetch", "--output", directory, "sing-box="+version); err != nil {
-		return "", errors.New("exact core APK unavailable from the configured sources")
-	}
-	packages, err := filepath.Glob(filepath.Join(directory, "*.apk"))
-	if err != nil || len(packages) != 1 {
-		return "", errors.New("invalid downloaded core APK")
-	}
-	return packages[0], nil
+	return asset, path, nil
 }
 
-func coreBinary(ctx context.Context, channel, packagePath string) (string, error) {
-	extraction := filepath.Join(filepath.Dir(packagePath), "extracted")
+func coreBinary(ctx context.Context, packagePath, extraction string) (string, error) {
 	if err := os.MkdirAll(extraction, 0o700); err != nil {
 		return "", err
 	}
-	if err := extractPackage(ctx, packagePath, extraction, channel == "upstream"); err != nil {
-		return "", errors.New("could not extract core package")
+	if err := extractPackage(ctx, packagePath, extraction, true); err != nil {
+		return "", fmt.Errorf("could not extract core package: %w", packageSpaceError(err))
 	}
 	binary := filepath.Join(extraction, "usr/bin/sing-box")
 	if !fileExists(binary) {
-		return "", errors.New("core APK is missing its executable")
+		return "", errors.New("core package is missing its executable")
 	}
 	return binary, nil
+}
+
+func packageSpaceError(err error) error {
+	var command *exec.ExitError
+	if errors.As(err, &command) && strings.Contains(strings.ToLower(string(command.Stderr)), "no space left on device") {
+		return errors.Join(syscall.ENOSPC, err)
+	}
+	return err
 }
 
 func extractPackage(ctx context.Context, path, directory string, allowUnsignedAPK bool) error {
@@ -240,13 +166,7 @@ func fileDigest(path string) ([]byte, error) {
 	return hash.Sum(nil), nil
 }
 
-func installCore(ctx context.Context, version string) error {
-	return installCorePackage(ctx, version, "")
-}
-
-// InstallMissingCore is the SSH installer entry point. A supplied APK must
-// already have been verified against the signed bootstrap manifest.
-func InstallMissingCore(ctx context.Context, version, verifiedAPK string) error {
+func InstallMissingCore(ctx context.Context, connection string, preview bool) error {
 	lock, err := Lock()
 	if err != nil {
 		return err
@@ -259,24 +179,16 @@ func InstallMissingCore(ctx context.Context, version, verifiedAPK string) error 
 	if err != nil {
 		return err
 	}
-	if core.Version != "" || core.Package {
+	if core.Package && core.Version != "" {
 		return nil
 	}
-	if platform.Debian() {
-		if version != "" || verifiedAPK != "" {
-			return errors.New("Debian installs sing-box from a signed APT source")
-		}
-		version, err = coreLatest(ctx, "apt")
-		if err != nil {
-			return err
-		}
-	} else if !versionRE.MatchString(version) || strings.Contains(version, "-") || !filepath.IsAbs(verifiedAPK) {
-		return errors.New("an absolute path to a verified stable sing-box APK is required")
+	if core.Version != "" || core.Package {
+		return errors.New("existing sing-box installation needs to be managed before installing a package")
 	}
-	return installCorePackage(ctx, version, verifiedAPK)
+	return installCorePackage(ctx, "", connection, preview)
 }
 
-func installCorePackage(ctx context.Context, version, verifiedAPK string) (result error) {
+func installCorePackage(ctx context.Context, version, connection string, preview bool) (result error) {
 	state, err := readState()
 	if err != nil {
 		return err
@@ -285,12 +197,8 @@ func installCorePackage(ctx context.Context, version, verifiedAPK string) (resul
 	if err != nil {
 		return err
 	}
-	channel := coreChannel(ctx, core, state)
-	if channel == "" {
-		return errors.New("core package source is not supported")
-	}
-	if err := diskSpace(StateDir, 96<<20); err != nil {
-		return err
+	if !canManageCore(core, state) {
+		return errors.New("existing sing-box installation needs to be managed before updating")
 	}
 	directory, err := os.MkdirTemp(StateDir, "core-update-")
 	if err != nil {
@@ -301,30 +209,17 @@ func installCorePackage(ctx context.Context, version, verifiedAPK string) (resul
 			os.RemoveAll(directory)
 		}
 	}()
-	candidate := filepath.Join(directory, "sing-box.apk")
-	if verifiedAPK != "" {
-		if err := commandOK(ctx, "/bin/cp", "--", verifiedAPK, candidate); err != nil {
-			return err
-		}
-	} else {
-		candidate, err = fetchCore(ctx, channel, version, filepath.Join(directory, "incoming"))
-		if err != nil {
-			return err
-		}
+	asset, candidate, err := fetchCore(ctx, version, connection, preview, directory)
+	if err != nil {
+		return err
 	}
-	executable, err := coreBinary(ctx, channel, candidate)
+	extraction := filepath.Join(directory, "extracted")
+	executable, err := coreBinary(ctx, candidate, extraction)
 	if err != nil {
 		return err
 	}
 	actual, err := platform.Version(ctx, executable)
-	expected := strings.Split(version, "-r")[0]
-	if channel == "apt" {
-		expected = version[strings.IndexByte(version, ':')+1:]
-		if revision := strings.LastIndexByte(expected, '-'); revision >= 0 {
-			expected = expected[:revision]
-		}
-	}
-	if err != nil || actual != expected {
+	if err != nil || actual != asset.Version {
 		return errors.New("candidate sing-box version does not match the release")
 	}
 	if err := os.MkdirAll(filepath.Dir(core.Config), 0o755); err != nil {
@@ -344,6 +239,13 @@ func installCorePackage(ctx context.Context, version, verifiedAPK string) (resul
 	if err := platform.Check(ctx, executable, active, core.WorkDir); err != nil {
 		return err
 	}
+	coreFile, err := os.Stat(executable)
+	if err != nil {
+		return err
+	}
+	if err := os.RemoveAll(extraction); err != nil {
+		return err
+	}
 	undo := coreUndo{Core: core, State: state, Config: config, Directory: directory}
 	if !platform.Debian() {
 		undo.UCI, err = os.ReadFile(openwrt.UCI)
@@ -356,19 +258,13 @@ func installCorePackage(ctx context.Context, version, verifiedAPK string) (resul
 		if err != nil {
 			return err
 		}
-		undo.Previous, err = fetchCore(ctx, channel, coreCurrent(ctx, core, channel), filepath.Join(directory, "previous"))
+		undo.Previous, err = previousCore(ctx, core.Version, connection, directory, extraction)
 		if err != nil {
 			return err
 		}
-		previous, err := coreBinary(ctx, channel, undo.Previous)
-		if err != nil {
-			return err
-		}
-		oldDigest, oldErr := fileDigest(previous)
-		nowDigest, nowErr := fileDigest(platform.Binary)
-		if err := errors.Join(oldErr, nowErr); err != nil || string(oldDigest) != string(nowDigest) {
-			return errors.New("previous APK does not match the installed core")
-		}
+	}
+	if err := diskSpace(filepath.Dir(platform.Binary), coreFile.Size()); err != nil {
+		return err
 	}
 	configAgain, err := readConfig(core.Config)
 	if err != nil || configDigest(configAgain) != configDigest(config) {
@@ -387,17 +283,13 @@ func installCorePackage(ctx context.Context, version, verifiedAPK string) (resul
 			return err
 		}
 	}
-	args := []string{"add"}
-	if channel == "upstream" {
-		args = append(args, "--allow-untrusted")
-	}
 	if platform.Debian() {
 		err = debInstall(ctx, candidate, false)
 	} else {
-		err = apk(ctx, append(args, candidate)...)
+		err = apk(ctx, "add", "--allow-untrusted", candidate)
 	}
 	if err != nil {
-		return fmt.Errorf("core package could not be installed: %w", err)
+		return fmt.Errorf("core package could not be installed: %w", packageSpaceError(err))
 	}
 	if version, err := platform.Version(ctx, platform.Binary); err != nil || version != actual {
 		return errors.New("installed core version does not match the candidate")
@@ -422,7 +314,7 @@ func installCorePackage(ctx context.Context, version, verifiedAPK string) (resul
 	if err := platform.SetBoot(ctx, core.Boot || undo.Delayed, undo.Delayed); err != nil {
 		return err
 	}
-	state.Adopted, state.Managed = true, channel == "upstream"
+	state.Adopted, state.Managed = true, true
 	if core.Version == "" {
 		if state.Boot == nil {
 			state.Delayed = true
@@ -435,12 +327,47 @@ func installCorePackage(ctx context.Context, version, verifiedAPK string) (resul
 	if err := saveState(state); err != nil {
 		return err
 	}
-	if platform.Debian() {
-		if err := os.Rename(candidate, coreCache); err != nil {
-			return err
-		}
+	if err := os.Rename(candidate, coreCache); err != nil {
+		return err
 	}
 	return os.Remove(corePending)
+}
+
+func previousCore(ctx context.Context, version, connection, directory, extraction string) (string, error) {
+	installed, err := fileDigest(platform.Binary)
+	if err != nil {
+		return "", err
+	}
+	matches := func(file string) bool {
+		binary, err := coreBinary(ctx, file, extraction)
+		if err != nil {
+			return false
+		}
+		digest, err := fileDigest(binary)
+		return err == nil && string(digest) == string(installed)
+	}
+	cached := filepath.Join(directory, "previous"+platform.Extension())
+	if err := os.Link(coreCache, cached); err == nil {
+		valid := matches(cached)
+		if err := os.RemoveAll(extraction); err != nil {
+			return "", err
+		}
+		if valid {
+			return cached, nil
+		}
+	}
+	previous := filepath.Join(directory, "rollback")
+	if err := os.Mkdir(previous, 0o700); err != nil {
+		return "", err
+	}
+	_, file, err := fetchCore(ctx, version, connection, true, previous)
+	if err != nil {
+		return "", fmt.Errorf("verified rollback package is unavailable: %w", err)
+	}
+	if !matches(file) {
+		return "", errors.New("rollback package does not match the installed sing-box binary")
+	}
+	return file, os.RemoveAll(extraction)
 }
 
 func restoreFile(path string, content []byte) error {
@@ -463,14 +390,10 @@ func recoverCore(ctx context.Context) error {
 		return err
 	}
 	if undo.Previous != "" {
-		args := []string{"add", "--network=no"}
-		if undo.State.Managed {
-			args = append(args, "--allow-untrusted")
-		}
 		if platform.Debian() {
 			err = debInstall(ctx, undo.Previous, true)
 		} else {
-			err = apk(ctx, append(args, undo.Previous)...)
+			err = apk(ctx, "add", "--network=no", "--allow-untrusted", undo.Previous)
 		}
 		if err != nil {
 			return fmt.Errorf("restore previous core package: %w", err)
@@ -507,6 +430,20 @@ func recoverCore(ctx context.Context) error {
 		}
 	}
 	if err := saveState(undo.State); err != nil {
+		return err
+	}
+	if undo.Previous != "" {
+		staged := filepath.Join(undo.Directory, "restore-cache"+platform.Extension())
+		if err := os.Remove(staged); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if err := os.Link(undo.Previous, staged); err != nil {
+			return err
+		}
+		if err := os.Rename(staged, coreCache); err != nil {
+			return err
+		}
+	} else if err := os.Remove(coreCache); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	if err := os.Remove(corePending); err != nil {
