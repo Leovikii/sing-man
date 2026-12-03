@@ -118,12 +118,36 @@ test_menu() {
     ufw::status_text() { echo forbidden >> "$TEST_CALLS"; }
     menu::ufw() { echo forbidden >> "$TEST_CALLS"; }
     tcp::run() { echo forbidden >> "$TEST_CALLS"; }
+    openwrt_expand() { echo expand >> "$TEST_CALLS"; }
     ui::header() { :; }; ui::divider() { :; }; ui::pause() { :; }
     local index=0 output
     local choices=(6 7 8 0)
     ui::prompt() { printf -v "$2" '%s' "${choices[$index]}"; ((index += 1)); }
     output=$(menu::main) || return 1
-    [[ "$output" == *'更新脚本'* && "$output" != *'UFW'* && "$output" != *'TCP'* && ! -s "$TEST_CALLS" ]]
+    [[ "$output" == *'更新脚本'* && "$output" != *'UFW'* && "$output" != *'TCP'* && "$(cat "$TEST_CALLS")" == expand ]]
+}
+
+test_expansion_table() {
+    setup
+    # shellcheck source=../common/openwrt-expand.sh
+    source "$ROOT_DIR/shell/common/openwrt-expand.sh"
+    local table="$test_root/partitions" wanted
+    cat > "$table" <<'EOF'
+label: dos
+label-id: 0x011cbbbd
+device: /dev/sda
+unit: sectors
+sector-size: 512
+
+/dev/sda1 : start=512, size=32768, type=83, bootable
+/dev/sda2 : start=33792, size=212992, type=83
+EOF
+    wanted=$(expand_plan_table /dev/sda2 2097152 33792 212992 "$table") || return 1
+    grep -Fxq '/dev/sda1 : start=512, size=32768, type=83, bootable' <<< "$wanted" || return 1
+    grep -Eq '^/dev/sda2 : start=33792, size= +2063360, type=83$' <<< "$wanted" || return 1
+    grep -Fq 'label-id: 0x011cbbbd' <<< "$wanted" || return 1
+    printf '%s\n' '/dev/sda3 : start=250000, size=1024, type=83' >> "$table"
+    ! expand_plan_table /dev/sda2 2097152 33792 212992 "$table" >/dev/null
 }
 
 test_procd() {
@@ -371,6 +395,7 @@ run_test 'minimal APK dependencies despite BusyBox wget' test_dependencies
 run_test 'flock bootstraps before runtime lock' test_lock_bootstrap
 run_test 'system/firewall/network operations are blocked' test_disabled_operations
 run_test 'hidden menu numbers cannot call disabled operations' test_menu
+run_test 'root expansion preserves partition identity and rejects a following partition' test_expansion_table
 run_test 'native procd actions, ubus status and logread' test_procd
 run_test 'verified official APK installs through package manager' test_install
 run_test 'running package update preserves JSON/UCI and restarts' test_update

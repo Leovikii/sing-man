@@ -26,12 +26,18 @@ export function makeHost(identity: Identity): FrontendHost {
   let awaitingUpdate = false
   let dashboardWaitSince: number | undefined
   let checkedOnLoad = false
+  let backgroundCheck: AbortController | undefined
   let invalidateSnapshot: (() => void) | undefined
+  let schedulePoll: (() => void) | undefined
+  const pollDelay = () => awaitingUpdate ? 1500 :
+    dashboardWaitSince !== undefined && Date.now() - dashboardWaitSince < 30000 ? 3000 : 15000
   const track = (snapshot: HostSnapshot) => {
+    const previousDelay = pollDelay()
     awaitingUpdate = Object.values(snapshot.updates ?? {}).some(update => update.state === 'updating')
     const awaitingDashboard = snapshot.status === 'running' &&
       (snapshot.dashboard.state === 'loading' || snapshot.dashboard.state === 'downloading')
     dashboardWaitSince = awaitingDashboard ? dashboardWaitSince ?? Date.now() : undefined
+    if (previousDelay !== pollDelay()) schedulePoll?.()
     return snapshot
   }
   return {
@@ -42,35 +48,51 @@ export function makeHost(identity: Identity): FrontendHost {
       save: async value => { await request('preferences', { method: 'PUT', body: JSON.stringify(value) }) },
     },
     read: async signal => {
-      const snapshot = track(await request<HostSnapshot>('snapshot', { signal }))
+      const snapshot = await request<HostSnapshot>('snapshot', { signal })
+      if (signal.aborted) return snapshot
+      track(snapshot)
       if (!checkedOnLoad && snapshot.updates?.app && snapshot.updates.app.state !== 'updating') {
         checkedOnLoad = true
-        window.setTimeout(() => {
-          void request('commands', {
-            method: 'POST', body: JSON.stringify({ kind: 'checkUpdate', target: 'app', background: true }),
-          }).then(() => invalidateSnapshot?.()).catch(() => undefined)
-        }, 0)
+        const check = new AbortController()
+        backgroundCheck = check
+        void request<{ refresh: boolean }>('commands', {
+          method: 'POST', body: JSON.stringify({ kind: 'checkUpdate', target: 'app', background: true }), signal: check.signal,
+        }).then(({ refresh }) => {
+          if (refresh && !check.signal.aborted) invalidateSnapshot?.()
+        }).catch(() => undefined).finally(() => {
+          if (backgroundCheck === check) backgroundCheck = undefined
+        })
       }
       if (snapshot.appVersion && snapshot.appVersion !== identity.version &&
           snapshot.updates?.app?.state !== 'updating') window.location.reload()
       return snapshot
     },
-    execute: async (command, signal) => track(await request<HostSnapshot>('commands', {
-      method: 'POST', body: JSON.stringify(command), signal,
-    })),
+    execute: async (command, signal) => {
+      const snapshot = await request<HostSnapshot>('commands', { method: 'POST', body: JSON.stringify(command), signal })
+      return signal.aborted ? snapshot : track(snapshot)
+    },
     subscribe: invalidate => {
       invalidateSnapshot = invalidate
-      let last = Date.now()
-      const timer = window.setInterval(() => {
-        const now = Date.now()
-        const dashboardPreparing = dashboardWaitSince !== undefined && now - dashboardWaitSince < 30000
-        if (!document.hidden && (awaitingUpdate || now - last >= (dashboardPreparing ? 3000 : 15000))) {
-          last = now
+      let timer: number | undefined
+      const schedule = () => {
+        window.clearTimeout(timer)
+        if (!document.hidden) timer = window.setTimeout(() => {
           invalidate()
-        }
-      }, 1500)
+          schedule()
+        }, pollDelay())
+      }
+      schedulePoll = schedule
+      schedule()
+      document.addEventListener('visibilitychange', schedule)
       return () => {
-        window.clearInterval(timer)
+        window.clearTimeout(timer)
+        document.removeEventListener('visibilitychange', schedule)
+        if (backgroundCheck) {
+          backgroundCheck.abort()
+          backgroundCheck = undefined
+          checkedOnLoad = false
+        }
+        schedulePoll = undefined
         invalidateSnapshot = undefined
       }
     },

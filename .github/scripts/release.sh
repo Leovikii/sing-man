@@ -29,7 +29,7 @@ openwrt="sing-man-openwrt-x86_64-$version.apk"
 assets=("$windows" "$debian" "$openwrt")
 expected_assets=$(printf '%s\n' "${assets[@]}" | sort)
 metadata=(latest.json)
-for name in sing-man-debian-amd64.deb sing-man-openwrt-x86_64.apk sing-box-openwrt-x86_64; do
+for name in sing-man-debian-amd64.deb sing-man-openwrt-x86_64.apk; do
     metadata+=("$name.manifest" "$name.manifest.sig")
 done
 

@@ -1,6 +1,6 @@
 # Sing Man 前端设计规范
 
-全平台共用 `ui/` 的界面、控件、令牌、动效和文案。使用 Fluent UI React v9 公开组件和 slot，按视口与输入方式适配。 [宿主接入](FRONTEND_HOST.md) · [WinUI 3](https://learn.microsoft.com/en-us/windows/apps/winui)
+全平台共用 `ui/` 的界面、控件、令牌、动效和文案。使用 Fluent UI React v9 公开组件和 slot，按视口与输入方式适配。 [宿主接入](DEVELOPMENT.md#前端宿主接入) · [WinUI 3](https://learn.microsoft.com/en-us/windows/apps/winui)
 
 ## 交互规范
 
@@ -9,7 +9,7 @@
 | 顶栏 | 启停、重启、齿轮固定同组。启停显示已确认状态，服务操作期间防止重复提交。Windows 默认窗口 `1040×720`，系统按钮独立分组并保留拖拽、系统菜单、双击及关闭反馈。 |
 | 服务浮层 | 宽窗用齿轮锚定非模态浮层，点外部、再点齿轮或按 Esc 关闭。窄屏用底部模态面板，右上角保留设置及关闭。键盘打开时聚焦首个可用配置控件，无可用配置控件时聚焦后续操作。关闭后回到齿轮，鼠标点外部时保持外部目标的焦点。进入设置时聚焦目标标题。 |
 | 配置与设置 | 页签为「配置」「应用设置」「日志」。浮窗和配置页共用字段、端口开关和更新状态。更新按钮原位显示进度，失败保留上次成功时间。预览、编辑和删除确认使用共享弹窗并显示目标名称。删除当前档案须停机。日志提供复制和清空，保留旧日志滚动位置。 |
-| Dashboard | 主区域嵌入官方 Dashboard 或已配置的 Clash 面板，切换设置页时保留已挂载的面板。停机时保留设置，面板失联时提供重试。自动补齐的官方面板提供 API 地址和复制密钥。 [Dashboard 接入](FRONTEND_HOST.md#dashboard-接入) |
+| Dashboard | 主区域嵌入官方 Dashboard 或已配置的 Clash 面板，切换设置页时保留已挂载的面板。停机时保留设置，面板失联时提供重试。自动补齐的官方面板提供 API 地址和复制密钥。 [Dashboard 接入](DEVELOPMENT.md#dashboard-接入) |
 
 ### 模式切换滑块
 
@@ -38,7 +38,7 @@
 
 - 同类控件在不同页面和宿主复用同一份组件代码。组件的结构、状态、键盘交互、可访问名称、尺寸和样式在 `ui/` 维护。通用调整在共享组件及其样式中完成。
 - 新增入口前先检查共享组件。需要不同文案、图标、状态或操作时，通过组件属性传入。需要不同布局时，容器负责对齐和换行，共用控件尺寸。新的通用变体用共享组件的属性或 Fluent 公开 slot 表达。
-- 宿主提供数据、能力和事件，并用共享控件组合专属界面。浏览器登录、Windows 权限与原生窗口等由宿主负责。直接使用 Fluent 原语时，沿用共享主题、令牌和基础样式。 [宿主接入](FRONTEND_HOST.md#统一界面的宿主接入)
+- 宿主提供数据、能力和事件，并用共享控件组合专属界面。浏览器登录、Windows 权限与原生窗口等由宿主负责。直接使用 Fluent 原语时，沿用共享主题、令牌和基础样式。 [宿主接入](DEVELOPMENT.md#前端宿主接入)
 
 | 用途 | 共享实现 |
 | --- | --- |
@@ -53,7 +53,7 @@
 - 即时二元设置用 `Switch`，互斥选项用 `RadioGroup`，长列表单选用 `Dropdown`，多选用 `Checkbox`，分页用 `TabList`。一组操作最多一个强调按钮。普通次要按钮使用中性底色、弱描边和轻阴影，按下时收去阴影，键盘焦点保留独立标记。图标按钮提供本地化名称和工具提示。 [应用设置](https://learn.microsoft.com/en-us/windows/apps/design/app-settings/guidelines-for-app-settings) · [WinUI 按钮模板](https://github.com/microsoft/microsoft-ui-xaml/blob/main/controls/dev/CommonStyles/Button_themeresources.xaml)
 - 单选下拉框使用共享 `Select` 组件，触发框固定为 `160` CSS px 宽，容器本身更窄时缩到可用宽度。长值省略并保留可访问的完整值。选中项用 `3×16` CSS px 的前缘强调色竖条和中性底色标记。通过 Fluent 的公开 slot 保留键盘焦点和选中语义，高对比度下使用系统颜色。列表锚定触发框，按可用空间向上或向下展开，长列表在内部滚动。 [WinUI ComboBox 模板](https://github.com/microsoft/microsoft-ui-xaml/blob/main/controls/dev/ComboBox/ComboBox_themeresources.xaml)
 - 焦点顺序跟随阅读顺序，焦点框与选中样式可区分。模态同一时间只开一个，先收起服务浮层再打开确认或编辑。破坏性操作以安全选项为默认焦点，关闭后焦点返回入口。 [对话框与浮层](https://learn.microsoft.com/en-us/windows/apps/develop/ui/controls/dialogs-and-flyouts/) · [键盘操作](https://learn.microsoft.com/en-us/windows/apps/develop/input/keyboard-interactions)
-- 浅深主题共用中性表面和普通控件状态，Catppuccin Mocha 粉、紫、蓝用于主操作、开启开关、链接和选中标记。删除确认用危险色。文字对比度按 `4.5:1`，焦点及关键控件边界按 `3:1` 验收。系统高对比度优先使用系统颜色。进度和错误就近显示，提供必要的读屏播报。 [Windows 色彩](https://learn.microsoft.com/en-us/windows/apps/design/signature-experiences/color) · [Catppuccin](https://catppuccin.com/palette/) · [Windows Mica](FRONTEND_HOST.md#windows-mica)
+- 浅深主题共用中性表面和普通控件状态，Catppuccin Mocha 粉、紫、蓝用于主操作、开启开关、链接和选中标记。删除确认用危险色。文字对比度按 `4.5:1`，焦点及关键控件边界按 `3:1` 验收。系统高对比度优先使用系统颜色。进度和错误就近显示，提供必要的读屏播报。 [Windows 色彩](https://learn.microsoft.com/en-us/windows/apps/design/signature-experiences/color) · [Catppuccin](https://catppuccin.com/palette/) · [Windows Mica](DEVELOPMENT.md#windows-mica)
 - 主题默认跟随系统，系统深浅切换即时生效。页面按实际主题声明 `color-scheme`，深色时同时提供 Dark Reader 动态模式的 `darkreader-lock` 标记。主题、配色和语言统一由宿主读取和保存。语言在「应用设置 → 外观」选择「跟随系统」、简体中文或 English，即时生效。跟随系统时按设备语言匹配，匹配失败使用英文。嵌入的 Dashboard 管理自身主题和语言。
 
 ### 按钮尺寸与排布

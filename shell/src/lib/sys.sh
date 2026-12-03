@@ -4,6 +4,11 @@
 
 sys::has_cmd() { command -v "$1" &>/dev/null; }
 
+sys::core_managed() {
+    sys::is_openwrt && [[ -x /etc/init.d/sing-man-core-boot ]] &&
+        /etc/init.d/sing-man-core-boot enabled >/dev/null 2>&1
+}
+
 sys::has_systemd() {
     sys::has_cmd systemctl && [[ -d /run/systemd/system ]] &&
         [[ "$(cat /proc/1/comm 2>/dev/null)" == "systemd" ]]

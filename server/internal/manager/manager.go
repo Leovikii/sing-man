@@ -53,15 +53,17 @@ type Manager struct {
 }
 
 type command struct {
-	Kind       string `json:"kind"`
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	RequestID  string `json:"requestId"`
-	Address    string `json:"address"`
-	Value      string `json:"value"`
-	Target     string `json:"target"`
-	Background bool   `json:"background"`
-	Settings   struct {
+	Kind           string `json:"kind"`
+	ID             string `json:"id"`
+	Name           string `json:"name"`
+	RequestID      string `json:"requestId"`
+	Address        string `json:"address"`
+	Value          string `json:"value"`
+	Target         string `json:"target"`
+	Background     bool   `json:"background"`
+	CorePreview    *bool  `json:"corePreview"`
+	CoreConnection string `json:"coreConnection"`
+	Settings       struct {
 		Autostart *bool `json:"autostart"`
 		Delay     *bool `json:"startupDelay"`
 	} `json:"settings"`
@@ -278,6 +280,14 @@ func (m Manager) execute(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid command", http.StatusBadRequest)
 		return
 	}
+	if input.Background {
+		if input.Kind != "checkUpdate" || input.Target != "app" {
+			http.Error(w, "unsupported background command", http.StatusBadRequest)
+			return
+		}
+		reply(w, map[string]bool{"refresh": m.backgroundAppUpdate(r.Context())})
+		return
+	}
 	if input.Kind == "retry" {
 		m.snapshot(w, r.Context(), nil)
 		return
@@ -299,11 +309,14 @@ func (m Manager) execute(w http.ResponseWriter, r *http.Request) {
 }
 
 func (m Manager) mutate(ctx context.Context, input command) error {
-	if input.Kind == "checkUpdate" {
-		return m.checkUpdate(ctx, input.Target, input.Background)
-	}
 	if input.Kind == "installUpdate" {
-		return startUpdate(input.Target, "", "")
+		return startUpdate(input.Target, "", input.CoreConnection, input.CorePreview)
+	}
+	if err := CheckMaintenance(); err != nil {
+		return err
+	}
+	if input.Kind == "checkUpdate" {
+		return m.checkUpdate(ctx, input.Target, false, input.CoreConnection, input.CorePreview != nil && *input.CorePreview)
 	}
 	state, err := readState()
 	if err != nil {

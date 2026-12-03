@@ -1,9 +1,11 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useId, useState } from 'react'
 import { Button } from './Button'
+import { Input } from '@fluentui/react-components'
 import { hostMessage, type FrontendHost, type HostCommand } from './host'
 import { ConfigPortOverride, ServiceDashboard, ServiceWindow, ServiceStatusNotice, serviceStatusContent, serviceStatusLabel, type ServiceIssue, type ServiceStatus, type SettingsTab } from './ServiceShell'
 import { ConfigurationPage, ConfigurationDialog, useConfigurationDialog, useProfileUpdate } from './ProfileConfiguration'
 import { ApplicationSettings, StartupSettings } from './ApplicationSettings'
+import { SettingsRow, SettingsSwitch } from './SettingsLayout'
 import { ApplicationLogs } from './ApplicationLogs'
 import { InboundOverrideSettings } from './InboundOverrideSettings'
 import { uiText } from './text'
@@ -55,6 +57,13 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
   const saveSettings = (settings: typeof snapshot.settings) => void execute({ kind: 'saveSettings', settings: { ...snapshot.settings, ...settings } })
   const installing = Object.values(snapshot.updates ?? {}).some(update => update.state === 'updating')
   const coreUpdate = snapshot.updates?.core
+  const [kernelConnection, setKernelConnection] = useState<string>()
+  const [kernelPreview, setKernelPreview] = useState<boolean>()
+  const kernelConnectionId = useId()
+  const selectedKernelConnection = kernelConnection ?? coreUpdate?.mirror ?? ''
+  const selectedKernelPreview = kernelPreview ?? coreUpdate?.preview ?? false
+  const coreOptions = { coreConnection: selectedKernelConnection.trim(), corePreview: selectedKernelPreview }
+  const changedCoreOptions = coreOptions.coreConnection !== (coreUpdate?.mirror ?? '') || coreOptions.corePreview !== (coreUpdate?.preview ?? false)
   const installingCore = status === 'coreMissing' && coreUpdate?.state === 'updating'
   const updatePrompt = useUpdatePrompt(availableAppVersion, installing || serviceControlsOpen || Boolean(pending || configuration.request?.open))
   const portOverride = snapshot.portOverride === undefined ? undefined : {
@@ -63,14 +72,16 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
   }
   const versionInfo = (target: UpdateTarget, version: string | null): VersionInfo => {
     const update = snapshot.updates?.[target]
-    const install = () => void execute({ kind: 'installUpdate', target })
+    const options = target === 'core' ? coreOptions : {}
+    const install = () => void execute({ kind: 'installUpdate', target, ...options })
     return { version, error: update?.error,
       unavailableReason: target === 'app' && !update && status !== 'loading' && status !== 'unavailable' ? t('Program updates require a release public key.') : undefined,
       update: update && {
       kind: target === 'app' ? 'program' : 'kernel',
-      state: pending?.kind === 'checkUpdate' && pending.target === target ? 'checking' : update.state,
+      state: pending?.kind === 'checkUpdate' && pending.target === target ? 'checking'
+        : target === 'core' && changedCoreOptions && !installing ? 'idle' : update.state,
       progress: update.progress ?? 0, remoteVersion: update.version ?? '', onUpdate: target === 'app' ? updatePrompt.show : install,
-      onRetry: install, onCheck: () => void execute({ kind: 'checkUpdate', target }),
+      onRetry: install, onCheck: () => void execute({ kind: 'checkUpdate', target, ...options }),
       disabled: busy || installing, restartOnSuccess: false,
     } }
   }
@@ -94,7 +105,7 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
       ? <Button appearance="primary" disabled={powerBusy} onClick={() => void execute({ kind: 'start' })}>{t('Start')}</Button>
       : status === 'configMissing' ? <Button appearance="primary" disabled={busy} onClick={() => setSettings('profiles')}>{t('Open settings')}</Button>
         : status === 'coreMissing' && coreUpdate
-          ? <Button appearance="primary" disabled={busy || installing} onClick={() => void execute({ kind: 'installUpdate', target: 'core' })}>
+          ? <Button appearance="primary" disabled={busy || installing} onClick={() => void execute({ kind: 'installUpdate', target: 'core', ...coreOptions })}>
             {t(coreUpdate.state === 'installError' ? 'Retry download' : 'Download sing-box')}</Button> : undefined
   const persistent = status === 'unavailable' || status === 'permissionRequired' || status === 'recoveryFailed' || status === 'error'
   const restartNotice = status === 'running' && inboundOverride?.restartRequired && <ServiceStatusNotice
@@ -129,9 +140,18 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
     settingsContent={tab => tab === 'app' ? <ApplicationSettings platform={client.platform} appVersion={versionInfo('app', snapshot.appVersion ?? client.appVersion)}
           coreVersion={versionInfo('core', snapshot.coreVersion)}
           appearance={{ theme, scheme, language, onTheme, onScheme, onLanguage, disabled: !ready, error }}
-          general={snapshot.canAdoptCore ? <Button disabled={busy} onClick={() => void execute({ kind: 'adoptCore' })}>{t('Manage existing sing-box')}</Button>
+          general={(snapshot.canAdoptCore || autostart !== undefined || coreUpdate) && <>{snapshot.canAdoptCore ? <Button disabled={busy} onClick={() => void execute({ kind: 'adoptCore' })}>{t('Manage existing sing-box')}</Button>
             : autostart !== undefined && <StartupSettings enabled={autostart} disabled={busy} onChange={autostart => saveSettings({ autostart })}
-              delay={startupDelay !== undefined ? { enabled: startupDelay, onChange: startupDelay => saveSettings({ startupDelay }) } : undefined} />} />
+              delay={startupDelay !== undefined ? { enabled: startupDelay, onChange: startupDelay => saveSettings({ startupDelay }) } : undefined} />}
+            {coreUpdate && <>
+              <SettingsSwitch label={t('Kernel preview releases')} checked={selectedKernelPreview} disabled={busy || installing}
+                onChange={(_, data) => setKernelPreview(data.checked)} />
+              <SettingsRow label={t('Kernel download proxy or relay')} htmlFor={kernelConnectionId}>
+                <Input id={kernelConnectionId} value={selectedKernelConnection} placeholder={t('Direct connection')} disabled={busy || installing}
+                  onChange={(_, data) => setKernelConnection(data.value)} />
+              </SettingsRow>
+            </>}
+          </>} />
           : tab === 'logs' ? <ApplicationLogs text={logText} copied={copiedLogs}
             onCopy={() => void navigator.clipboard.writeText(logText).then(() => setCopiedLogs(true)).catch(reportWindowError)}
             onClear={() => { setClearedLogs(logLines); setCopiedLogs(false) }} />

@@ -11,10 +11,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"time"
 
+	"github.com/Leovikii/sing-man/server/internal/corefetch"
 	"github.com/Leovikii/sing-man/server/internal/platform"
 	"github.com/Leovikii/sing-man/server/internal/store"
 )
@@ -27,6 +27,7 @@ type updateState struct {
 	Error     string `json:"error,omitempty"`
 	Notes     string `json:"notes,omitempty"`
 	Mirror    string `json:"mirror,omitempty"`
+	Preview   bool   `json:"preview,omitempty"`
 	CheckedAt int64  `json:"checkedAt,omitempty"`
 }
 
@@ -60,28 +61,40 @@ func (m Manager) updates(ctx context.Context, core platform.Core, state State) m
 		updates["app"] = readUpdate("app")
 	}
 	coreUpdate := readUpdate("core")
-	if coreChannel(ctx, core, state) != "" || oneOf(coreUpdate.State, "updating", "success", "installError") {
+	if canManageCore(core, state) || oneOf(coreUpdate.State, "updating", "success", "installError") {
 		updates["core"] = coreUpdate
 	}
 	return updates
 }
 
-func (m Manager) checkUpdate(ctx context.Context, target string, background bool) error {
+func (m Manager) backgroundAppUpdate(ctx context.Context) bool {
+	if !fileExists(trustedReleaseKey) {
+		return false
+	}
+	lock, err := Lock()
+	if err != nil {
+		return false
+	}
+	defer lock.Close()
+	if CheckMaintenance() != nil {
+		return false
+	}
+	previous := readUpdate("app")
+	if time.Since(time.Unix(previous.CheckedAt, 0)) < time.Hour {
+		return false
+	}
+	previous.CheckedAt = time.Now().Unix()
+	if err := setUpdate("app", previous); err != nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
+	defer cancel()
+	return m.checkUpdate(ctx, "app", true, "", false) == nil
+}
+
+func (m Manager) checkUpdate(ctx context.Context, target string, background bool, connection string, preview bool) error {
 	if oneOf(target, "app", "core") && readUpdate(target).State == "updating" {
 		return nil
-	}
-	if background {
-		previous := readUpdate("app")
-		if target != "app" || previous.State == "updating" || time.Since(time.Unix(previous.CheckedAt, 0)) < time.Hour {
-			return nil
-		}
-		previous.CheckedAt = time.Now().Unix()
-		if err := setUpdate("app", previous); err != nil {
-			return err
-		}
-		local, cancel := context.WithTimeout(ctx, 8*time.Second)
-		defer cancel()
-		ctx = local
 	}
 	var version, current, notes string
 	var err error
@@ -98,19 +111,18 @@ func (m Manager) checkUpdate(ctx context.Context, target string, background bool
 		version, current, err = record.Version, m.Version, fetchErr
 		notes = record.Notes
 	case "core":
+		if err := corefetch.Validate(corefetch.Options{Platform: platform.ID, Arch: "amd64", Preview: preview, Connection: connection}); err != nil {
+			return err
+		}
 		core, readErr := platform.Read(ctx)
 		state, stateErr := readState()
 		if err = errors.Join(readErr, stateErr); err == nil {
-			channel := coreChannel(ctx, core, state)
-			version, err = coreLatest(ctx, channel)
-			current = coreCurrent(ctx, core, channel)
-			if err == nil && current != "" && (channel == "repository" || channel == "apt") {
-				availability := "latest"
-				if isNewCore(ctx, channel, current, version) {
-					availability = "available"
-				}
-				return setUpdate("core", updateState{State: availability, Version: version})
+			if !canManageCore(core, state) {
+				return errors.New("existing sing-box installation needs to be managed before updating")
 			}
+			var release corefetch.Asset
+			release, err = coreLatest(ctx, connection, preview)
+			version, notes, current = release.Version, release.Notes, core.Version
 		}
 	default:
 		return errors.New("unsupported update target")
@@ -120,10 +132,19 @@ func (m Manager) checkUpdate(ctx context.Context, target string, background bool
 			log.Printf("automatic application update check: %v", err)
 			return nil
 		}
+		if target == "core" {
+			return setUpdate("core", updateState{State: "checkError", Error: err.Error(), Mirror: connection, Preview: preview})
+		}
 		previous := readUpdate(target)
 		return setUpdate(target, updateState{State: "checkError", Error: err.Error(), Version: previous.Version, Notes: previous.Notes})
 	}
 	availability := "available"
+	if target == "core" {
+		if current != "" && corefetch.Compare(version, current) <= 0 {
+			availability = "latest"
+		}
+		return setUpdate("core", updateState{State: availability, Version: version, Notes: notes, Mirror: connection, Preview: preview})
+	}
 	if current != "" && versionOrder(version, current) <= 0 {
 		availability = "latest"
 	}
@@ -145,10 +166,10 @@ func RequestAppUpdate(current, version, mirror string) error {
 		return err
 	}
 	defer lock.Close()
-	return startUpdate("app", version, mirror)
+	return startUpdate("app", version, mirror, nil)
 }
 
-func startUpdate(target, version, mirror string) error {
+func startUpdate(target, version, mirror string, preview *bool) error {
 	if !oneOf(target, "app", "core") {
 		return errors.New("unsupported update target")
 	}
@@ -174,6 +195,14 @@ func startUpdate(target, version, mirror string) error {
 		current = updateState{Version: version, Mirror: mirror}
 	} else if target == "app" && (current.State != "available" || current.Version == "") {
 		return errors.New("check for an application update first")
+	}
+	if target == "core" && preview != nil {
+		if err := corefetch.Validate(corefetch.Options{Platform: platform.ID, Arch: "amd64", Preview: *preview, Connection: mirror}); err != nil {
+			return err
+		}
+		if current.Mirror != mirror || current.Preview != *preview {
+			current = updateState{Mirror: mirror, Preview: *preview}
+		}
 	}
 	executable, err := os.Executable()
 	if err != nil {
@@ -233,18 +262,19 @@ func RunUpdate(ctx context.Context, target, id, appVersion string) error {
 		core, readErr := platform.Read(ctx)
 		err = errors.Join(stateErr, readErr)
 		if err == nil {
-			channel := coreChannel(ctx, core, state)
-			if channel == "" {
-				err = errors.New("no supported core update channel")
-			} else if job.Version == "" {
-				job.Version, err = coreLatest(ctx, channel)
+			if !canManageCore(core, state) {
+				err = errors.New("existing sing-box installation needs to be managed before updating")
+			} else if job.Version == "" || core.Version == "" {
+				var release corefetch.Asset
+				release, err = coreLatest(ctx, job.Mirror, job.Preview)
+				job.Version = release.Version
 			}
 			if err == nil {
-				if current := coreCurrent(ctx, core, channel); current != "" && !isNewCore(ctx, channel, current, job.Version) {
+				if core.Version != "" && corefetch.Compare(job.Version, core.Version) <= 0 {
 					job.State = "latest"
 					return setUpdate(target, job)
 				}
-				err = installCore(ctx, job.Version)
+				err = installCorePackage(ctx, job.Version, job.Mirror, job.Preview)
 			}
 		}
 	} else {
@@ -257,17 +287,6 @@ func RunUpdate(ctx context.Context, target, id, appVersion string) error {
 		job.State, job.Progress = "success", 100
 	}
 	return errors.Join(err, setUpdate(target, job))
-}
-
-func isNewCore(ctx context.Context, channel, current, target string) bool {
-	if channel == "apt" {
-		return commandOK(ctx, "/usr/bin/dpkg", "--compare-versions", target, "gt", current) == nil
-	}
-	if channel == "repository" {
-		output, _ := platform.Run(ctx, "/usr/bin/apk", "version", "--test", current, target)
-		return strings.TrimSpace(string(output)) == "<"
-	}
-	return versionOrder(target, current) > 0
 }
 
 func (m Manager) job(w http.ResponseWriter, r *http.Request) {

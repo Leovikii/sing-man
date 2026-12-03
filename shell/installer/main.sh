@@ -25,7 +25,7 @@ esac
 
 action="${1:-menu}"
 if [ "$#" -gt 0 ]; then shift; fi
-file='' manifest='' signature='' key='' version='' purge='' bind='' names='' port=8443 password_stdin='' mirror='' channel=stable
+file='' manifest='' signature='' key='' version='' purge='' bind='' names='' port=8443 password_stdin='' mirror='' channel=stable core_preview=''
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --file|--manifest|--signature|--key|--version|--bind|--port|--names|--mirror|--channel)
@@ -45,6 +45,7 @@ while [ "$#" -gt 0 ]; do
             shift 2 ;;
         --purge) purge=1; shift ;;
         --password-stdin) password_stdin=1; shift ;;
+        --core-preview) core_preview=1; shift ;;
         *) die "Unknown option: $1" ;;
     esac
 done
@@ -69,18 +70,32 @@ password() {
         return
     fi
     [ -t 0 ] || die "Use an SSH terminal or pass the password on standard input with --password-stdin."
-    terminal=$(stty -g)
-    stty -echo
+    silent=''
+    if [ "$platform" = openwrt ]; then
+        # The default BusyBox ash can turn off echo without an external stty.
+        silent=1
+    else
+        if ! command -v stty >/dev/null; then
+            apt-get update && DEBIAN_FRONTEND=noninteractive apt-get -y --no-install-recommends install coreutils ||
+                die "Could not install terminal support (coreutils)."
+        fi
+        terminal=$(stty -g) || die "Could not read terminal settings."
+        stty -echo || die "Could not disable terminal echo."
+    fi
     printf 'Panel password: ' >&2
-    IFS= read -r first || die "Password input cancelled."
+    IFS= read -r ${silent:+-s} first || die "Could not read the password without terminal echo."
     printf '\nConfirm password: ' >&2
-    IFS= read -r second || die "Password input cancelled."
-    stty "$terminal"
-    terminal=''
+    IFS= read -r ${silent:+-s} second || die "Could not read the password confirmation without terminal echo."
+    if [ -n "$terminal" ]; then
+        stty "$terminal" || die "Could not restore terminal settings."
+        terminal=''
+    fi
     printf '\n' >&2
     [ "$first" = "$second" ] || die "Passwords differ."
-    printf '%s\n' "$first" | sing-man "$command" "$@"
+    password_status=0
+    printf '%s\n' "$first" | sing-man "$command" "$@" || password_status=$?
     unset first second
+    return "$password_status"
 }
 
 choose_bind() {
@@ -93,14 +108,27 @@ choose_bind() {
     if [ -z "$suggested" ] && [ -n "${SSH_CONNECTION:-}" ]; then
         suggested=$(printf '%s\n' "$SSH_CONNECTION" | awk '{print $3}')
     fi
-    printf 'Management IP [%s]: ' "$suggested" >&2
-    IFS= read -r address || die "Address input cancelled."
-    address="${address:-$suggested}"
-    [ -n "$address" ] || die "A management IP is required."
-    printf 'HTTPS port [%s]: ' "$port" >&2
-    IFS= read -r selected_port || die "Port input cancelled."
+    while :; do
+        printf 'Management IP [%s]: ' "$suggested" >&2
+        IFS= read -r address || die "Address input cancelled."
+        address="${address:-$suggested}"
+        case "$address" in
+            ''|::|0.0.0.0) printf '%s\n' 'Enter a specific management IP.' >&2 ;;
+            *) break ;;
+        esac
+    done
+    while :; do
+        printf 'HTTPS port [%s]: ' "$port" >&2
+        IFS= read -r selected_port || die "Port input cancelled."
+        selected_port="${selected_port:-$port}"
+        case "$selected_port" in
+            *[!0-9]*) ;;
+            *) if [ "${#selected_port}" -le 5 ] && [ "$selected_port" -ge 1 ] && [ "$selected_port" -le 65535 ]; then break; fi ;;
+        esac
+        printf '%s\n' 'Enter a port from 1 to 65535.' >&2
+    done
     case "$address" in *:*) address="[$address]" ;; esac
-    bind="$address:${selected_port:-$port}"
+    bind="$address:$selected_port"
 }
 
 start_panel() {
@@ -109,8 +137,15 @@ start_panel() {
 }
 
 setup_panel() {
-    choose_bind
-    password setup --bind "$bind" --names "$names"
+    selected_bind=$bind
+    while :; do
+        choose_bind
+        if password setup --bind "$bind" --names "$names"; then break; fi
+        [ -z "$selected_bind$password_stdin" ] && [ -t 0 ] || return 1
+        printf 'Retry WebUI setup with another address or port? [y/N] ' >&2
+        IFS= read -r setup_answer || return 1
+        case "$setup_answer" in y|Y) bind='' ;; *) return 1 ;; esac
+    done
     start_panel
     printf 'Panel: https://%s/\n' "$bind"
 }
@@ -123,45 +158,48 @@ installed() {
     fi
 }
 
-configure_debian_core_source() {
-    if grep -rsq 'https://deb.sagernet.org' /etc/apt/sources.list /etc/apt/sources.list.d; then return; fi
-    if apt-cache policy sing-box | grep -Eq 'Candidate: [0-9]'; then return; fi
-    command -v gpg >/dev/null || return 1
-    mkdir -m 0700 "$tmp/gpg"
-    download https://sing-box.app/gpg.key "$tmp/sagernet.asc" || return 1
-    fingerprint=$(gpg --batch --homedir "$tmp/gpg" --with-colons --show-keys "$tmp/sagernet.asc" | awk -F: '$1 == "pub" { count++ } $1 == "fpr" && count == 1 && !seen++ { print $10 } END { if (count != 1) exit 1 }') || return 1
-    [ "$fingerprint" = 2C317FBD5D886B4E89BAE8DA6D9152172A2B2F0C ] || { printf '%s\n' 'Unexpected SagerNet APT key.' >&2; return 1; }
-    install -D -m 0644 "$tmp/sagernet.asc" /etc/apt/keyrings/sing-man-sagernet.asc || return 1
-    printf 'deb [arch=%s signed-by=/etc/apt/keyrings/sing-man-sagernet.asc] https://deb.sagernet.org/ * *\n' "$arch" > "$tmp/sagernet.list"
-    install -m 0644 "$tmp/sagernet.list" /etc/apt/sources.list.d/sing-man-sagernet.list
+install_core() {
+    set -- install-core
+    connection=${core_connection:-$mirror}
+    [ -z "$connection" ] || set -- "$@" --connection "$connection"
+    [ -z "$core_preview" ] || set -- "$@" --preview
+    sing-man "$@"
 }
 
-install_core() {
-    if command -v sing-box >/dev/null; then return 0; fi
-    if [ "$platform" = debian ]; then
-        configure_debian_core_source || return 1
-        sing-man install-core
-        return
+choose_core_download() {
+    printf 'Download from GitHub: [1] Direct, [2] HTTPS acceleration, [3] HTTP/SOCKS5 proxy [1]: ' >&2
+    IFS= read -r choice || return 1
+    case "${choice:-1}" in
+        1) ;;
+        2) printf 'Acceleration URL [%s]: ' "$DEFAULT_MIRROR" >&2
+           IFS= read -r core_connection || return 1
+           core_connection=${core_connection:-$DEFAULT_MIRROR} ;;
+        3) printf 'Proxy URL (http:// or socks5://): ' >&2
+           IFS= read -r core_connection || return 1
+           [ -n "$core_connection" ] || return 1 ;;
+        *) printf '%s\n' 'Select 1, 2 or 3.' >&2; return 1 ;;
+    esac
+}
+
+install_core_with_space() {
+    core_status=0
+    if [ "$platform" = openwrt ] && [ -t 0 ] && [ -f "$EXPANSION_PENDING" ]; then
+        printf '%s\n' 'A root partition expansion is pending.'
+        expansion_status=0
+        openwrt_expand || expansion_status=$?
+        [ "$expansion_status" -eq 0 ] || [ "$expansion_status" -eq 2 ] || return 1
     fi
-    if apk info --exists sing-box; then return 0; fi
-    download_manifest "sing-box-openwrt-$arch" "$metadata_base" || return 1
-    if ! verify_manifest "$manifest" "$signature" || ! read_manifest "$manifest" "$arch"; then
-        printf '%s\n' 'Invalid sing-box release manifest or signature.' >&2
-        return 1
+    install_core || core_status=$?
+    if [ "$core_status" -eq 28 ] && [ "$platform" = openwrt ] && [ -t 0 ]; then
+        printf '%s\n' 'There is not enough disk space to install sing-box.'
+        expansion_status=0
+        openwrt_expand || expansion_status=$?
+        if [ "$expansion_status" -eq 0 ] || [ "$expansion_status" -eq 2 ]; then
+            core_status=0
+            install_core || core_status=$?
+        fi
     fi
-    core_version=${name#sing-box_}
-    core_version=${core_version%_openwrt_"$arch".apk}
-    if ! printf '%s\n' "$core_version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' ||
-        [ "$name" != "sing-box_${core_version}_openwrt_$arch.apk" ]; then
-        printf '%s\n' 'Invalid sing-box APK target.' >&2
-        return 1
-    fi
-    github_download "https://github.com/SagerNet/sing-box/releases/download/v$core_version/$name" "$tmp/sing-box.apk" || return 1
-    if ! verify_package "$tmp/sing-box.apk"; then
-        printf '%s\n' 'Invalid sing-box APK checksum or size.' >&2
-        return 1
-    fi
-    sing-man install-core "$core_version" "$tmp/sing-box.apk"
+    return "$core_status"
 }
 
 menu() {
@@ -181,6 +219,8 @@ menu() {
         label='Stable only'; [ "$channel" = stable ] || label='Include previews'
         printf '\n%sSing Man%s\n%s\n' "$accent" "$reset" "$divider"
         printf '  %-15s %s\n' 'Installed app' "$current" 'Installer' "$INSTALLER_VERSION" 'Update channel' "$label"
+        kernel_label='Stable only'; [ -z "$core_preview" ] || kernel_label='Include previews'
+        printf '  %-15s %s\n' 'Kernel channel' "$kernel_label"
         printf '%s\n\n' "$divider"
         printf '  %s%s%s  %s\n' \
             "$accent" 1 "$reset" 'Install or repair' \
@@ -188,7 +228,16 @@ menu() {
             "$accent" 3 "$reset" 'Uninstall Sing Man'
         printf '\n  %s%s%s  %s\n' "$accent" 4 "$reset" 'Update installer'
         printf '  %s%s%s  %s\n' "$accent" 5 "$reset" 'Change update channel'
-        printf '\n  %s%s%s  %s\n\nOption [0-5]: ' "$accent" 0 "$reset" 'Exit'
+        printf '  %s%s%s  %s\n' \
+            "$accent" 6 "$reset" 'Set up WebUI' \
+            "$accent" 7 "$reset" 'Reset WebUI password' \
+            "$accent" 8 "$reset" 'Change WebUI address'
+        if [ "$platform" = openwrt ]; then
+            printf '  %s%s%s  %s\n' "$accent" 9 "$reset" 'Expand OpenWrt root partition'
+        fi
+        printf '  %s%s%s  %s\n' "$accent" 10 "$reset" 'Change kernel channel'
+        printf '  %s%s%s  %s\n' "$accent" 11 "$reset" 'Install or retry sing-box'
+        printf '\n  %s%s%s  %s\n\nOption [0-11]: ' "$accent" 0 "$reset" 'Exit'
         IFS= read -r selection || return 0
         clear_settings=''
         case "$selection" in
@@ -202,15 +251,26 @@ menu() {
                case "$answer" in y|Y) clear_settings=1 ;; esac ;;
             4) command=self-update ;;
             5) if [ "$channel" = stable ]; then channel=preview; else channel=stable; fi; continue ;;
+            6) command=setup ;;
+            7) command=passwd ;;
+            8) command=listen ;;
+            9) [ "$platform" = openwrt ] || { printf '%s\n' 'Choose a menu item.'; continue; }
+               command='expand' ;;
+            10) if [ -z "$core_preview" ]; then core_preview=1; else core_preview=''; fi; continue ;;
+            11) command='kernel' ;;
             0) return 0 ;;
             *) printf '%s\n' 'Choose a menu item.'; continue ;;
         esac
         set -- "$command" --channel "$channel"
         [ -z "$mirror" ] || set -- "$@" --mirror "$mirror"
+        [ -z "$core_preview" ] || set -- "$@" --core-preview
         [ -z "$clear_settings" ] || set -- "$@" --purge
         if sh "$0" "$@"; then
             if [ "$command" = self-update ] && [ "$(sh "$0" --version)" != "$INSTALLER_VERSION" ]; then
-                return 0
+                set -- menu --channel "$channel"
+                [ -z "$mirror" ] || set -- "$@" --mirror "$mirror"
+                [ -z "$core_preview" ] || set -- "$@" --core-preview
+                exec sh "$0" "$@"
             fi
         else
             printf '%s\n' 'Operation failed. See the message above.' >&2
@@ -220,10 +280,17 @@ menu() {
 
 case "$action" in
     menu) menu; exit ;;
+    expand) [ "$platform" = openwrt ] || die 'Expansion is available on OpenWrt.'
+            openwrt_expand; exit ;;
+    kernel) installed || die 'Install Sing Man first.'
+            if [ -z "$mirror" ] && [ -t 0 ]; then choose_core_download || exit 1; fi
+            install_core_with_space
+            printf '%s\n' 'sing-box is installed.'
+            exit ;;
     setup) setup_panel; exit ;;
     passwd) password passwd; exit ;;
     listen)
-        [ -n "$bind" ] || die "Specify --bind <management-IP:port>."
+        choose_bind
         if [ -n "$names" ]; then exec sing-man listen --bind "$bind" --names "$names"; fi
         exec sing-man listen --bind "$bind" ;;
     uninstall)
@@ -234,27 +301,46 @@ case "$action" in
         fi
         exit ;;
     install|update|self-update) ;;
-    *) die "Usage: install-sing-man.sh [install|update|uninstall|self-update|setup|passwd|listen]" ;;
+    *) die "Usage: install-sing-man.sh [install|update|uninstall|self-update|setup|passwd|listen|kernel|expand]" ;;
 esac
 
+if [ "$action" = self-update ]; then
+    [ -z "$file$version$key$manifest$signature" ] || die 'Script updates use the repository download.'
+fi
+if [ "$platform" = debian ] && [ "$action" != self-update ]; then
+    systemd_state=$(systemctl show --property=SystemState --value) || die 'Could not contact the running systemd service manager.'
+    case "$systemd_state" in ''|offline|unknown) die 'Could not contact the running systemd service manager.' ;; esac
+fi
+
+set --
+if [ -z "$file" ] && { [ "$action" != update ] || [ -z "$version" ]; }; then
+    command -v curl >/dev/null || set -- "$@" curl
+    if [ ! -s /etc/ssl/certs/ca-certificates.crt ] && [ ! -s /etc/ssl/cert.pem ]; then
+        if [ "$platform" = openwrt ]; then set -- "$@" ca-bundle
+        else set -- "$@" ca-certificates; fi
+    fi
+    if [ -z "$version" ] && ! command -v jq >/dev/null; then set -- "$@" jq; fi
+fi
+if [ "$action" != update ] || [ -n "$file" ]; then
+    if [ "$platform" = openwrt ]; then
+        command -v usign >/dev/null || set -- "$@" usign
+        command -v flock >/dev/null || set -- "$@" flock
+    else
+        command -v openssl >/dev/null || set -- "$@" openssl
+        command -v flock >/dev/null || set -- "$@" util-linux
+    fi
+fi
 apk_updated=''
+if [ "$#" -gt 0 ]; then
+    printf 'Preparing dependencies: %s\n' "$*"
+fi
 if [ "$platform" = openwrt ]; then
-    set --
-    command -v curl >/dev/null || set -- "$@" curl ca-bundle
-    if ! command -v usign >/dev/null; then set -- "$@" usign; fi
-    if ! command -v flock >/dev/null; then set -- "$@" flock; fi
-    if [ -z "$file$version" ] && ! command -v jq >/dev/null; then set -- "$@" jq; fi
     if [ "$#" -gt 0 ]; then
         apk update
         apk_updated=1
         apk add "$@"
     fi
 else
-    set --
-    command -v curl >/dev/null || set -- "$@" curl ca-certificates
-    command -v openssl >/dev/null || set -- "$@" openssl
-    command -v flock >/dev/null || set -- "$@" util-linux
-    if [ -z "$file$version" ] && ! command -v jq >/dev/null; then set -- "$@" jq; fi
     if [ "$#" -gt 0 ]; then
         apt-get update
         DEBIAN_FRONTEND=noninteractive apt-get -y --no-install-recommends install "$@"
@@ -263,7 +349,6 @@ fi
 
 tmp=$(mktemp -d)
 if [ "$action" = self-update ]; then
-    [ -z "$file$version$key$manifest$signature" ] || die 'Script updates use the repository download.'
     printf '%s\n' "$RELEASE_KEY" > "$tmp/release.pub"
     selection_status=0
     stage_script_update "$INSTALLER_ASSET" sh "$INSTALLER_VERSION" || selection_status=$?
@@ -368,7 +453,7 @@ fi
 fresh=''
 if ! installed; then fresh=1; fi
 if [ "$platform" = openwrt ]; then
-    if [ -n "$fresh" ] && [ -z "$apk_updated" ]; then apk update; fi
+    if [ -z "$file" ] && [ -n "$fresh" ] && [ -z "$apk_updated" ]; then apk update; fi
     apk add --allow-untrusted --force-reinstall "$verified"
 else
     DEBIAN_FRONTEND=noninteractive apt-get -o Dpkg::Options::=--force-confold -y --no-install-recommends --allow-downgrades --reinstall install "$verified"
@@ -390,11 +475,11 @@ fi
 printf 'Installed Sing Man %s\n' "$release"
 core_failed=''
 if [ "$action" = install ] && [ -n "$version" ]; then
-    if install_core; then
+    if install_core_with_space; then
         printf '%s\n' 'sing-box is installed.'
     else
         core_failed=1
-        printf '%s\n' 'Could not install sing-box. Re-run this command to retry.' >&2
+        printf '%s\n' 'Could not install sing-box. Use Install or retry sing-box to continue.' >&2
     fi
 fi
 if [ -f /etc/sing-man/host.json ]; then

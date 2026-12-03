@@ -19,9 +19,6 @@ pub(super) struct ReleaseInfo {
 #[derive(Debug, Deserialize)]
 pub(super) struct ReleaseAsset {
     pub(super) name: String,
-    pub(super) browser_download_url: String,
-    #[serde(default)]
-    pub(super) digest: Option<String>,
 }
 
 async fn release_json<T: serde::de::DeserializeOwned>(
@@ -56,16 +53,6 @@ async fn release_json<T: serde::de::DeserializeOwned>(
     response.map_err(|error| {
         AppError::detailed("network_error", format!("Release request failed: {error}"))
     })
-}
-
-pub(super) async fn release_by_version(repo: &str, version: &str) -> Result<ReleaseInfo, AppError> {
-    let version = semver::Version::parse(version.trim_start_matches('v'))
-        .map_err(|_| AppError::new("update_check_failed", "Release version is invalid"))?;
-    let tag = format!("v{version}");
-    release_json::<ReleaseInfo>(&http_client()?, &format!("{repo}/releases/tags/{tag}"))
-        .await?
-        .filter(|release| !release.draft && release.tag_name == tag)
-        .ok_or_else(|| AppError::new("update_check_failed", "The release is not published"))
 }
 
 pub(super) async fn latest_release(
@@ -165,11 +152,6 @@ mod tests {
                     "200 OK",
                     r#"{"tag_name":"v1.1.0","prerelease":false}"#,
                 ),
-                (
-                    "/releases/tags/v1.1.0-alpha.1",
-                    "200 OK",
-                    r#"{"tag_name":"v1.1.0-alpha.1","prerelease":true}"#,
-                ),
                 ("/releases/latest", "429 Too Many Requests", "{}"),
             ] {
                 let (mut socket, _) = listener.accept().await.unwrap();
@@ -202,13 +184,6 @@ mod tests {
                 .unwrap()
                 .tag_name,
             "v1.1.0"
-        );
-        assert_eq!(
-            super::release_by_version(&base, "1.1.0-alpha.1")
-                .await
-                .unwrap()
-                .tag_name,
-            "v1.1.0-alpha.1"
         );
         let limited = super::latest_release(&base, false, |_| true)
             .await

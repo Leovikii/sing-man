@@ -13,6 +13,7 @@ import (
 	"encoding/base64"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"math/big"
 	"net"
 	"net/http"
@@ -109,6 +110,19 @@ func bindHost(bind string) (string, error) {
 }
 
 func CheckListener(bind string) error {
+	_, port, err := net.SplitHostPort(bind)
+	if err != nil {
+		return err
+	}
+	unprivileged := 1024
+	if value, err := os.ReadFile("/proc/sys/net/ipv4/ip_unprivileged_port_start"); err == nil {
+		if limit, err := strconv.Atoi(strings.TrimSpace(string(value))); err == nil && limit >= 0 && limit <= 65535 {
+			unprivileged = limit
+		}
+	}
+	if number, err := strconv.Atoi(port); err == nil && number < unprivileged {
+		return fmt.Errorf("the WebUI service cannot use privileged port %d, choose port %d or higher", number, unprivileged)
+	}
 	listener, err := net.Listen("tcp", bind)
 	if err != nil {
 		return err

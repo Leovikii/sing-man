@@ -155,6 +155,7 @@ export function AppProvider({ children, appearance }: { children: ReactNode; app
   const [initializationAttempt, setInitializationAttempt] = useState(0)
   const retryInitialization = useCallback(() => setInitializationAttempt(value => value + 1), [])
   const lifecycleRevision = useRef<LifecycleRevision>({ core: 0, startup: 0, permission: 0, failure: 0, proxy: 0, inbound: 0 })
+  const initReadRevision = useRef(0)
   const modeRevision = useRef(0)
   const [running, setRunning] = useState(false)
   const [coreExists, setCoreExists] = useState(true)
@@ -343,10 +344,11 @@ export function AppProvider({ children, appearance }: { children: ReactNode; app
   }, [confirmInboundOverride, confirmMode, persistMode, setOperation])
 
   const refreshData = useCallback(async () => {
+    const request = ++initReadRevision.current
     const revision = { ...lifecycleRevision.current }
     const modeVersion = modeRevision.current
     const data = await Backend.getInitData()
-    applyInitData(data, revision, modeVersion)
+    if (request === initReadRevision.current) applyInitData(data, revision, modeVersion)
     return data
   }, [applyInitData])
 
@@ -452,9 +454,10 @@ export function AppProvider({ children, appearance }: { children: ReactNode; app
         }).catch(() => {})
         const revision = { ...lifecycleRevision.current }
         const modeVersion = modeRevision.current
+        const request = ++initReadRevision.current
         const data = await Backend.getInitData()
         if (!cancelled) {
-          applyInitData(data, revision, modeVersion, true)
+          if (request === initReadRevision.current) applyInitData(data, revision, modeVersion, true)
           setInitialized(true)
         }
         await readLogSnapshot(() => cancelled).catch(() => {})

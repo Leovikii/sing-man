@@ -86,4 +86,9 @@ cleanup() {
     return 0
 }
 trap cleanup EXIT
-trap 'echo -e "\n${YELLOW}[WARN]${PLAIN} 接收到退出指令，脚本终止。"; exit 130' INT TERM HUP
+
+runtime::interrupt() {
+    echo -e "\n${YELLOW}[WARN]${PLAIN} 接收到退出指令，脚本终止。"
+    exit 130
+}
+trap 'runtime::interrupt' INT TERM HUP

@@ -12,15 +12,15 @@ use crate::platform::windows::{
 use crate::runtime::{RuntimeState, StartupStatus};
 use crate::startup::network::{smart_connect, Decision};
 use crate::storage::{Storage, StorageError};
-use crate::updates::{expected_sing_box_asset_name, stage_sing_box_archive, TargetArchitecture};
+use crate::updates::{stage_sing_box_archive, TargetArchitecture};
 use reqwest::{Client, Url};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::image::Image;
@@ -28,20 +28,19 @@ use tauri::menu::CheckMenuItem;
 use tauri::Theme;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_updater::{Updater, UpdaterExt};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
 #[path = "release_lookup.rs"]
 mod release_lookup;
-use release_lookup::{latest_release, release_by_version, release_tag_version, ReleaseInfo};
+use release_lookup::{latest_release, release_tag_version, ReleaseInfo};
 
 const MAX_PROFILE_BYTES: usize = 32 * 1024 * 1024;
 const MAX_UPDATE_BYTES: u64 = 512 * 1024 * 1024;
 const HTTP_USER_AGENT: &str = "sing-box";
 const PROGRAM_REPOSITORY: &str = "https://github.com/Leovikii/sing-man";
 const PROGRAM_REPOSITORY_API: &str = "https://api.github.com/repos/Leovikii/sing-man";
-const KERNEL_REPOSITORY_API: &str = "https://api.github.com/repos/SagerNet/sing-box";
 const PRODUCT_RELEASE_PREFIX: &str = "v";
 
 #[derive(Debug, Serialize)]
@@ -295,7 +294,7 @@ async fn init_data_from_snapshot(
         program_updates_enabled,
         handoff_action: None,
         core_exists,
-        local_version: local_version(&storage.paths().core_dir),
+        local_version: runtime.displayed_kernel_version(local_version).await,
         tun_mode: snapshot.state.tun_mode,
         sys_proxy: snapshot.state.sys_proxy,
         inbound_override: inbound_override_state(runtime, snapshot.settings.inbound_override).await,
@@ -379,7 +378,7 @@ pub async fn recover_system_proxy(
         ));
     }
     let result = runtime
-        .restore_proxy_if_owned(&app)
+        .restore_proxy_if_owned(&app, false)
         .await
         .map_err(|error| AppError::detailed("proxy_recovery_failed", error.to_string()));
     log_failed_result(&runtime, &app, "System proxy recovery", result).await
@@ -1944,10 +1943,14 @@ pub async fn check_update(
 ) -> Result<ReleaseUpdateDto, AppError> {
     let result = async {
         let snapshot = storage.load().map_err(|_| AppError::storage_load())?;
-        let release = latest_kernel_release(snapshot.settings.pre_release).await?;
+        let relay = if snapshot.settings.mirror_enabled { snapshot.settings.mirror.as_str() } else { "" };
+        let release = fetch_kernel(&app, &runtime, snapshot.settings.pre_release, relay, None, None).await?;
+        let tag = format!("v{}", release.version);
         Ok(ReleaseUpdateDto {
-            changelog: release.body.filter(|body| !body.trim().is_empty()).unwrap_or_else(|| format!("Release notes are unavailable. [View release on GitHub](https://github.com/SagerNet/sing-box/releases/tag/{})", release.tag_name)),
-            version: release.tag_name,
+            changelog: if release.notes.trim().is_empty() {
+                format!("Release notes are unavailable. [View release on GitHub](https://github.com/SagerNet/sing-box/releases/tag/{tag})")
+            } else { release.notes },
+            version: tag,
         })
     }
     .await;
@@ -2015,77 +2018,9 @@ pub async fn update_kernel(
         storage.load().map_err(|_| AppError::storage_load()),
     )
     .await?;
-    let release = log_failed_result(
-        runtime.inner(),
-        &app,
-        "Kernel update metadata",
-        match expected_version.as_deref() {
-            Some(version) => release_by_version(KERNEL_REPOSITORY_API, version).await,
-            None => latest_kernel_release(snapshot.settings.pre_release).await,
-        },
-    )
-    .await?;
-    if let Some(expected) = expected_version.as_deref() {
-        ensure_update_version(expected, &release.tag_name)?;
-    }
-    let version = release.tag_name.trim_start_matches('v');
-    let architecture = log_failed_result(
-        runtime.inner(),
-        &app,
-        "Kernel update metadata",
-        TargetArchitecture::current().map_err(|error| {
-            update_phase_error("update_metadata_failed", "selecting the x64 asset", error)
-        }),
-    )
-    .await?;
-    let expected = log_failed_result(
-        runtime.inner(),
-        &app,
-        "Kernel update metadata",
-        expected_sing_box_asset_name(version, architecture).map_err(|error| {
-            update_phase_error(
-                "update_metadata_failed",
-                "selecting the release asset",
-                error,
-            )
-        }),
-    )
-    .await?;
-    let asset = log_failed_result(
-        runtime.inner(),
-        &app,
-        "Kernel update metadata",
-        release
-            .assets
-            .iter()
-            .find(|asset| asset.name == expected)
-            .ok_or_else(|| {
-                AppError::detailed(
-                    "update_asset_missing",
-                    format!("Kernel update asset {expected} was not found"),
-                )
-            }),
-    )
-    .await?;
-    let digest = log_failed_result(
-        runtime.inner(),
-        &app,
-        "Kernel update metadata",
-        asset.digest.clone().ok_or_else(|| {
-            AppError::detailed(
-                "update_digest_missing",
-                format!("Kernel update asset {} has no SHA-256 digest", asset.name),
-            )
-        }),
-    )
-    .await?;
-    let download_url = log_failed_result(
-        runtime.inner(),
-        &app,
-        "Kernel update metadata",
-        mirrored_url(&mirror, &asset.browser_download_url),
-    )
-    .await?;
+    let architecture = TargetArchitecture::current().map_err(|error| {
+        update_phase_error("update_metadata_failed", "selecting the x64 asset", error)
+    })?;
     let archive = storage
         .paths()
         .core_dir
@@ -2109,35 +2044,19 @@ pub async fn update_kernel(
         )
         .await?;
     }
-    log_update_phase(
-        &runtime,
-        &app,
-        "INFO",
-        format!("Kernel update started for sing-box {version}"),
-    )
-    .await;
     let result = async {
-        let download = tokio::select! {
-            biased;
-            _ = runtime.cancelled() => Err(update_cancelled()),
-            result = download_file(&app, &download_url, &archive) => result,
-        };
-        if let Err(error) = download {
-            log_update_phase(
-                &runtime,
-                &app,
-                "ERROR",
-                format!("Kernel update download failed: {}", error.message),
-            )
-            .await;
-            return Err(error);
+        let asset = log_failed_result(runtime.inner(), &app, "Kernel update download", fetch_kernel(
+            &app, &runtime, snapshot.settings.pre_release, &mirror, expected_version.as_deref(), Some(&archive),
+        ).await).await?;
+        if let Some(expected) = expected_version.as_deref() {
+            ensure_update_version(expected, &asset.version)?;
         }
-        log_update_phase(&runtime, &app, "INFO", "Kernel update download complete").await;
-
+        let version = asset.version.as_str();
+        log_update_phase(&runtime, &app, "INFO", format!("Kernel update download complete for sing-box {version}")).await;
         let staged = match stage_sing_box_archive(
             &archive,
             &asset.name,
-            &digest,
+            &asset.sha256,
             &staging,
             version,
             architecture,
@@ -2422,12 +2341,15 @@ async fn start_core_with_config(
         return Err(AppError::new("app_exiting", "Sing Man is exiting"));
     }
     if runtime.core().await.is_none() {
-        runtime.restore_proxy_if_owned(app).await.map_err(|error| {
-            AppError::detailed(
-                "proxy_recovery_failed",
-                format!("System proxy recovery failed: {error}"),
-            )
-        })?;
+        runtime
+            .restore_proxy_if_owned(app, false)
+            .await
+            .map_err(|error| {
+                AppError::detailed(
+                    "proxy_recovery_failed",
+                    format!("System proxy recovery failed: {error}"),
+                )
+            })?;
     }
     if app
         .state::<crate::handoff::HandoffState>()
@@ -2565,6 +2487,7 @@ async fn start_core_with_config(
 async fn stop_core_impl(app: &AppHandle, runtime: &RuntimeState) -> String {
     runtime.request_stop(true);
     let core = runtime.core().await;
+    let stopped_while_owned = core.is_some() && runtime.owns_proxy_before_stop().await;
     let result = if let Some(core) = core {
         match core.lock().await.stop().await {
             Ok(_) => {
@@ -2580,7 +2503,10 @@ async fn stop_core_impl(app: &AppHandle, runtime: &RuntimeState) -> String {
         "Already stopped".to_owned()
     };
     let result = if matches!(result.as_str(), "Stopped" | "Already stopped")
-        && runtime.restore_proxy_if_owned(app).await.is_err()
+        && runtime
+            .restore_proxy_if_owned(app, stopped_while_owned)
+            .await
+            .is_err()
     {
         "Error: Failed to restore system proxy".to_owned()
     } else {
@@ -3075,30 +3001,91 @@ fn program_updater_builder(app: &AppHandle) -> tauri_plugin_updater::UpdaterBuil
         })
 }
 
-async fn latest_kernel_release(preview: bool) -> Result<ReleaseInfo, AppError> {
-    let arch = TargetArchitecture::current().map_err(|error| {
-        update_phase_error("update_metadata_failed", "selecting the x64 asset", error)
-    })?;
-    latest_release(KERNEL_REPOSITORY_API, preview, |release| {
-        let version = release.tag_name.trim_start_matches('v');
-        let Ok(expected) = expected_sing_box_asset_name(version, arch) else {
-            return false;
+#[derive(Deserialize)]
+struct KernelAsset {
+    version: String,
+    name: String,
+    sha256: String,
+    notes: String,
+}
+
+#[derive(Deserialize)]
+struct KernelFetchMessage {
+    asset: Option<KernelAsset>,
+    progress: Option<u32>,
+    error: Option<String>,
+}
+
+async fn fetch_kernel(
+    app: &AppHandle,
+    runtime: &RuntimeState,
+    preview: bool,
+    connection: &str,
+    version: Option<&str>,
+    path: Option<&Path>,
+) -> Result<KernelAsset, AppError> {
+    let failure =
+        |error: io::Error| update_phase_error("update_download_failed", "downloader", error);
+    let executable = std::env::current_exe()
+        .map_err(failure)?
+        .with_file_name("sing-man-core-fetch.exe");
+    let mut command = Command::new(executable);
+    configure_hidden_command(&mut command);
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = tokio::process::Command::from(command)
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(failure)?;
+    let payload = serde_json::to_vec(&json!({
+        "preview": preview, "connection": connection.trim(),
+        "version": version.map(|value| value.trim_start_matches('v')), "path": path,
+    }))
+    .map_err(|_| AppError::operation_failed())?;
+    let mut input = child.stdin.take().ok_or_else(AppError::operation_failed)?;
+    input.write_all(&payload).await.map_err(failure)?;
+    drop(input);
+    let mut lines =
+        BufReader::new(child.stdout.take().ok_or_else(AppError::operation_failed)?).lines();
+    let mut received = None;
+    loop {
+        let line = tokio::select! {
+            biased;
+            _ = runtime.cancelled() => {
+                let _ = child.kill().await;
+                return Err(update_cancelled());
+            }
+            line = lines.next_line() => line.map_err(failure)?,
         };
-        release.assets.iter().any(|asset| {
-            asset.name == expected
-                && asset
-                    .digest
-                    .as_deref()
-                    .is_some_and(|digest| crate::updates::normalize_digest(digest).is_ok())
-        })
-    })
-    .await?
-    .ok_or_else(|| {
-        AppError::new(
-            "update_check_failed",
-            "No release with a verified Windows x64 asset",
-        )
-    })
+        let Some(line) = line else { break };
+        let message: KernelFetchMessage = serde_json::from_str(&line).map_err(|_| {
+            AppError::new(
+                "update_download_failed",
+                "Invalid response from the kernel downloader",
+            )
+        })?;
+        if let Some(error) = message.error {
+            return Err(AppError::detailed("update_download_failed", error));
+        }
+        if let Some(progress) = message.progress {
+            let _ = app.emit("download-progress", progress);
+        }
+        if let Some(asset) = message.asset {
+            received = Some(asset);
+        }
+    }
+    if let (true, Some(asset)) = (child.wait().await.map_err(failure)?.success(), received) {
+        if path.is_some() {
+            let _ = app.emit("download-progress", 100);
+        }
+        return Ok(asset);
+    }
+    Err(AppError::new(
+        "update_download_failed",
+        "The kernel downloader did not return a verified package",
+    ))
 }
 
 fn ensure_update_version(expected: &str, actual: &str) -> Result<(), AppError> {
@@ -3168,75 +3155,6 @@ async fn download_bytes(url: &str, limit: usize) -> Result<Vec<u8>, AppError> {
         body.extend_from_slice(&chunk);
     }
     Ok(body)
-}
-
-async fn download_file(app: &AppHandle, url: &str, target: &Path) -> Result<(), AppError> {
-    validate_http_url(url)?;
-    let response = http_client()?
-        .get(url)
-        .timeout(Duration::from_secs(30 * 60))
-        .send()
-        .await
-        .map_err(|_| AppError::new("network_error", "Download failed"))?;
-    if !response.status().is_success() {
-        return Err(AppError::detailed(
-            "network_error",
-            format!("Download failed (HTTP {})", response.status().as_u16()),
-        ));
-    }
-    if response
-        .content_length()
-        .is_some_and(|size| size > MAX_UPDATE_BYTES)
-    {
-        return Err(AppError::new(
-            "download_too_large",
-            "Downloaded data is too large",
-        ));
-    }
-    let total = response.content_length().unwrap_or(0);
-    let mut current = 0_u64;
-    let mut last_progress = None;
-    let temp = target.with_extension(format!("part-{}", Uuid::new_v4()));
-    let result = async {
-        let mut file = tokio::fs::File::create(&temp)
-            .await
-            .map_err(|_| AppError::operation_failed())?;
-        let mut stream = response.bytes_stream();
-        while let Some(chunk) = futures_util::StreamExt::next(&mut stream).await {
-            let chunk = chunk.map_err(|_| AppError::new("network_error", "Download failed"))?;
-            current = current.saturating_add(chunk.len() as u64);
-            if current > MAX_UPDATE_BYTES {
-                return Err(AppError::new(
-                    "download_too_large",
-                    "Downloaded data is too large",
-                ));
-            }
-            file.write_all(&chunk)
-                .await
-                .map_err(|_| AppError::operation_failed())?;
-            let progress = current
-                .saturating_mul(100)
-                .checked_div(total)
-                .unwrap_or(0)
-                .min(100) as u32;
-            if last_progress != Some(progress) {
-                last_progress = Some(progress);
-                let _ = app.emit("download-progress", progress);
-            }
-        }
-        file.flush()
-            .await
-            .map_err(|_| AppError::operation_failed())?;
-        drop(file);
-        tokio::fs::rename(&temp, target)
-            .await
-            .map_err(|_| AppError::operation_failed())
-    }
-    .await;
-    if result.is_err() {
-        let _ = tokio::fs::remove_file(&temp).await;
-    }
-    result
 }
 
 fn mirrored_url(mirror: &str, url: &str) -> Result<String, AppError> {

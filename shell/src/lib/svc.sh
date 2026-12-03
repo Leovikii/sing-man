@@ -140,7 +140,7 @@ svc::logs()      {
     if ! sys::is_openwrt; then svc::_require_systemd || return 1; fi
     trap - INT
     if sys::is_openwrt; then logread -f -e "$1"; else journalctl -u "$1" -f -o cat; fi
-    trap 'echo -e "\n${YELLOW}[WARN]${PLAIN} 接收到退出指令，脚本终止。"; exit 130' INT TERM HUP
+    trap 'runtime::interrupt' INT
 }
 
 svc::ensure_running() {

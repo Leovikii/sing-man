@@ -8,6 +8,7 @@ import (
 	"mime"
 	"net/http"
 	"net/http/httputil"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
@@ -21,8 +22,9 @@ type Web struct {
 	Files    fs.FS
 	Worker   *http.Client
 
-	loginMu sync.Mutex
-	loginAt time.Time
+	loginMu     sync.Mutex
+	loginAt     map[netip.Addr]time.Time
+	loginActive int
 }
 
 func (web *Web) Handler() http.Handler {
@@ -115,15 +117,12 @@ func (web *Web) login(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid sign-in", http.StatusBadRequest)
 		return
 	}
-	web.loginMu.Lock()
 	now := time.Now()
-	if now.Before(web.loginAt) {
-		web.loginMu.Unlock()
+	if !web.beginLogin(r.RemoteAddr, now) {
 		http.Error(w, "try again shortly", http.StatusTooManyRequests)
 		return
 	}
-	web.loginAt = now.Add(2 * time.Second)
-	web.loginMu.Unlock()
+	defer web.endLogin()
 	hash := passwordHash(form.Password, web.Site.Salt)
 	if subtle.ConstantTimeCompare(hash, web.Site.PasswordHash) != 1 {
 		http.Error(w, "invalid credentials", http.StatusUnauthorized)
@@ -135,6 +134,38 @@ func (web *Web) login(w http.ResponseWriter, r *http.Request) {
 		Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode,
 	})
 	web.writeIdentity(w, true)
+}
+
+func (web *Web) beginLogin(remote string, now time.Time) bool {
+	peer, _ := netip.ParseAddrPort(remote)
+	address := peer.Addr().Unmap()
+	web.loginMu.Lock()
+	defer web.loginMu.Unlock()
+	if web.loginActive >= 2 || now.Before(web.loginAt[address]) {
+		return false
+	}
+	if len(web.loginAt) >= 256 {
+		for address, until := range web.loginAt {
+			if !now.Before(until) {
+				delete(web.loginAt, address)
+			}
+		}
+		if len(web.loginAt) >= 256 {
+			return false
+		}
+	}
+	if web.loginAt == nil {
+		web.loginAt = make(map[netip.Addr]time.Time)
+	}
+	web.loginAt[address] = now.Add(2 * time.Second)
+	web.loginActive++
+	return true
+}
+
+func (web *Web) endLogin() {
+	web.loginMu.Lock()
+	defer web.loginMu.Unlock()
+	web.loginActive--
 }
 
 func (web *Web) health(w http.ResponseWriter, r *http.Request) {

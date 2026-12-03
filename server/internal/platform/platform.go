@@ -131,9 +131,13 @@ func ConfigPaths(ctx context.Context) (string, string, error) {
 	if !Debian() {
 		return openwrt.ConfigPaths(ctx)
 	}
+	return debianConfigPaths(ctx, Installed(ctx, "sing-box"))
+}
+
+func debianConfigPaths(ctx context.Context, installed bool) (string, string, error) {
 	const defaultConfig = "/etc/sing-box/config.json"
 	const defaultWorkDir = "/var/lib/sing-box"
-	if !Installed(ctx, "sing-box") {
+	if !installed {
 		return defaultConfig, defaultWorkDir, nil
 	}
 	out, err := Run(ctx, "/usr/bin/systemctl", "show", "--property=ExecStart", "--value", "sing-box.service")
@@ -197,11 +201,11 @@ func Read(ctx context.Context) (core Core, err error) {
 	if !Debian() {
 		return openwrt.Read(ctx)
 	}
-	core.Config, core.WorkDir, err = ConfigPaths(ctx)
+	core.Package = Installed(ctx, "sing-box")
+	core.Config, core.WorkDir, err = debianConfigPaths(ctx, core.Package)
 	if err != nil {
 		return core, err
 	}
-	core.Package = Installed(ctx, "sing-box")
 	if _, err = os.Stat(Binary); errors.Is(err, os.ErrNotExist) {
 		return core, nil
 	}

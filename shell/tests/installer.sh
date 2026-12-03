@@ -35,7 +35,7 @@ cat > "$work/bin/apk" <<'EOF'
 case "$1" in
     --print-arch) printf 'x86_64\n' ;;
     info) [ "$3" = sing-man ] && [ -f "$TEST_ROOT/installed" ] ;;
-    update) : ;;
+    update) printf 'apk update\n' >> "$TEST_ROOT/network" ;;
     add) cp "$4" "$TEST_ROOT/installed" ;;
     *) exit 1 ;;
 esac
@@ -51,7 +51,7 @@ case "$1" in
         if [ -f "$TEST_ROOT/installed" ]; then printf 'Sing Man %s\n' "$(cat "$TEST_ROOT/installed")";
         else printf 'Sing Man 0.1.0-alpha.4\n'; fi ;;
     update) printf '%s\n' "$@" > "$TEST_ROOT/app-update" ;;
-    install-core) [ "$2" = 1.14.7 ] && cmp "$3" "$TEST_ROOT/assets/sing-box_1.14.7_openwrt_x86_64.apk" && touch "$TEST_ROOT/core-installed" ;;
+    install-core) printf '%s\n' "$@" > "$TEST_ROOT/core-installed" ;;
     setup) IFS= read -r password; [ "$password" = fixture-password ] && touch "$TEST_ROOT/config/host.json" ;;
     enable|restart) printf '%s\n' "$1" >> "$TEST_ROOT/service-actions" ;;
     health) test -f "$TEST_ROOT/config/host.json" ;;
@@ -61,6 +61,7 @@ esac
 EOF
 cat > "$work/bin/curl" <<'EOF'
 #!/bin/sh
+printf 'curl\n' >> "$TEST_ROOT/network"
 while [ "$#" -gt 1 ]; do
     case "$1" in -o) target=$2; shift ;; esac
     shift
@@ -74,7 +75,6 @@ case "$1" in
         cp "$TEST_ROOT/stable.json" "$target" ;;
     */releases\?per_page=20) cp "$TEST_ROOT/releases.json" "$target" ;;
     */releases/download/v0.1.0-alpha.10/*.apk) cp "$TEST_ROOT/assets/${1##*/}" "$target" ;;
-    */releases/download/v1.14.7/*) cp "$TEST_ROOT/assets/${1##*/}" "$target" ;;
     *) printf 500; exit 22 ;;
 esac
 printf 200
@@ -93,9 +93,12 @@ EOF
 printf '0.1.0-alpha.3\n' > "$work/installed"
 printf '5\n0\n' | TERM=xterm NO_COLOR=1 script -qec "sh '$work/installer'" /dev/null > "$work/menu"
 grep -Eq '^  Installed app +0\.1\.0-alpha\.3' "$work/menu"
-grep -Eq '^  Installer +0\.1\.0-alpha\.6' "$work/menu"
+grep -Fq "Installer       $(cat shell/installer/VERSION)" "$work/menu"
 grep -Eq '^  Update channel +Stable only' "$work/menu"
 grep -Eq '^  Update channel +Include previews' "$work/menu"
+grep -Fq 'Set up WebUI' "$work/menu"
+grep -Fq 'Reset WebUI password' "$work/menu"
+grep -Fq 'Change WebUI address' "$work/menu"
 if grep -Fq $'\e' "$work/menu"; then exit 1; fi
 rm "$work/installed"
 printf '\nn\n' | script -qec "sh '$work/installer' install" /dev/null > "$work/no-stable"
@@ -115,20 +118,30 @@ sign_asset() {
 }
 
 printf '0.1.0-alpha.10\n' > "$work/assets/sing-man-openwrt-x86_64-0.1.0-alpha.10.apk"
-printf 'fixture-core\n' > "$work/assets/sing-box_1.14.7_openwrt_x86_64.apk"
 sign_asset sing-man-openwrt-x86_64-0.1.0-alpha.10.apk sing-man-openwrt-x86_64.apk x86_64
-sign_asset sing-box_1.14.7_openwrt_x86_64.apk sing-box-openwrt-x86_64 x86_64
-printf '%s\n' fixture-password | sh "$work/installer" install --channel preview --bind 127.0.0.1:8443 --password-stdin
+printf '%s\n' fixture-password | sh "$work/installer" install --channel preview --core-preview --mirror https://relay.example --bind 127.0.0.1:8443 --password-stdin
 cmp "$work/installed" "$work/state/app-current.apk"
-test -f "$work/core-installed"
+diff -u <(printf 'install-core\n--connection\nhttps://relay.example\n--preview\n') "$work/core-installed"
 diff -u <(printf 'enable\nrestart\n') "$work/service-actions"
+cat > "$work/bin/stty" <<'EOF'
+#!/bin/sh
+echo 'OpenWrt setup called external stty' >&2
+exit 1
+EOF
+chmod +x "$work/bin/stty"
+printf 'fixture-password\nfixture-password\n' |
+    script -qec "bash '$work/installer' setup --bind 127.0.0.1:8443" /dev/null > "$work/interactive-setup"
+grep -Fq 'Panel: https://127.0.0.1:8443/' "$work/interactive-setup"
+rm "$work/bin/stty"
 sh "$work/installer" install
 test "$(cat "$work/installed")" = 0.1.0-alpha.10
-sh "$work/installer" install --file "$work/assets/sing-man-openwrt-x86_64-0.1.0-alpha.10.apk"
-cmp "$work/installed" "$work/state/app-current.apk"
 sh "$work/installer" uninstall
 test ! -f "$work/installed"
 test -f "$work/config/host.json"
+rm -f "$work/network"
+sh "$work/installer" install --file "$work/assets/sing-man-openwrt-x86_64-0.1.0-alpha.10.apk"
+cmp "$work/installed" "$work/state/app-current.apk"
+test ! -e "$work/network"
 
 asset="$work/assets/install-sing-man.sh"
 sed "s/^INSTALLER_VERSION=.*/INSTALLER_VERSION='0.1.0-alpha.10'/" "$work/installer" > "$asset"
@@ -143,6 +156,9 @@ if sh "$work/installer" self-update; then
 fi
 cmp "$work/installer" "$work/debian-installer"
 cp "$work/signed-script" "$asset"
+cp "$work/installer" "$work/menu-installer"
+printf '4\n0\n' | script -qec "sh '$work/menu-installer'" /dev/null > "$work/menu-update"
+grep -Eq '^  Installer +0\.1\.0-alpha\.10' "$work/menu-update"
 sh "$work/installer" self-update
 test "$(sh "$work/installer" --version)" = 0.1.0-alpha.10
 sh "$work/installer" self-update | grep -Fq 'No newer script is available in the repository.'
