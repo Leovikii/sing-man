@@ -141,12 +141,12 @@ echo 'OpenWrt setup called external stty' >&2
 exit 1
 EOF
 chmod +x "$work/bin/stty"
-printf '\n\nfixture-password\nfixture-password\n' |
+printf 'n\n\nfixture-password\nfixture-password\n' |
     script -qec "bash '$work/installer' setup" /dev/null > "$work/interactive-setup"
-grep -Fq 'Allow public WebUI access? [y/N]' "$work/interactive-setup"
+grep -Fq 'Allow public WebUI access? [Y/n]' "$work/interactive-setup"
 grep -Fq 'Panel: https://127.0.0.1:8443/' "$work/interactive-setup"
 grep -Fxq '127.0.0.1:8443' "$work/setup"
-printf 'y\n9443\nfixture-password\nfixture-password\n' |
+printf '\n9443\nfixture-password\nfixture-password\n' |
     script -qec "bash '$work/installer' setup" /dev/null > "$work/public-setup"
 grep -Fq 'Panel: https://192.0.2.1:9443/' "$work/public-setup"
 grep -Fxq '[::]:9443' "$work/setup"

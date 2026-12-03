@@ -103,11 +103,11 @@ choose_bind() {
     [ -t 0 ] || die "Set --bind to the management IP and HTTPS port."
     if [ "$action" != listen ]; then
         while :; do
-            printf 'Allow public WebUI access? [y/N] ' >&2
+            printf 'Allow public WebUI access? [Y/n] ' >&2
             IFS= read -r public_access || die "Access selection cancelled."
             case "$public_access" in
-                y|Y|yes|YES) address='::'; break ;;
-                ''|n|N|no|NO) address=127.0.0.1; break ;;
+                ''|y|Y|yes|YES) address='::'; break ;;
+                n|N|no|NO) address=127.0.0.1; break ;;
                 *) printf '%s\n' 'Enter y or n.' >&2 ;;
             esac
         done

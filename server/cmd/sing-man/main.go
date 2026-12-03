@@ -171,7 +171,7 @@ func run(args []string) error {
 	case "setup":
 		options := flag.NewFlagSet("setup", flag.ContinueOnError)
 		options.SetOutput(io.Discard)
-		bind := options.String("bind", "127.0.0.1:8443", "")
+		bind := options.String("bind", "[::]:8443", "")
 		names := options.String("names", "", "")
 		if err := options.Parse(args[1:]); err != nil {
 			return fmt.Errorf("%w\n%s", err, usage)
