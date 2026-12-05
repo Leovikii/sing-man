@@ -90,7 +90,7 @@ type Backend struct {
 	panelHost, panelKey string
 	proxyKey            string
 	app                 *application.App
-	window              *application.WebviewWindow
+	window              atomic.Pointer[application.WebviewWindow]
 	normalWindow        atomic.Pointer[windowPlacement]
 	quit                func()
 	refreshTray         func()
@@ -182,7 +182,21 @@ func (b *Backend) SetPreferences(prefs Preferences) error {
 	return nil
 }
 
-func (b *Backend) Minimize() { b.window.Minimise() }
+func (b *Backend) Minimize() {
+	if window := b.window.Load(); window != nil {
+		window.Minimise()
+	}
+}
+
+func (b *Backend) closeToTray() {
+	application.InvokeAsync(func() {
+		if window := b.window.Load(); window != nil {
+			b.saveWindowPlacement()
+			b.window.Store(nil)
+			window.Close()
+		}
+	})
+}
 
 func (b *Backend) CloseWindow() {
 	b.mu.Lock()
@@ -194,7 +208,7 @@ func (b *Backend) CloseWindow() {
 	case "quit":
 		go b.quit()
 	default:
-		b.window.Hide()
+		b.closeToTray()
 	}
 }
 
@@ -202,7 +216,7 @@ func (b *Backend) ResolveClose(quit bool) {
 	if quit {
 		go b.quit()
 	} else {
-		b.window.Hide()
+		b.closeToTray()
 	}
 }
 

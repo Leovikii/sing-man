@@ -30,7 +30,7 @@ func fitWindowBounds(placement windowPlacement, screen *application.Screen) appl
 	}
 }
 
-func (b *Backend) restoreWindowPlacement(hidden bool) {
+func (b *Backend) restoreWindowPlacement(window *application.WebviewWindow) {
 	data, err := os.ReadFile(filepath.Join(b.dir, windowPlacementFile))
 	if err != nil {
 		return
@@ -50,21 +50,21 @@ func (b *Backend) restoreWindowPlacement(hidden bool) {
 		return
 	}
 	b.normalWindow.Store(&placement)
-	b.window.SetBounds(fitWindowBounds(placement, screen))
-	if placement.Maximised && !hidden {
-		b.window.Maximise()
+	window.SetBounds(fitWindowBounds(placement, screen))
+	if placement.Maximised {
+		window.Maximise()
 	}
 }
 
-func (b *Backend) rememberWindowBounds() {
-	if b.window.IsMinimised() || b.window.IsMaximised() {
+func (b *Backend) rememberWindowBounds(window *application.WebviewWindow) {
+	if window.IsMinimised() || window.IsMaximised() {
 		return
 	}
-	screen, err := b.window.GetScreen()
+	screen, err := window.GetScreen()
 	if err != nil || screen == nil {
 		return
 	}
-	bounds := b.window.Bounds()
+	bounds := window.Bounds()
 	if bounds.Width <= 0 || bounds.Height <= 0 {
 		return
 	}
@@ -74,11 +74,15 @@ func (b *Backend) rememberWindowBounds() {
 }
 
 func (b *Backend) saveWindowPlacement() {
-	b.rememberWindowBounds()
+	window := b.window.Load()
+	if window == nil {
+		return
+	}
+	b.rememberWindowBounds(window)
 	if normal := b.normalWindow.Load(); normal != nil {
 		placement := *normal
-		if !b.window.IsMinimised() {
-			placement.Maximised = b.window.IsMaximised()
+		if !window.IsMinimised() {
+			placement.Maximised = window.IsMaximised()
 		}
 		if err := b.save(windowPlacementFile, placement); err != nil {
 			b.app.Logger.Warn("could not save window placement", "error", err)

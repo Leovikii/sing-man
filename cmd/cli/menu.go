@@ -115,6 +115,21 @@ func (c console) menu(title, back string, items func() []menuItem) error {
 	}
 }
 
+func currentValue(label, value string) string {
+	t := menuTranslation()
+	return fmt.Sprintf("%s [%s]", t(label), t(value))
+}
+
+func toggleValue(on bool, err error) string {
+	if err != nil {
+		return "Could not read status"
+	}
+	if on {
+		return "On"
+	}
+	return "Off"
+}
+
 func selectOnce(action func() error) func() error {
 	return func() error {
 		if err := action(); err != nil {
@@ -144,13 +159,18 @@ func (c console) confirm(action func() error) func() error {
 
 func (c console) mainMenu() error {
 	err := c.menu("Sing Man", "Exit", func() []menuItem {
+		preferences, err := readPreferences()
+		language := map[string]string{"system": "Follow system", "en": "English", "zh-Hans": "简体中文"}[preferences.Language]
+		if err != nil || language == "" {
+			language = "Could not read status"
+		}
 		return []menuItem{
 			{"Service status", cliAction("status")},
 			{"Program management", c.programMenu},
-			{"Kernel management", c.kernelMenu},
+			{"Kernel", c.kernelMenu},
 			{"Configuration management", c.configurationMenu},
 			{"WebUI management", c.webUIMenu},
-			{"Language", c.languageMenu},
+			{currentValue("Language", language), c.languageMenu},
 		}
 	})
 	if errors.Is(err, io.EOF) {
@@ -161,9 +181,14 @@ func (c console) mainMenu() error {
 
 func (c console) languageMenu() error {
 	return c.menu("Choose a language", "Back", func() []menuItem {
+		current, readErr := readPreferences()
 		var items []menuItem
 		for _, option := range [][2]string{{"Follow system", "system"}, {"English", "en"}, {"简体中文", "zh-Hans"}} {
-			items = append(items, menuItem{option[0], func() error {
+			name := option[0]
+			if readErr == nil && current.Language == option[1] {
+				name = menuTranslation()(name) + " ✓"
+			}
+			items = append(items, menuItem{name, func() error {
 				prefs, err := readPreferences()
 				if err != nil {
 					return err
@@ -232,16 +257,17 @@ func (c console) programMenu() error {
 			{"Check for updates", updateMenuAction("checkUpdate", "app")},
 			{"Install update", c.confirm(updateMenuAction("installUpdate", "app"))},
 			{"Update status", cliAction("update-status", "app")},
-			{"Include Sing Man prereleases", c.chooseSetting("Include Sing Man prereleases", preview, manager.Command{Kind: "setUpdatePreview", Target: "app"})},
+			{currentValue("Include Sing Man prereleases", toggleValue(preview, nil)), c.chooseSetting("Include Sing Man prereleases", preview, manager.Command{Kind: "setUpdatePreview", Target: "app"})},
 			{"Uninstall Sing Man", c.confirm(cliAction("uninstall"))},
 		}
 	})
 }
 
 func (c console) kernelMenu() error {
-	return c.menu("Kernel management", "Back", func() []menuItem {
+	return c.menu("Kernel", "Back", func() []menuItem {
 		preview, direct := manager.UpdateOptions("core")
-		state, _ := manager.LocalState()
+		state, err := manager.LocalState()
+		boot := state.Boot != nil && *state.Boot
 		return []menuItem{
 			{"Install sing-box", updateMenuAction("installUpdate", "core")},
 			{"Manage existing sing-box", cliAction("core", "adopt")},
@@ -250,10 +276,10 @@ func (c console) kernelMenu() error {
 			{"Check for updates", updateMenuAction("checkUpdate", "core")},
 			{"Install update", c.confirm(updateMenuAction("installUpdate", "core"))},
 			{"Uninstall sing-box", c.confirm(cliCommand(manager.Command{Kind: "removeCore"}))},
-			{"Run at startup", c.chooseSetting("Run at startup", state.Boot != nil && *state.Boot, manager.Command{Kind: "saveSettings", Value: "boot"})},
-			{"Startup delay", c.chooseSetting("Startup delay", state.Delayed, manager.Command{Kind: "saveSettings", Value: "delay"})},
-			{"Download acceleration", c.chooseSetting("Download acceleration", !direct, manager.Command{Kind: "setCoreDirect"})},
-			{"Include sing-box prereleases", c.chooseSetting("Include sing-box prereleases", preview, manager.Command{Kind: "setUpdatePreview", Target: "core"})},
+			{currentValue("Run at startup", toggleValue(boot, err)), c.chooseSetting("Run at startup", boot, manager.Command{Kind: "saveSettings", Value: "boot"})},
+			{currentValue("Startup delay", toggleValue(state.Delayed, err)), c.chooseSetting("Startup delay", state.Delayed, manager.Command{Kind: "saveSettings", Value: "delay"})},
+			{currentValue("Download acceleration", toggleValue(!direct, nil)), c.chooseSetting("Download acceleration", !direct, manager.Command{Kind: "setCoreDirect"})},
+			{currentValue("Include sing-box prereleases", toggleValue(preview, nil)), c.chooseSetting("Include sing-box prereleases", preview, manager.Command{Kind: "setUpdatePreview", Target: "core"})},
 			{"Update status", cliAction("update-status", "core")},
 		}
 	})
@@ -297,6 +323,17 @@ func (c console) editProfile(id string) error {
 
 func (c console) configurationMenu() error {
 	return c.menu("Configuration management", "Back", func() []menuItem {
+		state, err := manager.LocalState()
+		name := "No profiles"
+		if err != nil {
+			name = "Could not read status"
+		}
+		for _, profile := range state.Profiles {
+			if profile.ID == state.ActiveProfileID {
+				name = profile.Name
+				break
+			}
+		}
 		items := []menuItem{
 			{"New profile", func() error { return c.editProfile("") }},
 			{"Import configuration", func() error {
@@ -306,7 +343,7 @@ func (c console) configurationMenu() error {
 				}
 				return run([]string{"config", "import", path})
 			}},
-			{"Choose a profile", func() error {
+			{currentValue("Choose a profile", name), func() error {
 				return c.profileChoice("Choose a profile", func(id string) error { return cliCommand(manager.Command{Kind: "selectProfile", ID: id})() })
 			}},
 			{"Edit profile", func() error { return c.profileChoice("Edit profile", c.editProfile) }},
@@ -330,7 +367,8 @@ func (c console) configurationMenu() error {
 			}},
 		}
 		if manager.WebUIEnabled() {
-			items = append(items, menuItem{"Config override", c.overrideMenu})
+			enabled, err := manager.OverridesEnabled()
+			items = append(items, menuItem{currentValue("Config override", toggleValue(enabled, err)), c.overrideMenu})
 		}
 		return items
 	})
@@ -338,21 +376,27 @@ func (c console) configurationMenu() error {
 
 func (c console) overrideMenu() error {
 	return c.menu("Config override", "Back", func() []menuItem {
-		enabled, ports, logs, _ := manager.AvailableOverrides(context.Background())
-		items := []menuItem{{"Config override", c.chooseSetting("Config override", enabled, manager.Command{Kind: "setConfigOverrides"})}}
-		if ports {
-			items = append(items, menuItem{"Proxy all ports", func() error {
+		state, err := manager.ReadOverrideSettings(context.Background())
+		items := []menuItem{{currentValue("Config override", toggleValue(state.Enabled, err)), c.chooseSetting("Config override", state.Enabled, manager.Command{Kind: "setConfigOverrides"})}}
+		selected := func(label string, active bool) string {
+			if active {
+				return menuTranslation()(label) + " ✓"
+			}
+			return label
+		}
+		if state.Ports {
+			items = append(items, menuItem{currentValue("Proxy all ports", toggleValue(state.AllPorts, nil)), func() error {
 				return c.menu("Proxy all ports", "Back", func() []menuItem {
-					return []menuItem{{"On", cliAction("override", "ports", "all")}, {"Use configuration", cliAction("override", "ports", "config")}}
+					return []menuItem{{selected("On", state.AllPorts), selectOnce(cliAction("override", "ports", "all"))}, {selected("Off", !state.AllPorts), selectOnce(cliAction("override", "ports", "config"))}}
 				})
 			}})
 		}
-		if logs {
-			items = append(items, menuItem{"Log level", func() error {
+		if state.Logs {
+			items = append(items, menuItem{currentValue("Log level", displayLogLevel(state.LogLevel)), func() error {
 				return c.menu("Log level", "Back", func() []menuItem {
-					levels := []menuItem{{"Use configuration", cliAction("override", "log", "default")}}
+					levels := []menuItem{{selected("Default", state.LogLevel == ""), selectOnce(cliAction("override", "log", "default"))}}
 					for _, level := range []string{"trace", "debug", "info", "warn", "error", "fatal", "panic"} {
-						levels = append(levels, menuItem{level, cliAction("override", "log", level)})
+						levels = append(levels, menuItem{selected(level, level == state.LogLevel), selectOnce(cliAction("override", "log", level))})
 					}
 					return levels
 				})
@@ -360,6 +404,13 @@ func (c console) overrideMenu() error {
 		}
 		return items
 	})
+}
+
+func displayLogLevel(level string) string {
+	if level == "" {
+		return "Default"
+	}
+	return level
 }
 
 func currentWebUIBind() string {
@@ -376,8 +427,12 @@ func currentWebUIBind() string {
 
 func (c console) webUIMenu() error {
 	return c.menu("WebUI management", "Back", func() []menuItem {
+		host, port, err := net.SplitHostPort(currentWebUIBind())
+		if err != nil {
+			host, port = "Could not read status", "Could not read status"
+		}
 		return []menuItem{
-			{"Service status", func() error {
+			{currentValue("Service status", toggleValue(manager.WebUIEnabled(), nil)), func() error {
 				fmt.Println(currentWebUIBind())
 				if manager.WebUIEnabled() {
 					site, err := store.Read[server.Site](filepath.Join(manager.ConfigDir, "host.json"))
@@ -391,8 +446,8 @@ func (c console) webUIMenu() error {
 				return run([]string{"status"})
 			}},
 			{"Enable WebUI", cliAction("init", "--webui=true")}, {"Disable WebUI", cliAction("init", "--webui=false")},
-			{"Listen address", func() error { return c.editListener(true) }},
-			{"Listen port", func() error { return c.editListener(false) }},
+			{currentValue("Listen address", host), func() error { return c.editListener(true) }},
+			{currentValue("Listen port", port), func() error { return c.editListener(false) }},
 			{"Reset WebUI password", func() error {
 				terminal, _ := unix.IoctlGetTermios(int(os.Stdin.Fd()), unix.TCGETS)
 				password, err := promptPassword(c.input, terminal)

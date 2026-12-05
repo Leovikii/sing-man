@@ -153,7 +153,6 @@ button.ui-icon-button.ui-icon-button {
 .version-summary { display: flex; flex-wrap: wrap; align-content: center; align-items: baseline; gap: var(--ui-gap-compact) var(--ui-gap); min-block-size: var(--ui-control); }
 .version-summary > .setting-label { color: var(--colorNeutralForeground1); }
 .version-announcement, .profile-update-announcement { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.version-error { color: var(--colorPaletteRedForeground1); }
 .version-action { display: flex; align-items: stretch; justify-content: flex-end; gap: var(--ui-gap-compact); max-inline-size: 100%; margin-inline-start: auto; }
 .version-action > .fui-Button { max-inline-size: 100%; }
 .version-action > .update-check-button.update-check-button { inline-size: 8.5rem; min-inline-size: var(--ui-control); }

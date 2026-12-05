@@ -64,6 +64,8 @@ $version = (Get-Content -Raw VERSION).Trim()
 
 #### 安装包
 
+双击 Windows 安装包后立即按每用户默认路径 `%LOCALAPPDATA%\Programs\Sing Man` 安装并显示进度。安装完成后启动 Sing Man 并关闭安装窗口。验收成功流程无需点击、目录固定、原位升级及数据保留。
+
 Windows 安装包不得捆绑 WebView2 运行库或引导程序。NSIS 复用系统已有 WebView2，缺失时从 Microsoft 下载安装并检查注册结果。下载或安装失败时显示联网要求并允许重试。验收已有运行库的断网安装，以及无运行库的联网首装。卸载前等待程序退出以清理内核和代理，保留共享 WebView2。重装原位替换，升级及被动卸载保留数据，交互卸载可取消数据清理。更新上游 NSIS 模板时保留 MIT / Apache-2.0 许可与版权头。 [Alpha 7 模板](https://github.com/Leovikii/sing-man/blob/v0.1.0-alpha.7/desktop/src-tauri/nsis/installer.nsi) · [上游](https://github.com/tauri-apps/tauri/blob/tauri-bundler-v2.9.4/crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi)
 
 安装器、卸载器及主程序共用 Sing Man 品牌 ICO。交互卸载在确认页默认勾选清理 Sing Man 本地数据，可取消勾选。静默卸载和原位升级保留数据。 [Windows 实施方案](ALPHA_8_PLAN.md#windows-安装与平台能力补齐)

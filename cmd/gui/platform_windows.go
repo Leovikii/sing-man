@@ -171,7 +171,11 @@ func (b *Backend) SetWindowTheme(mode string, dark bool) error {
 	if dark {
 		color = 1
 	}
-	hwnd := b.window.NativeWindow()
+	window := b.window.Load()
+	if window == nil {
+		return errors.New("window is unavailable")
+	}
+	hwnd := window.NativeWindow()
 	if hwnd == nil {
 		return errors.New("window is unavailable")
 	}

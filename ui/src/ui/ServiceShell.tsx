@@ -33,7 +33,7 @@ export function ServiceWindow({ controls, chrome, caption, dashboard, tab, onTab
   onTab(tab: SettingsTab | null): void
   settingsNotice?: ReactNode
   settingsContent(tab: SettingsTab): ReactNode
-  notification?: { message: string; intent: 'error' | 'success'; onDismiss(): void }
+  notification?: { message: string; intent: 'error' | 'success'; timeout?: number; onDismiss(): void }
   announceProfileUpdate?: boolean
   children?: ReactNode
 }) {
@@ -60,13 +60,13 @@ function ProfileUpdateAnnouncement({ state, running, announceFailure = false }: 
   return <span className="profile-update-announcement" role="status">{message && t(message)}</span>
 }
 
-function ServiceNotification({ notification }: { notification?: { message: string; intent: 'error' | 'success'; onDismiss(): void } }) {
+function ServiceNotification({ notification }: { notification?: { message: string; intent: 'error' | 'success'; timeout?: number; onDismiss(): void } }) {
   const { t } = useLanguage()
   const toasterId = useId()
   const id = useRef<string | null>(null)
   const sequence = useRef(0)
   const { dispatchToast, updateToast, dismissToast } = useToastController(toasterId)
-  const { message, intent, onDismiss } = notification ?? {}
+  const { message, intent, timeout, onDismiss } = notification ?? {}
   useEffect(() => {
     if (!message || !intent) {
       if (id.current) dismissToast(id.current)
@@ -81,12 +81,19 @@ function ServiceNotification({ notification }: { notification?: { message: strin
       </ToastTitle>
       <ToastBody className="app-toast-body" tabIndex={0} aria-label={intent === 'error' ? t('Error details') : undefined}>{t(message)}</ToastBody>
     </Toast>
-    if (id.current) updateToast({ toastId: id.current, content, intent })
+    const options = { intent, timeout: timeout ?? (intent === 'error' ? -1 : 3000),
+      onStatusChange: timeout === undefined ? undefined : (_, data) => {
+        if (data.status === 'dismissed' && data.toastId === id.current) {
+          id.current = null
+          onDismiss?.()
+        }
+      } } satisfies Parameters<typeof dispatchToast>[1]
+    if (id.current) updateToast({ toastId: id.current, content, ...options })
     else {
       id.current = toasterId + '-' + ++sequence.current
-      dispatchToast(content, { toastId: id.current, intent, timeout: intent === 'error' ? -1 : 3000 })
+      dispatchToast(content, { toastId: id.current, ...options })
     }
-  }, [message, intent, onDismiss, toasterId, dispatchToast, updateToast, dismissToast, t])
+  }, [message, intent, timeout, onDismiss, toasterId, dispatchToast, updateToast, dismissToast, t])
   return <Toaster toasterId={toasterId} position="bottom" limit={1} offset={{ vertical: 16 }} style={{ width: 'min(360px, calc(100vw - 32px))' }} />
 }
 
@@ -439,8 +446,14 @@ export function ServiceDashboard({ panel, active, status, action, notice, preser
 }) {
   const { t } = useLanguage()
   const ready = panel.state === 'ready' ? panel : null
+  const lastReady = useRef<typeof ready>(null)
+  useLayoutEffect(() => {
+    if (ready) lastReady.current = ready
+    else if (!preservePanel && (status.state === 'stopped' || panel.state === 'unavailable' || panel.state === 'disabled')) lastReady.current = null
+  }, [ready, preservePanel, status.state, panel.state])
+  const retained = ready ?? ((preservePanel || status.state === 'running' && (panel.state === 'loading' || panel.state === 'downloading')) ? lastReady.current : null)
   const transitioning = status.operation === 'starting' || status.operation === 'stopping' || status.operation === 'restarting'
-  if ((preservePanel && ready) || (status.state === 'running' && !transitioning)) {
+  if ((preservePanel && retained) || (status.state === 'running' && !transitioning)) {
     const loading = panel.state === 'loading' || panel.state === 'downloading'
     const retryDownload = panel.state === 'unavailable' && panel.reason === 'download' && onRetryDownload
     const retry = panel.state === 'unavailable' && (retryDownload || onRetry)
@@ -448,7 +461,7 @@ export function ServiceDashboard({ panel, active, status, action, notice, preser
     const message = panel.state === 'unavailable' && panel.reason
       ? dashboardErrors[panel.reason]
       : dashboardMessages[panel.state]
-    return <DashboardPanel active={active} url={ready?.url ?? null} session={ready?.session} loading={loading} notice={notice}
+    return <DashboardPanel active={active} url={retained?.url ?? null} session={retained?.session} loading={loading} notice={notice}
       message={t(message)}
       action={(retry || canOpen) && <div className="service-settings-actions">
         {retry && <Button appearance="primary" onClick={retry}>{t(retryDownload ? 'Restart and retry' : 'Check again')}</Button>}
@@ -474,11 +487,13 @@ export function DashboardPanel({ url, session, active, loading, message, descrip
   notice?: ReactNode
 }) {
   const { t } = useLanguage()
+  const visited = useRef(false)
+  useLayoutEffect(() => { if (active && url) visited.current = true }, [active, url])
   return <section className="service-dashboard" hidden={!active} aria-label={t("sing-box dashboard")}>
     {notice && <div className="service-dashboard-chrome">
       <div className="service-inline-status">{notice}</div>
     </div>}
-    {url ? <DashboardFrame key={`${url}:${session ?? ''}`} url={url} />
+    {url && (active || visited.current) ? <DashboardFrame key={`${url}:${session ?? ''}`} url={url} />
       : <DashboardPlaceholder loading={loading} message={message} description={description} action={action} />}
   </section>
 }

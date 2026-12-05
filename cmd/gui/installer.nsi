@@ -18,7 +18,6 @@ Var RemoveData
 Name "Sing Man"
 OutFile "${INSTALLER_OUTPUT}"
 InstallDir "$LOCALAPPDATA\Programs\${REGISTRATION_NAME}"
-InstallDirRegKey HKCU "${UNINSTALL_KEY}" "InstallLocation"
 !define MUI_ICON "assets\sing-man.ico"
 !define MUI_UNICON "assets\sing-man.ico"
 VIProductVersion "${NUMERIC_VERSION}.0"
@@ -29,7 +28,6 @@ VIAddVersionKey "ProductVersion" "${PRODUCT_VERSION}"
 VIAddVersionKey "LegalCopyright" "Sing Man contributors"
 ShowInstDetails show
 
-!insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 UninstPage custom un.Confirm un.SaveOptions
 !insertmacro MUI_UNPAGE_INSTFILES
@@ -54,6 +52,7 @@ LangString UninstallFailed ${LANG_ENGLISH} "Could not complete the uninstall. Ex
 LangString UninstallFailed ${LANG_SIMPCHINESE} "无法完成卸载。请退出 Sing Man 后重试。"
 
 Function .onInit
+  StrCpy $INSTDIR "$LOCALAPPDATA\Programs\${REGISTRATION_NAME}"
   ${GetParameters} $0
   ClearErrors
   ${GetOptions} $0 "/UPDATE" $1

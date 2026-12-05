@@ -114,7 +114,7 @@ export function VersionRow({ label, version, update, unavailableReason, actions 
   return <div className="setting-row version-row">
     <div className="version-details" id={statusId}>
       <div className="version-summary"><span className="setting-label">{label}</span><span>{version ?? '—'}</span></div>
-      <span role="status" className={!status || working || latest || remoteVersion ? 'version-announcement' : failure ? 'version-error' : undefined}>
+      <span className={!status || working || latest || remoteVersion || failure ? 'version-announcement' : undefined} role={failure ? undefined : 'status'}>
         {status}{remoteVersion && ` · ${remoteVersion}`}
       </span>
       {checkAgain && <span id={`${statusId}-check`} hidden>{checkAgain}</span>}

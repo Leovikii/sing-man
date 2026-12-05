@@ -98,6 +98,7 @@ export interface FrontendHost {
   windowControls?: {
     minimize(): Promise<void>
     close(): Promise<void>
+    onNativeClose?(listener: () => void): () => void
     onCloseRequest?(listener: () => void): () => void
     resolveClose?(quit: boolean): Promise<void>
   }

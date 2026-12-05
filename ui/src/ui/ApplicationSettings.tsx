@@ -20,7 +20,7 @@ export function ApplicationSettings({ appearance, onOpenRepository, ...settings 
   const { t } = useLanguage()
   const repository = 'https://github.com/Leovikii/sing-man'
   return <SettingsLayout {...settings} labels={{ about: t('About'), platform: t('Platform'), appVersion: t('App version'),
-    core: t('Kernel version'), coreManagement: t('Kernel management'), general: t('General'), appearance: t('Appearance') }}
+    core: t('Kernel version'), coreManagement: t('Kernel'), general: t('General'), appearance: t('Appearance') }}
     aboutAction={<Button as="a" href={repository} target="_blank" rel="noopener noreferrer" appearance="secondary" size="small"
       icon={<span className="github-icon" aria-hidden="true" />} aria-label={t('GitHub repository')}
       onClick={event => { if (onOpenRepository) { event.preventDefault(); onOpenRepository(repository) } }}>GitHub</Button>}

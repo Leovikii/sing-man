@@ -1,7 +1,9 @@
 {
   "Service status": "服务状态",
   "Program management": "程序本体管理",
-  "Kernel management": "内核管理",
+  "Kernel": "内核",
+  "Could not read status": "无法读取",
+  "Default": "默认",
   "Configuration management": "配置管理",
   "WebUI management": "WebUI 管理",
   "Language": "界面语言",

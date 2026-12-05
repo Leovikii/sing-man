@@ -46,6 +46,7 @@ const client: FrontendHost = {
   windowControls: {
     minimize: () => call('Minimize'),
     close: () => call('CloseWindow'),
+    onNativeClose: listener => runtime.Events.On('sing-man:window-close-request', listener),
     onCloseRequest: listener => runtime.Events.On('sing-man:close', listener),
     resolveClose: quit => call('ResolveClose', quit),
   },

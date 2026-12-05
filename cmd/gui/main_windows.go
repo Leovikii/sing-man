@@ -77,14 +77,18 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "--start-core" && !startElevated {
 		log.Fatal("elevated launch requires the same Windows user")
 	}
-	name, _ := windows.UTF16PtrFromString(`Local\SingMan-` + user)
+	instance := user
+	if port, ok := strings.CutPrefix(browserTestArg, "--remote-debugging-port="); ok {
+		instance += "-qa-" + port
+	}
+	name, _ := windows.UTF16PtrFromString(`Local\SingMan-` + instance)
 	lock, err := windows.CreateMutex(nil, false, name)
 	if lock == 0 {
 		log.Fatal(err)
 	}
 	defer windows.CloseHandle(lock)
 	if len(os.Args) == 2 && (os.Args[1] == "--request-quit" || os.Args[1] == "--prepare-uninstall") {
-		if err := requestQuit(lock, user); err != nil {
+		if err := requestQuit(lock, instance); err != nil {
 			log.Fatal(err)
 		}
 		if os.Args[1] == "--prepare-uninstall" {
@@ -106,7 +110,7 @@ func main() {
 	status, err := windows.WaitForSingleObject(lock, timeout)
 	if err != nil || (status != windows.WAIT_OBJECT_0 && status != windows.WAIT_ABANDONED) {
 		if !startElevated {
-			signalWindow(user, "show")
+			signalWindow(instance, "show")
 		}
 		return
 	}
@@ -129,7 +133,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	windowOptions := application.WindowsOptions{WebviewUserDataPath: filepath.Join(backend.dir, "webview")}
+	windowOptions := application.WindowsOptions{WebviewUserDataPath: filepath.Join(backend.dir, "webview"), DisableQuitOnLastWindowClosed: true}
 	if browserTestArg != "" {
 		windowOptions.AdditionalBrowserArgs = []string{browserTestArg}
 	}
@@ -143,30 +147,57 @@ func main() {
 	})
 	backend.app = app
 	autostart := len(os.Args) == 2 && os.Args[1] == "--autostart"
-	backend.window = app.Window.NewWithOptions(application.WebviewWindowOptions{
-		Title: "Sing Man", Width: 1040, Height: 720, MinWidth: 320, MinHeight: 350, Frameless: true,
-		Hidden:         autostart,
-		BackgroundType: application.BackgroundTypeTranslucent,
-		Windows:        application.WindowsWindow{BackdropType: application.Mica},
-	})
 	var quitting atomic.Bool
 	backend.quit = func() {
 		if quitting.Swap(true) {
 			return
 		}
-		backend.saveWindowPlacement()
+		application.InvokeSync(backend.saveWindowPlacement)
 		app.Quit()
 	}
-	backend.window.RegisterHook(events.Common.WindowClosing, func(event *application.WindowEvent) {
-		if !quitting.Load() {
-			event.Cancel()
-			backend.CloseWindow()
-		}
-	})
+	show := func() {
+		application.InvokeAsync(func() {
+			if quitting.Load() {
+				return
+			}
+			if window := backend.window.Load(); window != nil {
+				window.UnMinimise()
+				window.Show()
+				window.Focus()
+				return
+			}
+			window := app.Window.NewWithOptions(application.WebviewWindowOptions{
+				Title: "Sing Man", Width: 1040, Height: 720, MinWidth: 320, MinHeight: 350, Frameless: true,
+				BackgroundType: application.BackgroundTypeTranslucent,
+				Windows:        application.WindowsWindow{BackdropType: application.Mica},
+			})
+			backend.window.Store(window)
+			window.RegisterHook(events.Common.WindowClosing, func(event *application.WindowEvent) {
+				if !quitting.Load() && backend.window.Load() == window {
+					event.Cancel()
+					app.Event.Emit("sing-man:window-close-request")
+				}
+			})
+			var ready atomic.Bool
+			rememberBounds := func(*application.WindowEvent) {
+				if ready.Load() && backend.window.Load() == window && !quitting.Load() {
+					backend.rememberWindowBounds(window)
+				}
+			}
+			window.OnWindowEvent(events.Common.WindowDidMove, rememberBounds)
+			window.OnWindowEvent(events.Common.WindowDidResize, rememberBounds)
+			window.OnWindowEvent(events.Common.WindowRuntimeReady, func(event *application.WindowEvent) {
+				if backend.window.Load() == window {
+					backend.restoreWindowPlacement(window)
+					ready.Store(true)
+					rememberBounds(event)
+				}
+			})
+		})
+	}
 	tray := app.SystemTray.New()
 	tray.SetTooltip("Sing Man")
 	tray.SetIcon(trayStoppedIcon)
-	show := func() { backend.window.UnMinimise(); backend.window.Show(); backend.window.Focus() }
 	tray.OnClick(show)
 	menu := app.Menu.New()
 	menu.Add("Sing Man").OnClick(func(*application.Context) { show() })
@@ -247,26 +278,15 @@ func main() {
 	}
 	updateTray()
 	backend.refreshTray = func() { application.InvokeAsync(updateTray) }
-	stopMonitor, err := monitorWindow(user, show, backend.quit)
+	stopMonitor, err := monitorWindow(instance, show, backend.quit)
 	if err != nil {
 		log.Fatal(err)
 	}
 	defer stopMonitor()
-	var started atomic.Bool
-	rememberBounds := func(*application.WindowEvent) {
-		if started.Load() && !quitting.Load() {
-			backend.rememberWindowBounds()
+	app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
+		if !autostart {
+			show()
 		}
-	}
-	backend.window.OnWindowEvent(events.Common.WindowDidMove, rememberBounds)
-	backend.window.OnWindowEvent(events.Common.WindowDidResize, rememberBounds)
-	backend.window.OnWindowEvent(events.Common.WindowRuntimeReady, func(*application.WindowEvent) {
-		if started.Swap(true) {
-			return
-		}
-		backend.refreshTray()
-		backend.restoreWindowPlacement(autostart)
-		backend.rememberWindowBounds()
 		if startElevated {
 			go backend.Execute(Command{Kind: "start"})
 		} else {

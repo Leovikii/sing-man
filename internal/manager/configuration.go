@@ -247,28 +247,36 @@ func overrideAvailability(raw []byte) (ports, logs bool) {
 	return portsErr == nil, logErr == nil
 }
 
-func AvailableOverrides(ctx context.Context) (enabled, ports, logs bool, err error) {
+type OverrideSettings struct {
+	Enabled, Ports, Logs, AllPorts bool
+	LogLevel                       string
+}
+
+func ReadOverrideSettings(ctx context.Context) (result OverrideSettings, err error) {
 	if !WebUIEnabled() {
-		return false, false, false, nil
+		return result, nil
 	}
 	state, err := readState()
+	result.Enabled = state.Overrides
 	if err != nil || !state.Overrides || !state.Adopted {
-		return state.Overrides, false, false, err
+		return result, err
 	}
 	core, err := platform.Read(ctx)
 	if err != nil || !core.Package {
-		return state.Overrides, false, false, err
+		return result, err
 	}
 	current, err := readConfig(core.Config)
 	if err != nil || state.Hash != configDigest(current) {
-		return state.Overrides, false, false, err
+		return result, err
 	}
-	cache, err := loadProfileCache(state.ActiveProfileID)
+	active, _ := state.profile(state.ActiveProfileID)
+	cache, err := loadProfileCache(active.ID)
 	if err != nil || cache.Raw == nil {
-		return state.Overrides, false, false, err
+		return result, err
 	}
-	ports, logs = overrideAvailability(cache.Raw)
-	return state.Overrides, ports, logs, nil
+	result.Ports, result.Logs = overrideAvailability(cache.Raw)
+	result.AllPorts, result.LogLevel = active.AllPorts, active.LogLevel
+	return result, nil
 }
 
 // SetOverridesLocked requires the caller to hold the device lock.
