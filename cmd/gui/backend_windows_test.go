@@ -220,6 +220,18 @@ func TestDesktopCoreLifecycle(t *testing.T) {
 	if result := execute(Command{Kind: "removeCore"}); result["status"] != "coreMissing" || result["activeProfileId"] == nil {
 		t.Fatalf("kernel removal should keep the profile: %v", result)
 	}
+	if err := os.MkdirAll(filepath.Dir(b.executable()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(b.executable(), data, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	b.action.Lock()
+	err = b.startCore(context.Background(), coreCandidate{data: []byte("{broken")})
+	b.action.Unlock()
+	if err == nil || !strings.Contains(err.Error(), "FATAL") {
+		t.Fatalf("expected the immediate exit diagnostic, got %v", err)
+	}
 }
 func TestUWPChangesPreserveOtherApps(t *testing.T) {
 	apps := []UWPApp{

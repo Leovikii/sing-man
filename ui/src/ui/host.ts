@@ -91,6 +91,7 @@ export interface FrontendHost {
   execute(command: HostCommand, signal: AbortSignal): Promise<HostSnapshot>
   readConfiguration(profileId: string | null, signal: AbortSignal): Promise<ConfigurationPreview | null>
   subscribe?(invalidate: () => void): () => void
+  takeUpdateRollback?(): Promise<boolean>
   loopbackExemptions?: {
     read(): Promise<LoopbackApp[]>
     save(changes: LoopbackChange[]): Promise<void>

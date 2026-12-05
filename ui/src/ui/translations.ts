@@ -122,6 +122,7 @@ const chinese: Readonly<Record<string, string>> = {
   "Program updates require a release public key.": "应用更新需要发布公钥",
   "Update check failed": "检查更新失败",
   "Update failed": "更新失败",
+  "The application update failed. The previous version has been restored.": "程序更新失败，已恢复上一版本。",
   "Installing…": "安装中…",
   "Sing Man will restart after the update.": "更新后将重启 Sing Man",
   "Release notes unavailable": "暂无更新说明",

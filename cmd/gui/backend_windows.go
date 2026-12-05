@@ -91,6 +91,10 @@ type Backend struct {
 	proxyKey            string
 	app                 *application.App
 	window              atomic.Pointer[application.WebviewWindow]
+	windowClosing       atomic.Bool
+	updateRolledBack    atomic.Bool
+	reopenWindow        bool // Main thread.
+	showWindow          func()
 	normalWindow        atomic.Pointer[windowPlacement]
 	quit                func()
 	refreshTray         func()
@@ -128,6 +132,7 @@ func newBackend(dir string) (*Backend, error) {
 	if executable, err := os.Executable(); err == nil {
 		if err := os.Remove(filepath.Join(filepath.Dir(executable), "sing-man-update-failed")); err == nil {
 			b.updates["app"] = map[string]any{"state": "installError", "error": "The application update failed. The previous version has been restored."}
+			b.updateRolledBack.Store(true)
 		}
 	}
 	b.context, b.cancel = context.WithCancel(context.Background())
@@ -156,6 +161,8 @@ func (b *Backend) save(name string, value any) error {
 }
 
 func (b *Backend) Version() string { return version }
+
+func (b *Backend) TakeUpdateRollback() bool { return b.updateRolledBack.Swap(false) }
 
 func (b *Backend) Preferences() Preferences {
 	b.mu.Lock()
@@ -190,11 +197,35 @@ func (b *Backend) Minimize() {
 
 func (b *Backend) closeToTray() {
 	application.InvokeAsync(func() {
-		if window := b.window.Load(); window != nil {
-			b.saveWindowPlacement()
-			b.window.Store(nil)
-			window.Close()
+		window := b.window.Load()
+		if window == nil || b.windowClosing.Swap(true) {
+			return
 		}
+		b.saveWindowPlacement()
+		window.Close()
+		go func() {
+			// Wails removes the window from its registry after closing the native window.
+			ticker := time.NewTicker(20 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				if _, exists := b.app.Window.GetByID(window.ID()); !exists {
+					application.InvokeAsync(func() {
+						b.window.Store(nil)
+						b.windowClosing.Store(false)
+						if b.reopenWindow {
+							b.reopenWindow = false
+							b.showWindow()
+						}
+					})
+					return
+				}
+				select {
+				case <-b.context.Done():
+					return
+				case <-ticker.C:
+				}
+			}
+		}()
 	})
 }
 

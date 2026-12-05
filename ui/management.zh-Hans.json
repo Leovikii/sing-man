@@ -52,6 +52,8 @@
   "New WebUI password: ": "新的 WebUI 密码：",
   "Confirm new password: ": "确认新密码：",
   "WebUI password: %s\n": "WebUI 密码：%s\n",
+  "WebUI address: %s": "WebUI 地址：%s",
+  "WebUI credentials already exist. Reset them with 'sing-man passwd'.": "WebUI 已有密码。可运行 sing-man passwd 重置密码。",
   "No saved configuration": "没有已保存的配置",
   "Choose a language": "选择语言",
   "Follow system": "跟随系统",

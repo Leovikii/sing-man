@@ -28,6 +28,7 @@ const client: FrontendHost = {
   },
   read: signal => checked(signal, () => call('Snapshot')),
   execute: (command, signal) => checked(signal, () => call('Execute', command)),
+  takeUpdateRollback: () => call('TakeUpdateRollback'),
   readConfiguration: (id, signal) => checked(signal, () => call('Configuration', id ?? '')),
   loopbackExemptions: {
     read: () => call('UWPApps'),

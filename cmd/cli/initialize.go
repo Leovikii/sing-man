@@ -5,9 +5,12 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
+	"net"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -32,8 +35,16 @@ func initialize(args []string) error {
 		return errors.New("unexpected initialization argument")
 	}
 	if options.NFlag() == 0 {
-		if _, err := store.Read[manager.CLIMode](manager.CLIModePath); !errors.Is(err, os.ErrNotExist) {
-			return err
+		mode, err := store.Read[manager.CLIMode](manager.CLIModePath)
+		if !errors.Is(err, os.ErrNotExist) {
+			if err != nil || !mode.WebUI {
+				return err
+			}
+			site, err := store.Read[server.Site](filepath.Join(manager.ConfigDir, "host.json"))
+			if err != nil {
+				return err
+			}
+			return printWebUIAccess(os.Stdout, site, "", menuTranslation())
 		}
 	}
 	if *customPassword && (!*web || os.Geteuid() != 0) {
@@ -90,7 +101,13 @@ func configureWebUI(ctx context.Context, enabled bool, bind string, customPasswo
 	}
 
 	file := filepath.Join(manager.ConfigDir, "host.json")
-	site, err := store.Read[server.Site](file)
+	saved, err := os.ReadFile(file)
+	var site server.Site
+	if err == nil {
+		if err := json.Unmarshal(saved, &site); err != nil {
+			return err
+		}
+	}
 	password := ""
 	created := false
 	if err == nil && customPassword != nil {
@@ -129,14 +146,27 @@ func configureWebUI(ctx context.Context, enabled bool, bind string, customPasswo
 	if err != nil {
 		return err
 	}
-	if !previous.WebUI && !created {
-		if err := server.CheckListener(site.Bind); err != nil {
+	changed := !created && bind != "" && site.Bind != bind
+	if changed {
+		_, oldPort, _ := net.SplitHostPort(site.Bind)
+		if err := site.SetListener(bind, nil); err != nil {
 			return err
 		}
+		_, newPort, _ := net.SplitHostPort(site.Bind)
+		if oldPort != newPort {
+			if err := server.CheckListener(site.Bind); err != nil {
+				return err
+			}
+		}
+		if err := replaceWebUISite(file, site); err != nil {
+			return errors.Join(err, store.Replace(file, saved))
+		}
 	}
-	if err = platform.PanelAction(ctx, "start"); err == nil {
-		err = manager.WaitApp(ctx, version)
+	action := "start"
+	if !created && (changed || !previous.WebUI) {
+		action = "restart"
 	}
+	err = startWebUI(ctx, action)
 	if err == nil {
 		err = platform.PanelAction(ctx, "enable")
 	}
@@ -149,6 +179,13 @@ func configureWebUI(ctx context.Context, enabled bool, bind string, customPasswo
 		err = store.WriteJSON(manager.CLIModePath, manager.CLIMode{WebUI: true})
 	}
 	if err != nil {
+		if changed {
+			rollback := store.Replace(file, saved)
+			if rollback == nil && previous.WebUI {
+				rollback = startWebUI(context.WithoutCancel(ctx), "restart")
+			}
+			err = errors.Join(err, rollback)
+		}
 		if !previous.WebUI {
 			if reconciledOverrides {
 				err = errors.Join(err, manager.ApplyWebUIModeLocked(ctx, false))
@@ -160,13 +197,30 @@ func configureWebUI(ctx context.Context, enabled bool, bind string, customPasswo
 		}
 		return err
 	}
-	if err := printSiteURL(site); err != nil {
+	if created && customPassword != nil {
+		return printSiteURL(site)
+	}
+	return printWebUIAccess(os.Stdout, site, password, menuTranslation())
+}
+
+func startWebUI(ctx context.Context, action string) error {
+	if err := platform.PanelAction(ctx, action); err != nil {
 		return err
 	}
-	if created && customPassword == nil {
-		if _, err := fmt.Printf(menuTranslation()("WebUI password: %s\n"), password); err != nil {
-			return fmt.Errorf("could not display the initial password. Reset it with 'sing-man passwd': %w", err)
-		}
+	return manager.WaitApp(ctx, version)
+}
+
+func printWebUIAccess(out io.Writer, site server.Site, password string, t func(string) string) error {
+	authority, _, err := site.Access()
+	if err != nil {
+		return err
+	}
+	message := t("WebUI credentials already exist. Reset them with 'sing-man passwd'.")
+	if password != "" {
+		message = fmt.Sprintf(t("WebUI password: %s\n"), password)
+	}
+	if _, err := fmt.Fprintf(out, "\n%s\n%s\n", fmt.Sprintf(t("WebUI address: %s"), "http://"+authority+"/"), strings.TrimSuffix(message, "\n")); err != nil {
+		return fmt.Errorf("could not display WebUI access details. Reset the password with 'sing-man passwd': %w", err)
 	}
 	return nil
 }
@@ -186,7 +240,7 @@ func interactive() error {
 	}
 	input := bufio.NewScanner(os.Stdin)
 	if _, err := store.Read[manager.CLIMode](manager.CLIModePath); errors.Is(err, os.ErrNotExist) {
-		bind := server.DefaultBind
+		bind := currentWebUIBind()
 		for {
 			enabled := !platform.Debian()
 			choices := "y/N"

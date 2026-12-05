@@ -126,10 +126,10 @@ func readConfig(path string) ([]byte, error) {
 	return data, err
 }
 
-func (m Manager) applyConfiguration(ctx context.Context, state State, core platform.Core, input command, id string, created *profile) error {
+func (m Manager) applyConfiguration(ctx context.Context, state State, core platform.Core, input command, id string, replacement *profile) error {
 	target, index := state.profile(id)
-	if created != nil {
-		target = *created
+	if replacement != nil {
+		target = *replacement
 	} else if index < 0 {
 		return errors.New("select a profile first")
 	}
@@ -198,7 +198,7 @@ func (m Manager) applyConfiguration(ctx context.Context, state State, core platf
 		state.Boot = &boot.Enabled
 	}
 	state.Profiles = slices.Clone(state.Profiles)
-	if created != nil {
+	if index < 0 {
 		state.Profiles = append(state.Profiles, target)
 	} else {
 		state.Profiles[index] = target
@@ -422,6 +422,12 @@ func recoverConfiguration(ctx context.Context) error {
 	}
 	if err != nil {
 		return err
+	}
+	if undo.Config == "" {
+		if err := commitProfileCache(undo.ProfileID, undo.Old, undo.State); err != nil {
+			return err
+		}
+		return os.Remove(configTransaction)
 	}
 	current, _, err := platform.ConfigPaths(ctx)
 	if err != nil || current != undo.Config {

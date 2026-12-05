@@ -81,6 +81,20 @@ func saveProfileCache(id string, cache profileCache) error {
 	return store.WriteJSON(path, cache)
 }
 
+func commitProfileCache(id string, cache profileCache, state State) error {
+	if !profileIDPattern.MatchString(id) {
+		return errors.New("invalid profile ID")
+	}
+	if cache.Raw == nil {
+		if err := restoreFile(profileCachePath(id), nil); err != nil {
+			return err
+		}
+	} else if err := saveProfileCache(id, cache); err != nil {
+		return err
+	}
+	return saveState(state)
+}
+
 func (m Manager) manageProfile(ctx context.Context, state State, core platform.Core, input command) error {
 	current, index := state.profile(input.ID)
 	ready := state.Adopted && core.Package && core.Version != ""
@@ -104,55 +118,84 @@ func (m Manager) manageProfile(ctx context.Context, state State, core platform.C
 		if err != nil {
 			return err
 		}
+		id := input.RequestID
+		next := profile{Name: name, Address: address.String()}
 		if input.ID != "" {
 			if index < 0 {
 				return errors.New("profile not found")
 			}
-			state.Profiles[index].Name, state.Profiles[index].Address = name, address.String()
-			return saveState(state)
-		}
-		id := input.RequestID
-		if id == "" {
-			id = newProfileID()
-		}
-		if !profileIDPattern.MatchString(id) {
-			return errors.New("invalid profile ID")
-		}
-		if existing, index := state.profile(id); index >= 0 {
-			if existing.Name == name && existing.Address == address.String() {
-				return nil
+			id, next = current.ID, current
+			next.Name, next.Address = name, address.String()
+			if next.Address == current.Address {
+				state.Profiles[index] = next
+				return saveState(state)
 			}
-			return errors.New("profile ID is already in use")
+		} else {
+			if id == "" {
+				id = newProfileID()
+			}
+			if !profileIDPattern.MatchString(id) {
+				return errors.New("invalid profile ID")
+			}
+			if existing, index := state.profile(id); index >= 0 {
+				if existing.Name == next.Name && existing.Address == next.Address {
+					return nil
+				}
+				return errors.New("profile ID is already in use")
+			}
+			next.ID = id
 		}
-		created := profile{ID: id, Name: name, Address: address.String()}
-		if ready && state.ActiveProfileID == "" {
-			return m.applyConfiguration(ctx, state, core, input, id, &created)
+		if ready && (state.ActiveProfileID == "" && index < 0 || id == state.ActiveProfileID) {
+			return m.applyConfiguration(ctx, state, core, input, id, &next)
 		}
+		cache, err := loadProfileCache(id)
+		if err != nil {
+			return err
+		}
+		if !ready && cache.Raw != nil {
+			return errors.New("install and manage sing-box before changing the subscription URL")
+		}
+		updatedCache := profileCache{}
+		next.UpdatedAt = ""
 		if ready {
 			if err := safeConfig(core.Config); err != nil {
 				return err
 			}
-			raw, err := downloadConfiguration(ctx, created.Address)
+			raw, err := downloadConfiguration(ctx, next.Address)
 			if err != nil {
+				return fmt.Errorf("could not download the configuration: %w", err)
+			}
+			overrides := state.Overrides && WebUIEnabled()
+			logLevel := ""
+			if overrides {
+				logLevel = next.LogLevel
+			}
+			if _, err := prepareConfiguration(ctx, core, raw, overrides && next.AllPorts, logLevel); err != nil {
 				return err
 			}
-			if _, err := prepareConfiguration(ctx, core, raw, false, ""); err != nil {
-				return err
-			}
-			if err := saveProfileCache(id, profileCache{Raw: raw}); err != nil {
-				return err
-			}
-			created.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
-		} else {
-			if err := restoreFile(profileCachePath(id), nil); err != nil {
-				return err
-			}
-			if state.ActiveProfileID == "" {
-				state.ActiveProfileID = id
-			}
+			updatedCache.Raw = raw
+			next.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 		}
-		state.Profiles = append(state.Profiles, created)
-		return saveState(state)
+		undo := configurationUndo{Old: cache, State: state, ProfileID: id}
+		state.Profiles = slices.Clone(state.Profiles)
+		if index < 0 {
+			state.Profiles = append(state.Profiles, next)
+		} else {
+			state.Profiles[index] = next
+		}
+		if !ready && state.ActiveProfileID == "" && index < 0 {
+			state.ActiveProfileID = id
+		}
+		if err := store.WriteJSON(configTransaction, undo); err != nil {
+			return err
+		}
+		if err := commitProfileCache(id, updatedCache, state); err != nil {
+			return errors.Join(err, recoverConfiguration(context.WithoutCancel(ctx)))
+		}
+		if err := os.Remove(configTransaction); err != nil {
+			return errors.Join(err, recoverConfiguration(context.WithoutCancel(ctx)))
+		}
+		return nil
 	case "selectProfile":
 		if index < 0 {
 			return errors.New("profile not found")
