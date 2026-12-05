@@ -1,49 +1,43 @@
-# Sing Man server
+# Sing Man CLI and WebUI
 
-The preview targets OpenWrt 25.12.6 x86_64 and Debian 13 amd64. Sing Man serves its WebUI over HTTPS and runs separately from sing-box.
+The Alpha 8 CLI targets Debian 13 amd64 and OpenWrt 25.12.6 x86_64. Run administrative commands as root over SSH.
 
 ## Install
 
-### Install over SSH
+Run `sh install-sing-man.sh` and choose **Install**. The installer checks disk space, downloads and verifies the application package, then starts Sing Man. Download acceleration is on by default. For direct access to GitHub, turn it off at the prompt or run `sh install-sing-man.sh install --direct`. Use `--preview` for Alpha, Beta or RC packages when installing without a terminal. [Installer and packages](../README.md#cli-and-webui)
 
-Download the current installer and run it as root via SSH. Choose **Install or repair** for a fresh install or **Update Sing Man** to update an existing installation. [Download commands](../README.md#webui-installer)
+To install a downloaded package, put its signed manifest and signature next to it and run `sh install-sing-man.sh install --file PACKAGE`. The installer keeps the verified package for recovery. [Packages](https://github.com/Leovikii/sing-man/releases) · [Signed metadata](https://github.com/Leovikii/sing-man/tree/release-metadata/releases)
 
-Choose whether to allow public WebUI access, confirm the HTTPS port (default `8443`), then enter the administrator password twice. The default listens on `::` across network interfaces. Choose **No** to listen only on `127.0.0.1`. Reachability follows the host firewall. For a loopback-only panel, run `ssh -L 8443:127.0.0.1:8443 USER@HOST` from your computer, then open `https://127.0.0.1:8443/`. Verify the site's certificate against `/etc/sing-man/https.crt`.
+The installation script invokes `sing-man` in an interactive terminal and `sing-man init` otherwise. After installing a package manually, run `sing-man` to initialize it. The first-run default enables the WebUI on OpenWrt and disables it on Debian.
 
-If sing-box installation fails, the installer still sets up the panel. Rerun the same command to retry. The installer keeps existing panel settings and existing sing-box installations. An installed core waits for a valid configuration before you start it.
+## WebUI management
 
-Choose **Change update channel** for application previews or **Change kernel channel** for sing-box previews. Both default to stable. Choose **Update installer** to update the script. An HTTPS download relay must accept the full GitHub URL as its path. For unattended setup, pass `--bind 192.168.1.1:9443 --password-stdin` and provide the administrator password on standard input.
+The WebUI serves HTTP on `[::]:9091` by default. When initialized with WebUI enabled, Sing Man prints the management URL and the initial random password. To choose a specific address from the start, run `sing-man init --webui=true --bind 192.168.1.1:9091`. [Implementation status](ALPHA_8_PROGRESS.md)
 
-### Install packages manually
+The CLI **WebUI management** menu shows the current status, bind address, port and URL. Use it to enable or disable the WebUI, change the address or port separately, or reset the password. A failed active listener change restores the previous bind. Scripted management uses `sing-man init --webui=true` or `--webui=false`, `sing-man listen --bind IP:PORT`, and `sing-man passwd`. Password reset over SSH prompts for a new password with echo disabled and invalidates older sessions. `sing-man passwd` accepts stdin for automation. Use `--password-stdin` to provide a password during initial setup.
 
-Download the versioned DEB or APK and its matching `.manifest` and `.manifest.sig` from that version’s metadata directory. The metadata filenames omit the version, for example `sing-man-openwrt-x86_64.apk.manifest`. Put all three files together and run `sh install-sing-man.sh install --file PACKAGE` as root. The installer verifies the package and saves a copy for rollback. [Packages](https://github.com/Leovikii/sing-man/releases) · [Signed metadata](https://github.com/Leovikii/sing-man/tree/release-metadata/releases)
+Run `sing-man` to open the main menu. **Program management**, **Kernel management**, **Configuration management** and **WebUI management** open separate menus. Choose **Language** to follow the terminal locale or select Chinese or English. The WebUI reads the saved language preference on its next load.
 
-Install or adopt sing-box in the WebUI after manual package installation. Sing Man fetches and verifies the official SagerNet package. In **Settings → Application**, enable kernel previews or enter an HTTPS relay before checking or downloading the kernel. [Official sing-box releases](https://github.com/SagerNet/sing-box/releases)
+## Manage sing-box
 
-Manage the panel over SSH. Run `sh install-sing-man.sh passwd` to reset the administrator password and revoke old sessions. Run `sh install-sing-man.sh listen --bind 192.168.1.1:9443` to change the address or port. For a new IP or hostname, prepare a certificate that covers it before relocating the listener.
+Use `sing-man install-core` to install the current eligible sing-box package. Add `--preview` to include preview builds or `--direct` to download directly. Run `sing-man core adopt` to manage an existing supported installation, or `sing-man config import FILE` to apply a local configuration. With the WebUI enabled, HTTPS subscriptions can also be managed in **Configuration**. [Official sing-box releases](https://github.com/SagerNet/sing-box/releases)
 
-Install sing-box from **Settings → Application → Kernel version**, or choose **Manage existing sing-box** to take over an installed package. Use **Add profile** in the service flyout or **Configuration** to save a named HTTPS subscription. The first profile added after core setup is applied automatically. If you added a profile before core setup, refresh it from the service flyout before starting the core. The generated runtime configuration preserves the original inbounds. The Dashboard connects automatically when ready.
-
-For a private HTTPS subscription, add the explicitly authorized hostname to `/etc/sing-man/subscription-hosts`. Add its CA to `/etc/sing-man/subscription-ca.crt` when it uses a private CA. These files are writable by root and are backed up with the management settings.
-
-## Manage the panel service
-
-Run these commands over SSH on Debian or OpenWrt. Service changes require root.
+Use `sing-man install-core --upgrade` to update or `sing-man uninstall-core` to remove a managed core and retain its configuration. `sing-man recover-core` recovers an interrupted core or configuration operation.
 
 | Command | Action |
 | --- | --- |
+| `sing-man core start`, `stop` or `restart` | Control sing-box |
+| `sing-man core logs` | Read sing-box logs |
 | `sing-man status` | Show WebUI, worker and startup status |
-| `sing-man start` | Start the WebUI and worker |
-| `sing-man stop` | Stop the WebUI and worker |
-| `sing-man restart` | Restart the WebUI and worker |
-| `sing-man enable` | Enable startup at boot |
-| `sing-man disable` | Disable startup at boot |
+| `sing-man override on` or `off` | Toggle configuration overrides while the WebUI is enabled |
+| `sing-man override ports all` or `config` | Switch the port range for a supported configuration |
+| `sing-man override log LEVEL` | Set the sing-box log level, or use `default` to retain the configured level |
 
-Run `sing-man -h` or `sing-man <command> -h` for usage. Manage sing-box from the WebUI or `sm.sh`.
+For private HTTPS subscriptions, authorize the hostname in `/etc/sing-man/subscription-hosts` and add its CA to `/etc/sing-man/subscription-ca.crt` if needed.
 
 ## Update, recover and uninstall
 
-- **Application and kernel updates** are available in **Settings → Application**. An application update can briefly disconnect the browser. The status resumes after the service restarts. Test builds require a release source signed by the public key used at installation.
-- **SSH recovery** uses `sh install-sing-man.sh update --file <package>` together with that package's signed manifest and the installed release key. The package can be a known-good older version. After an interrupted operation, `sing-man recover-app` checks the application recovery record.
-- **Uninstall** with `sh install-sing-man.sh uninstall`. This keeps the core and saved configuration and restores native startup control. Append `--purge` to delete Sing Man's settings and recovery files.
-- **OpenWrt firmware upgrades** need separate handling. Keep settings and check `sysupgrade -l` before flashing. Remove the external `sing-man` and, if applicable, SagerNet `sing-box` from the LuCI image-build list. Reinstall Sing Man after reboot, then restore the expected sing-box source. Add any custom core configuration path outside `/etc/sing-box/` to `/etc/sysupgrade.conf`.
+- Update the application and kernel in **Settings → Application** or in the corresponding CLI menus. Turn on each product's preview setting to include its prereleases. To install a specific newer signed application release over SSH, run `sing-man update app VERSION` and check `sing-man update-status app`.
+- For SSH recovery, run `sing-man recover-app` to check an interrupted update. Reinstall a verified local package with `sh install-sing-man.sh install --file PACKAGE` if needed.
+- Run `sh install-sing-man.sh uninstall` to remove the application and restore native startup control. The application retains settings and sing-box configuration.
+- Before an OpenWrt firmware upgrade, use `sysupgrade -l` to check the saved paths. Reinstall Sing Man after reboot and verify the sing-box package and configuration before starting it.

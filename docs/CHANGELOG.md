@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.0-alpha.8
+
+- Share the Go backend across the CLI and WebUI.
+- Add the Wails Windows app with the shared UI, core management and signed installer updates.
+- Initialize the WebUI from the CLI and generate its initial password.
+- Simplify installation and enable GitHub download acceleration by default.
+- Separate the control panel and settings in the shared toolbar.
+- Wait for the dashboard to load or download after sing-box starts.
+- Show current values in the CLI menus and let administrators reset the WebUI password.
+- Use the shared notification for update failures and keep details in the logs.
+- Keep the Windows mode selector steady while applying changes.
+- Install to the default Windows directory and launch Sing Man automatically.
+
 ## 0.1.0-alpha.7
 
 - Add menu-driven OpenWrt root expansion and resume kernel installation after a reboot.

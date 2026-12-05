@@ -6,9 +6,6 @@
 *.md text eol=lf
 /VERSION text eol=lf
 shell/**/VERSION text eol=lf
-shell/downloads/*.manifest text eol=lf
-shell/downloads/*.manifest.sig text eol=lf
-server/packaging/debian/* text eol=lf
-server/packaging/release.pub text eol=lf
-server/packaging/*.manifest text eol=lf
-desktop/frontend/icon/source/*.svg -text whitespace=-blank-at-eol
+cmd/cli/packaging/debian/* text eol=lf
+cmd/cli/packaging/release.pub text eol=lf
+cmd/gui/assets/source/*.svg -text whitespace=-blank-at-eol

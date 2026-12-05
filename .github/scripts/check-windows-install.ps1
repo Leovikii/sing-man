@@ -1,57 +1,97 @@
-param([Parameter(Mandatory)][string]$Installer)
+param(
+    [Parameter(Mandatory)][string]$Installer,
+    [string]$UpgradeInstaller,
+    [ValidatePattern('^[A-Za-z0-9 ]+$')][string]$RegistrationName = 'Sing Man',
+    [switch]$TestInteractive,
+    [switch]$TestRunningHandoff
+)
 
 $ErrorActionPreference = 'Stop'
-$installDir = Join-Path $env:RUNNER_TEMP 'sing-man-install-test'
-$protocol = 'HKCU:\Software\Classes\sing-man-notification'
-$commandKey = Join-Path $protocol 'shell\open\command'
+$parent = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
+$qaRoot = Join-Path $parent ('sing-man-install-' + [Guid]::NewGuid().ToString('N'))
+$installDir = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) "Programs/$RegistrationName"
+$alternateDir = Join-Path $qaRoot 'Alternate'
+$uninstallKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$RegistrationName"
+$runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $app = Join-Path $installDir 'sing-man.exe'
-$downloader = Join-Path $installDir 'sing-man-core-fetch.exe'
-$coreArchive = Join-Path $env:RUNNER_TEMP ('sing-man-qa-' + [Guid]::NewGuid() + '.zip')
-$uninstaller = Join-Path $installDir 'uninstall.exe'
-if ((Test-Path -LiteralPath $protocol) -or (Test-Path -LiteralPath $installDir)) {
-    throw 'The Windows install test requires a clean runner.'
+$uninstaller = Join-Path $installDir 'Uninstall.exe'
+$startup = Get-Item -LiteralPath $runKey -ErrorAction SilentlyContinue
+if ((Test-Path -LiteralPath $installDir) -or (Test-Path -LiteralPath $uninstallKey) -or
+    ($startup -and $null -ne $startup.GetValue($RegistrationName))) {
+    throw 'The Windows installation check requires a user account without an existing Sing Man installation.'
 }
 
-$process = Start-Process -FilePath (Resolve-Path -LiteralPath $Installer).Path -ArgumentList @('/S', "/D=$installDir") -PassThru -WindowStyle Hidden
-if (!$process.WaitForExit(120000) -or $process.ExitCode -ne 0) {
-    throw 'Silent NSIS installation failed.'
+function Invoke-CheckedProcess([string]$Exe, [string]$Arguments) {
+    $options = @{ FilePath = $Exe; PassThru = $true; WindowStyle = 'Hidden' }
+    if ($Arguments) { $options.ArgumentList = $Arguments }
+    $process = Start-Process @options
+    if (!$process.WaitForExit(160000)) { throw "Timed out: $Exe" }
+    if ($process.ExitCode -ne 0) { throw "$Exe exited with code $($process.ExitCode)." }
 }
+
+function Confirm-BinaryVersion([string]$Expected) {
+    $versionOutput = Join-Path $qaRoot 'version.txt'
+    $process = Start-Process -FilePath $app -ArgumentList 'version' -RedirectStandardOutput $versionOutput -PassThru -WindowStyle Hidden
+    if (!$process.WaitForExit(10000) -or $process.ExitCode -ne 0 -or
+        (Get-Content -LiteralPath $versionOutput -Raw).Trim() -ne "Sing Man $Expected") {
+        throw 'The installed binary version did not match the installer.'
+    }
+}
+
+$previousAppData = $env:LOCALAPPDATA
+$priorData = Join-Path $qaRoot 'Browser Data'
+$profile = Join-Path $priorData 'Sing Man/profile-qa.txt'
+$oldProcess = $null
 try {
-    if (!(Test-Path -LiteralPath $app) -or !(Test-Path -LiteralPath $uninstaller) -or !(Test-Path -LiteralPath $downloader)) {
-        throw 'Sing Man, its kernel downloader or its uninstaller is missing.'
+    $env:LOCALAPPDATA = $priorData
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $profile) | Out-Null
+    Set-Content -LiteralPath $profile -Value 'fixture'
+
+    $first = (Resolve-Path -LiteralPath $Installer).Path
+    if ($TestInteractive) {
+        Invoke-CheckedProcess $first ''
+        $deadline = [DateTime]::UtcNow.AddSeconds(10)
+        do {
+            $oldProcess = Get-Process -Name 'sing-man' -ErrorAction SilentlyContinue |
+                Where-Object Path -eq $app | Select-Object -First 1
+            if (!$oldProcess) { Start-Sleep -Milliseconds 250 }
+        } until ($oldProcess -or [DateTime]::UtcNow -ge $deadline)
+        if (!$oldProcess) { throw 'The interactive installer did not launch Sing Man.' }
+    } else {
+        Invoke-CheckedProcess $first '/S'
     }
-    $reply = @{ path = $coreArchive; preview = $false } | ConvertTo-Json -Compress | & $downloader | ForEach-Object { ConvertFrom-Json $_ }
-    $asset = ($reply | Where-Object asset | Select-Object -Last 1).asset
-    if ($LASTEXITCODE -ne 0 -or !$asset -or !(Test-Path -LiteralPath $coreArchive)) {
-        throw 'The installed downloader failed to fetch the stable Windows core.'
+    if (!(Test-Path -LiteralPath $app) -or !(Test-Path -LiteralPath $uninstaller)) {
+        throw 'Sing Man or its uninstaller is missing.'
     }
-    if ((Get-Item -LiteralPath $coreArchive).Length -ne $asset.size -or
-        (Get-FileHash -LiteralPath $coreArchive -Algorithm SHA256).Hash -ne $asset.sha256) {
-        throw 'The downloaded Windows core does not match its release metadata.'
+    Invoke-CheckedProcess $app '--verify-install'
+    $initialVersion = Get-ItemPropertyValue -LiteralPath $uninstallKey -Name DisplayVersion
+    Confirm-BinaryVersion $initialVersion
+
+    if ($TestRunningHandoff -and !$oldProcess) {
+        $oldProcess = Start-Process -FilePath $app -PassThru -WindowStyle Hidden
+        Start-Sleep -Seconds 2
+        if ($oldProcess.HasExited) { throw 'The installed GUI did not stay running.' }
     }
-    $command = (Get-Item -LiteralPath $commandKey).GetValue('')
-    if ($command -ne ('"{0}" "%1"' -f $app)) { throw 'Unexpected notification protocol command.' }
-    # Installation launches the app. On this fresh runner it has no profile or core.
+    $next = if ($UpgradeInstaller) { $UpgradeInstaller } else { $Installer }
+    Invoke-CheckedProcess (Resolve-Path -LiteralPath $next).Path "/S /D=$alternateDir"
+    if (Test-Path -LiteralPath $alternateDir) { throw 'Setup accepted an alternate install directory.' }
+    if ($oldProcess -and !$oldProcess.WaitForExit(10000)) { throw 'Upgrade left the preceding application running.' }
+    Invoke-CheckedProcess $app '--verify-install'
+    $nextVersion = Get-ItemPropertyValue -LiteralPath $uninstallKey -Name DisplayVersion
+    Confirm-BinaryVersion $nextVersion
+    if ($UpgradeInstaller -and $nextVersion -eq $initialVersion) { throw 'Upgrade did not change the version.' }
+    if ((Get-Content -LiteralPath $profile -Raw).Trim() -ne 'fixture') { throw 'Upgrade changed the profile data.' }
+
+    Invoke-CheckedProcess $uninstaller '/S'
     $deadline = [DateTime]::UtcNow.AddSeconds(20)
-    do {
-        $installedProcess = @(Get-Process -Name sing-man -ErrorAction SilentlyContinue | Where-Object Path -EQ $app)
-        if ($installedProcess.Count) { break }
+    while (((Test-Path -LiteralPath $app) -or (Test-Path -LiteralPath $uninstallKey)) -and [DateTime]::UtcNow -lt $deadline) {
         Start-Sleep -Milliseconds 250
-    } while ([DateTime]::UtcNow -lt $deadline)
-    if ($installedProcess.Count -ne 1) { throw 'Expected the installed application to launch once.' }
-    $installedProcess[0] | Stop-Process
-    if (!$installedProcess[0].WaitForExit(10000)) { throw 'The installed application did not exit.' }
-} finally {
-    if (Test-Path -LiteralPath $coreArchive) { Remove-Item -LiteralPath $coreArchive }
-    if (Test-Path -LiteralPath $uninstaller) {
-        $process = Start-Process -FilePath $uninstaller -ArgumentList '/S' -PassThru -WindowStyle Hidden
-        if (!$process.WaitForExit(120000) -or $process.ExitCode -ne 0) {
-            throw 'Silent NSIS uninstall failed.'
-        }
     }
+    if ((Test-Path -LiteralPath $app) -or (Test-Path -LiteralPath $uninstallKey) -or !(Test-Path -LiteralPath $profile)) {
+        throw 'Silent uninstall left installer registration or removed user data.'
+    }
+    Write-Output "Verified NSIS install, replacement ($initialVersion -> $nextVersion), data retention and silent uninstall."
+} finally {
+    if (Test-Path -LiteralPath $uninstaller) { Invoke-CheckedProcess $uninstaller '/S' }
+    $env:LOCALAPPDATA = $previousAppData
 }
-for ($attempt = 0; $attempt -lt 30; $attempt++) {
-    if (!(Test-Path -LiteralPath $app) -and !(Test-Path -LiteralPath $protocol)) { exit 0 }
-    Start-Sleep -Seconds 1
-}
-throw "Uninstall left application=$(Test-Path -LiteralPath $app), protocol=$(Test-Path -LiteralPath $protocol)."

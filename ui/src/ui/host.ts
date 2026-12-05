@@ -3,9 +3,11 @@ import type { ConfigurationPreview, Mode, Operation, PreferenceStore, SettingsMo
 import type { UpdateState } from './UpdateAction'
 
 export type HostMessage = { key: UiMessage } | { text: string }
-export interface HostProfile { id: string; name: string; address?: string }
+export interface HostProfile { id: string; name: string; address?: string; local?: boolean }
 export interface HostLog { time: string; level: 'INFO' | 'WARN' | 'ERROR'; message: HostMessage }
 export interface HostNotice { message: HostMessage; intent: 'success' | 'error' }
+export interface LoopbackApp { sid: string; name: string; packageName: string; exempt: boolean }
+export interface LoopbackChange { sid: string; exempt: boolean }
 export interface InboundOverrideState {
   enabled: boolean
   editable: boolean
@@ -20,17 +22,17 @@ export interface HostUpdate {
   progress?: number
   notes?: string
   error?: string
-  mirror?: string
+  direct?: boolean
   preview?: boolean
 }
 
 export interface ModeControl { label: string; options: readonly Mode[]; requiresInboundOverride?: boolean }
 
-export type DashboardStatus = { state: 'ready'; url: string; session?: number; managed?: boolean }
+export type DashboardStatus = { state: 'ready'; url: string; session?: number; managed?: boolean; address?: string }
   | { state: 'loading' | 'downloading' }
   | { state: 'disabled' }
   | { state: 'browserOnly' }
-  | { state: 'unavailable'; canOpenInBrowser: boolean; reason?: 'download' | 'api' }
+  | { state: 'unavailable'; canOpenInBrowser: boolean; reason?: 'download' | 'api' | 'timeout' | 'unapplied' | 'unconfigured' }
 
 export function hostMessage(message: HostMessage, text: UiText) {
   return 'text' in message ? message.text : text.messages[message.key]
@@ -41,7 +43,6 @@ export interface HostSnapshot {
   mode: Mode | null
   profiles: readonly HostProfile[]
   activeProfileId: string | null
-  source?: string
   updatedAt: string | null
   coreVersion: string | null
   appVersion?: string
@@ -51,24 +52,33 @@ export interface HostSnapshot {
   dashboard: DashboardStatus
   canManageProfiles: boolean
   canAdoptCore?: boolean
+  canRemoveCore?: boolean
+  ipv6Override?: boolean
   externalConfigurationEdit?: boolean
   modeControl?: ModeControl
   portOverride?: boolean
+  configOverrides?: boolean
+  logLevelOverride?: string
   updates?: Partial<Record<UpdateTarget, HostUpdate>>
   notice?: HostNotice
 }
 
 export type HostCommand = Operation
-  | { kind: 'saveSource'; address: string }
   | { kind: 'selectProfile'; id: string }
   | { kind: 'saveSettings'; settings: SettingsModel }
   | { kind: 'setInboundOverride'; enabled: boolean }
+  | { kind: 'setIPv6Override'; enabled: boolean }
+  | { kind: 'setConfigOverrides'; value: 'on' | 'off' }
+  | { kind: 'setLogLevel'; value: string }
+  | { kind: 'setUpdatePreview'; target: UpdateTarget; corePreview: boolean }
+  | { kind: 'setCoreDirect'; coreDirect: boolean }
   | { kind: 'adoptCore' }
-  | { kind: 'checkUpdate'; target: UpdateTarget; background?: boolean; coreConnection?: string; corePreview?: boolean }
-  | { kind: 'installUpdate'; target: UpdateTarget; coreConnection?: string; corePreview?: boolean }
+  | { kind: 'removeCore' }
+  | { kind: 'checkUpdate'; target: UpdateTarget; background?: boolean; coreDirect?: boolean; corePreview?: boolean }
+  | { kind: 'installUpdate'; target: UpdateTarget; coreDirect?: boolean; corePreview?: boolean }
   | ProfileCommand
 
-export type ProfileCommand = { kind: 'saveProfile'; id: string | null; name: string; address: string; requestId?: string }
+export type ProfileCommand = { kind: 'saveProfile'; id: string | null; name: string; address: string; requestId?: string; content?: string }
   | { kind: 'removeProfile'; id: string }
 
 export interface FrontendHost {
@@ -76,12 +86,22 @@ export interface FrontendHost {
   modeControl?: ModeControl
   platform: string
   appVersion: string
+  acceptsLocalProfile?: boolean
   read(signal: AbortSignal): Promise<HostSnapshot>
   execute(command: HostCommand, signal: AbortSignal): Promise<HostSnapshot>
   readConfiguration(profileId: string | null, signal: AbortSignal): Promise<ConfigurationPreview | null>
   subscribe?(invalidate: () => void): () => void
-  openInboundEditor?(): Promise<void>
-  windowControls?: { minimize(): Promise<void>; close(): Promise<void> }
+  loopbackExemptions?: {
+    read(): Promise<LoopbackApp[]>
+    save(changes: LoopbackChange[]): Promise<void>
+  }
+  windowControls?: {
+    minimize(): Promise<void>
+    close(): Promise<void>
+    onNativeClose?(listener: () => void): () => void
+    onCloseRequest?(listener: () => void): () => void
+    resolveClose?(quit: boolean): Promise<void>
+  }
 }
 
 export class HostError extends Error {

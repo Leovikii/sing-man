@@ -1,10 +1,12 @@
 .configuration-selector { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ui-gap); min-inline-size: 0; }
+@container (width < 340px) {
+  .configuration-selector > .service-profile-select.ui-select { inline-size: 100%; }
+}
 .profile-actions { display: flex; align-items: stretch; justify-content: flex-end; min-inline-size: 0; max-inline-size: 100%; margin-inline-start: auto; inline-size: calc(120px + var(--profile-command-count) * (var(--ui-control) + var(--ui-gap-compact))); }
 .profile-command { display: flex; flex: none; padding-inline-end: var(--ui-gap-compact); }
 .profile-update { flex: none; }
 .profile-action-button.profile-action-button.fui-Button { flex: none; inline-size: 120px; max-inline-size: 100%; padding-inline: var(--ui-gap); }
 .profile-action-label { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.service-profile-source .fui-Input__input { min-inline-size: 0; padding-inline: var(--ui-control-padding); text-overflow: ellipsis; }
 .configuration-meta { display: flex; align-items: center; gap: var(--ui-gap); margin: 0; color: var(--colorNeutralForeground3); font-size: var(--ui-caption-size); line-height: var(--ui-caption-line); }
 
 .configuration-dialog .config-code { margin: 0; min-width: 0; max-height: none; }

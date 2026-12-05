@@ -1,0 +1,45 @@
+package main
+
+import (
+	"bufio"
+	"strings"
+	"testing"
+)
+
+func TestMenuLanguageAndNavigation(t *testing.T) {
+	locale := map[string]string{"LC_ALL": "en_US.UTF-8", "LC_MESSAGES": "zh_CN.UTF-8"}
+	get := func(key string) string { return locale[key] }
+	if menuLocale("system", get) != "en" || menuLocale("zh-Hans", get) != "zh-Hans" {
+		t.Fatal("explicit language or LC_ALL priority was ignored")
+	}
+	delete(locale, "LC_ALL")
+	if menuLocale("system", get) != "zh-Hans" || menuLocale("system", func(string) string { return "" }) != "en" {
+		t.Fatal("system language detection or fallback is incorrect")
+	}
+	for _, input := range []string{"2\n999\n0\n3\n0\n4\n0\n5\n0\n0\n", "2\n"} {
+		if err := (console{input: bufio.NewScanner(strings.NewReader(input))}).mainMenu(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestHelpAndInvalidCommands(t *testing.T) {
+	for _, args := range [][]string{{"-h"}, {"--help"}, {"init", "-h"}, {"start", "-h"}, {"listen", "--help"}, {"update", "-h"}} {
+		if err := run(args); err != nil {
+			t.Errorf("run(%q): %v", args, err)
+		}
+	}
+	for _, test := range []struct {
+		args []string
+		hint string
+	}{
+		{[]string{"strat"}, "sing-man -h"},
+		{[]string{"--unknown"}, "sing-man -h"},
+		{[]string{"start", "--unknown"}, "Usage: sing-man start"},
+		{[]string{"version", "extra"}, "Usage: sing-man version"},
+	} {
+		if err := run(test.args); err == nil || !strings.Contains(err.Error(), test.hint) {
+			t.Errorf("run(%q) = %v, want %q", test.args, err, test.hint)
+		}
+	}
+}

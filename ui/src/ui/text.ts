@@ -16,6 +16,7 @@ const en = {
     configStaged: 'Configuration updated. It will apply on next start.', profileUpdated: 'Profile updated.', modeChanged: 'Connection mode changed.',
     portConfig: 'Switched to ports from configuration.', portCommon: 'Switched to common ports.', portAll: 'Switched to all ports.',
     operationFailed: 'The operation failed. Please try again.', permissionDenied: 'Permission denied.', configurationInvalid: 'Configuration is invalid.',
+    configurationUpdateUnconfirmed: 'The update timed out. Refresh the profile status before retrying.',
     operationTimedOut: 'The operation timed out.', dashboardPreview: 'Dashboard is available from the connected host.',
   },
 }
@@ -36,6 +37,7 @@ const zh: typeof en = {
     configStaged: '配置已更新，下次启动时生效。', profileUpdated: '配置档案已更新。', modeChanged: '连接模式已切换。',
     portConfig: '已切换为按配置', portCommon: '已切换为常用端口', portAll: '已切换为全部端口',
     operationFailed: '操作失败，请重试。', permissionDenied: '权限不足。', configurationInvalid: '配置无效。',
+    configurationUpdateUnconfirmed: '更新请求超时。请刷新档案状态后再重试。',
     operationTimedOut: '操作超时。', dashboardPreview: '连接宿主后可打开面板。',
   },
 }

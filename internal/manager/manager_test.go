@@ -1,0 +1,285 @@
+package manager
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/Leovikii/sing-man/internal/configuration"
+	"github.com/Leovikii/sing-man/internal/dashboard"
+)
+
+func TestCoreDownloadAccelerationPersistence(t *testing.T) {
+	previousDir := StateDir
+	StateDir = t.TempDir()
+	t.Cleanup(func() { StateDir = previousDir })
+	if readUpdate("core").Direct {
+		t.Fatal("acceleration was disabled by default")
+	}
+	if err := setUpdate("core", updateState{State: "available", Version: "1.14.7", Preview: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := setCoreDirect(true); err != nil {
+		t.Fatal(err)
+	}
+	if job := readUpdate("core"); !job.Direct || !job.Preview || job.State != "idle" || job.Version != "" {
+		t.Fatalf("unexpected persisted download options: %+v", job)
+	}
+	if err := setCoreDirect(false); err != nil {
+		t.Fatal(err)
+	}
+	if readUpdate("core").Direct {
+		t.Fatal("acceleration did not persist when re-enabled")
+	}
+}
+
+func TestSubscriptionScope(t *testing.T) {
+	for _, raw := range []string{"http://host/path", "https://a:secret@host/path", "https://host/path#fragment"} {
+		if _, err := configuration.SubscriptionURL(raw); err == nil {
+			t.Errorf("accepted %s", raw)
+		}
+	}
+	for _, raw := range []string{"::1", "127.0.0.1", "::ffff:10.0.2.2", "169.254.169.254", "100.64.1.2", "198.18.1.2"} {
+		if configuration.PublicSubscriptionAddress(netip.MustParseAddr(raw)) {
+			t.Errorf("accepted non-public %s", raw)
+		}
+	}
+	if !configuration.PublicSubscriptionAddress(netip.MustParseAddr("1.1.1.1")) {
+		t.Fatal("public address rejected")
+	}
+	if configDigest([]byte("x")) == configDigest([]byte("y")) {
+		t.Fatal("digest is independent of the configuration")
+	}
+}
+
+const linuxTemplate = `{
+	"inbounds": [{"type":"mixed","listen_port":1080}],
+	"outbounds": [{"type":"direct","tag":"DR"}],
+	"route":{"rules":[{"port":53,"action":"hijack-dns"},
+		{"type":"logical","mode":"or","action":"bypass","outbound":"DR","rules":[
+			{"type":"logical","mode":"and","rules":[{"network":"tcp"},{"invert":true,"port":[80,443]}]},
+			{"type":"logical","mode":"and","rules":[{"network":"udp"},{"invert":true,"port":[443]}]},
+			{"ip_is_private":true},{"clash_mode":"direct"}]}]}
+}`
+
+func TestPortTemplate(t *testing.T) {
+	replaced, err := configuration.WithoutPortLimits([]byte(linuxTemplate), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(replaced), "invert") || !strings.Contains(string(replaced), `"bypass"`) ||
+		!strings.Contains(string(replaced), `"hijack-dns"`) || !strings.Contains(string(replaced), `"listen_port": 1080`) {
+		t.Fatalf("unexpected generated config: %s", replaced)
+	}
+	if _, err := configuration.WithoutPortLimits([]byte(strings.Replace(linuxTemplate, `"udp"`, `"tcp"`, 1)), false); err == nil {
+		t.Fatal("accepted an incomplete port gate")
+	}
+}
+
+func TestDashboard(t *testing.T) {
+	const input = `{"inbounds":[{"type":"mixed","listen_port":1080}]}`
+	config, _, _, err := configuration.PrepareDesktopDashboard([]byte(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	endpoints, _ := dashboard.Endpoints(config)
+	if len(endpoints) != 1 || !strings.HasPrefix(endpoints[0].Address, "127.0.0.1:") {
+		t.Fatalf("generated endpoints %v", endpoints)
+	}
+	if !dashboard.AllowedPath("/dashboard/", http.MethodPost, "/daemon.StartedService/GetVersion") ||
+		dashboard.AllowedPath("/dashboard/", http.MethodPost, "/daemon.StartedService/TailscaleLogout") ||
+		dashboard.AllowedPath("/dashboard/", http.MethodGet, "/api/v1/snapshot") {
+		t.Fatal("incorrect dashboard route allowlist")
+	}
+	var transformed map[string]json.RawMessage
+	json.Unmarshal(config, &transformed)
+	if !strings.Contains(string(transformed["inbounds"]), "1080") {
+		t.Fatal("generated dashboard changed the inbound")
+	}
+}
+
+func TestDashboardListenerAddresses(t *testing.T) {
+	for _, test := range []struct{ listen, dial string }{
+		{"127.0.0.1:9090", "127.0.0.1:9090"},
+		{"127.0.0.2:9090", ""},
+		{"127.0.0.1:0", ""},
+		{"0.0.0.0:9090", ""},
+		{"[::]:9090", ""},
+		{"[::1]:9090", ""},
+		{"[::ffff:127.0.0.1]:9090", ""},
+		{"localhost:9090", ""},
+		{":9090", ""},
+		{"192.168.1.1:9090", ""},
+		{"203.0.113.1:9090", ""},
+		{"example.test:9090", ""},
+	} {
+		endpoint, ok := dashboard.ParseEndpoint(test.listen, "/dashboard/", "")
+		if ok != (test.dial != "") || endpoint.Address != test.dial {
+			t.Errorf("listen %q: got %q, want %q", test.listen, endpoint.Address, test.dial)
+		}
+	}
+	config := []byte(`{"services":[{"type":"api","listen":"127.0.0.1","listen_port":9090,"dashboard":true}],"experimental":{"clash_api":{"external_controller":"127.0.0.1:9191","external_ui":"ui"}}}`)
+	endpoints, _ := dashboard.Endpoints(config)
+	if len(endpoints) != 2 || endpoints[0].Address != "127.0.0.1:9090" || endpoints[1].Address != "127.0.0.1:9191" {
+		t.Fatalf("unexpected dashboard endpoints: %+v", endpoints)
+	}
+	if endpoints, _ := dashboard.Endpoints(bytes.ReplaceAll(config, []byte("127.0.0.1"), []byte("0.0.0.0"))); len(endpoints) != 0 {
+		t.Fatalf("accepted wildcard dashboard endpoints: %+v", endpoints)
+	}
+}
+
+func TestDashboardListenerOwnership(t *testing.T) {
+	wildcard := "0: 00000000:2382 00000000:0000 0A 0 0 0 0 0 123\n"
+	listener := fmt.Sprintf("1: %08X:2382 00000000:0000 0A 0 0 0 0 0 123\n", binary.NativeEndian.Uint32([]byte{127, 0, 0, 1}))
+	competing := strings.Replace(listener, " 123\n", " 456\n", 1)
+	for _, test := range []struct {
+		rows  string
+		owned bool
+	}{
+		{wildcard, false},
+		{listener, true},
+		{competing, false},
+		{listener + competing, false},
+	} {
+		if owned := dashboardListener(strings.NewReader(test.rows), map[string]bool{"123": true}, 9090); owned != test.owned {
+			t.Errorf("%q: ownership %v, want %v", test.rows, owned, test.owned)
+		}
+	}
+}
+
+func TestDashboardProbeWaitsForResourcesAndAuthenticatedAPI(t *testing.T) {
+	var pageReady, apiAuthorized atomic.Bool
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/dashboard/":
+			if !pageReady.Load() {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Write([]byte("<title>Dashboard</title>"))
+		case "/daemon.StartedService/GetVersion":
+			requests.Add(1)
+			w.Header().Set("Content-Type", "application/grpc-web+proto")
+			status := "grpc-status: 16\r\n"
+			var reply bytes.Buffer
+			if apiAuthorized.Load() && r.Header.Get("Authorization") == "Bearer test-key" {
+				reply.Write([]byte{0, 0, 0, 0, 3, 10, 1, '1'})
+				status = "grpc-status: 0\r\n"
+			}
+			reply.WriteByte(128)
+			binary.Write(&reply, binary.BigEndian, uint32(len(status)))
+			reply.WriteString(status)
+			w.Write(reply.Bytes())
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	endpoint := dashboard.Endpoint{Address: strings.TrimPrefix(server.URL, "http://"), Path: "/dashboard/", Token: "test-key", LogTag: "0"}
+	logs := []string{"sing-box[11]: ERROR service/api[0]: update dashboard: status 503"}
+	logs = append(logs, "sing-box[12]: ERROR service/api[other]: update dashboard: status 503")
+	status := func() map[string]any {
+		return dashboard.Probe(context.Background(), server.Client(), endpoint, 12, logs)
+	}
+	if result := status(); result["state"] != "loading" || requests.Load() != 0 {
+		t.Fatalf("used stale logs or connected before resources were ready: %v", result)
+	}
+	logs = append(logs, "sing-box[12]: INFO service/api[0]: updating dashboard from URL: https://example.test")
+	if result := status(); result["state"] != "downloading" {
+		t.Fatalf("missing download feedback: %v", result)
+	}
+	logs = append(logs, "sing-box[12]: ERROR service/api[0]: update dashboard: status 503")
+	if result := status(); result["reason"] != "download" {
+		t.Fatalf("missing download failure: %v", result)
+	}
+	pageReady.Store(true)
+	if result := status(); result["reason"] != "download" {
+		t.Fatalf("a HTML directory listing must not hide the download failure: %v", result)
+	}
+	logs = append(logs, "sing-box[12]: INFO service/api[0]: dashboard: updated")
+	if result := status(); result["reason"] != "api" {
+		t.Fatalf("accepted the HTML without authentication: %v", result)
+	}
+	apiAuthorized.Store(true)
+	if result := status(); result["state"] != "ready" || result["session"] != 12 {
+		t.Fatalf("did not recover when the API became available: %v", result)
+	}
+}
+
+func TestDashboardWaitFollowsCoreSession(t *testing.T) {
+	wait := &dashboard.Wait{}
+	start := time.Unix(100, 0)
+	for _, test := range []struct {
+		pid     int
+		elapsed time.Duration
+		probe   string
+		state   string
+		reason  string
+	}{
+		{12, 0, "pending", "loading", ""},
+		{12, time.Second, "loading", "loading", ""},
+		{12, time.Minute, "downloading", "downloading", ""},
+		{12, 2 * time.Minute, "downloading", "unavailable", "timeout"},
+		{12, 3 * time.Minute, "ready", "ready", ""},
+		{13, 4 * time.Minute, "pending", "loading", ""},
+		{13, 4*time.Minute + 30*time.Second, "pending", "unavailable", "timeout"},
+		{13, 5 * time.Minute, "ready", "ready", ""},
+		{13, 6 * time.Minute, "unavailable", "unavailable", ""},
+	} {
+		result := wait.Progress(test.pid, start.Add(test.elapsed), map[string]any{"state": test.probe})
+		reason, _ := result["reason"].(string)
+		if result["state"] != test.state || reason != test.reason {
+			t.Fatalf("PID %d, %s, %s: got %v, want %s %s", test.pid, test.elapsed, test.probe, result, test.state, test.reason)
+		}
+	}
+}
+
+func TestClashDashboardDownloadsBeforeListening(t *testing.T) {
+	const config = `{"experimental":{"clash_api":{"external_controller":"127.0.0.1:9090","external_ui":"ui"}}}`
+	endpoints, _ := dashboard.Endpoints([]byte(config))
+	if len(endpoints) != 1 {
+		t.Fatal("missing Clash endpoint")
+	}
+	logs := []string{"sing-box[14]: ERROR clash-api: download external ui error: old", "sing-box[15]: INFO clash-api: downloading external ui using outbound/direct[DR]"}
+	if result := dashboard.Preparing(endpoints[0], 15, logs); result["state"] != "downloading" {
+		t.Fatalf("Clash download was not detected before its listener was ready: %v", result)
+	}
+	logs = append(logs, "sing-box[15]: ERROR clash-api: download external ui error: download external ui failed: 503")
+	if result := dashboard.Preparing(endpoints[0], 15, logs); result["reason"] != "download" {
+		t.Fatalf("failed Clash download was not detected: %v", result)
+	}
+}
+func TestOverrideDefaultAndExplicitPreference(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "manager.json")
+	state, err := readStateFile(path)
+	if err != nil || !state.Overrides {
+		t.Fatalf("expected an enabled default: %+v, %v", state, err)
+	}
+	for _, enabled := range []bool{false, true} {
+		state.Overrides = enabled
+		data, err := json.Marshal(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		loaded, err := readStateFile(path)
+		if err != nil || loaded.Overrides != enabled {
+			t.Fatalf("preference changed after reload: %+v, %v", loaded, err)
+		}
+	}
+}

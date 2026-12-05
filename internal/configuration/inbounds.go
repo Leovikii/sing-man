@@ -1,0 +1,158 @@
+package configuration
+
+import (
+	"encoding/json"
+	"errors"
+	"net"
+	"strconv"
+)
+
+type inbound map[string]json.RawMessage
+
+func desktopInboundTypes(raw []byte) (map[string]json.RawMessage, []inbound, int, int, error) {
+	var top map[string]json.RawMessage
+	var inbounds []inbound
+	if json.Unmarshal(raw, &top) != nil || json.Unmarshal(top["inbounds"], &inbounds) != nil {
+		return nil, nil, -1, -1, errors.New("configuration has no editable inbounds")
+	}
+	proxy, tun := -1, -1
+	for i, in := range inbounds {
+		switch string(in["type"]) {
+		case `"mixed"`, `"http"`:
+			if proxy >= 0 {
+				return nil, nil, -1, -1, errors.New("configuration has multiple proxy inbounds")
+			}
+			proxy = i
+		case `"tun"`:
+			if tun >= 0 {
+				return nil, nil, -1, -1, errors.New("configuration has multiple TUN inbounds")
+			}
+			tun = i
+		}
+	}
+	return top, inbounds, proxy, tun, nil
+}
+
+func DesktopModes(raw []byte) []string {
+	_, _, proxy, tun, err := desktopInboundTypes(raw)
+	if err != nil {
+		return nil
+	}
+	var modes []string
+	if proxy >= 0 {
+		modes = append(modes, "proxy")
+	}
+	if tun >= 0 {
+		modes = append(modes, "tun")
+	}
+	if proxy >= 0 && tun >= 0 {
+		modes = append(modes, "mixed")
+	}
+	return modes
+}
+
+const desktopIPv6 = "fdfe:dcba:9876::1/126"
+
+func DesktopIPv6Available(raw []byte) bool {
+	_, original, _, tun, err := desktopInboundTypes(raw)
+	if err != nil || tun < 0 {
+		return false
+	}
+	var addresses []string
+	if json.Unmarshal(original[tun]["address"], &addresses) != nil {
+		return false
+	}
+	for _, address := range addresses {
+		if address == desktopIPv6 {
+			return true
+		}
+	}
+	return false
+}
+
+func DesktopInbounds(raw []byte, mode string, disableIPv6 bool) ([]byte, error) {
+	top, original, proxy, tun, err := desktopInboundTypes(raw)
+	if err != nil {
+		return nil, err
+	}
+	if (mode == "proxy" || mode == "mixed") && proxy < 0 || (mode == "tun" || mode == "mixed") && tun < 0 {
+		return nil, errors.New("the profile does not provide the inbounds for this connection mode")
+	}
+	if mode != "proxy" && mode != "tun" && mode != "mixed" {
+		return nil, errors.New("unsupported connection mode")
+	}
+	var next []inbound
+	for i, in := range original {
+		if (i == proxy && mode == "tun") || (i == tun && mode == "proxy") {
+			continue
+		}
+		if i == proxy {
+			in["set_system_proxy"] = json.RawMessage(`true`)
+		}
+		if i == tun && disableIPv6 {
+			var originalAddresses []string
+			if json.Unmarshal(in["address"], &originalAddresses) == nil {
+				addresses := make([]string, 0, len(originalAddresses))
+				for _, address := range originalAddresses {
+					if address != desktopIPv6 {
+						addresses = append(addresses, address)
+					}
+				}
+				if len(addresses) != len(originalAddresses) {
+					in["address"], _ = json.Marshal(addresses)
+				}
+			}
+		}
+		next = append(next, in)
+	}
+	top["inbounds"], _ = json.Marshal(next)
+	return json.Marshal(top)
+}
+
+// WindowsCoreConfig identifies privileged features and leaves current-user proxy ownership to the host.
+func WindowsCoreConfig(raw []byte) (candidate []byte, elevate bool, proxy string, err error) {
+	var top map[string]json.RawMessage
+	if json.Unmarshal(raw, &top) != nil || top == nil {
+		return nil, false, "", errors.New("configuration is not a JSON object")
+	}
+	var inbounds, outbounds []inbound
+	if (top["inbounds"] != nil && json.Unmarshal(top["inbounds"], &inbounds) != nil) ||
+		(top["outbounds"] != nil && json.Unmarshal(top["outbounds"], &outbounds) != nil) {
+		return nil, false, "", errors.New("invalid inbound or outbound list")
+	}
+	for _, outbound := range outbounds {
+		elevate = elevate || string(outbound["type"]) == `"bridge"`
+	}
+	for _, in := range inbounds {
+		elevate = elevate || string(in["type"]) == `"tun"`
+		if string(in["set_system_proxy"]) != "true" {
+			continue
+		}
+		var port uint16
+		var listen string
+		kind := string(in["type"])
+		if proxy != "" || (kind != `"mixed"` && kind != `"http"`) || json.Unmarshal(in["listen_port"], &port) != nil || port == 0 {
+			return nil, false, "", errors.New("system proxy requires one HTTP or mixed inbound with a valid port")
+		}
+		if in["listen"] != nil && json.Unmarshal(in["listen"], &listen) != nil {
+			return nil, false, "", errors.New("invalid system proxy listener")
+		}
+		switch listen {
+		case "", "0.0.0.0":
+			listen = "127.0.0.1"
+		case "::":
+			listen = "::1"
+		}
+		if net.ParseIP(listen) == nil {
+			return nil, false, "", errors.New("system proxy listener must be an IP address")
+		}
+		proxy = net.JoinHostPort(listen, strconv.Itoa(int(port)))
+		delete(in, "set_system_proxy")
+	}
+	if proxy == "" {
+		return raw, elevate, "", nil
+	}
+	top["inbounds"], _ = json.Marshal(inbounds)
+	candidate, err = json.Marshal(top)
+	return candidate, elevate, proxy, err
+}
