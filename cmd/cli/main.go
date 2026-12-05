@@ -468,31 +468,29 @@ func changeSite(change func(*server.Site) error, allowUninitialized bool) error 
 			return err
 		}
 	}
-	data, err := json.Marshal(site)
-	if err != nil {
-		return err
-	}
-	if err := store.Replace(file, append(data, '\n')); err != nil {
+	if err := replaceWebUISite(file, site); err != nil {
 		return err
 	}
 	if !enabled {
 		return nil
 	}
 	ctx := context.Background()
-	if err = platform.Service(ctx, "sing-man", "restart"); err == nil {
-		err = manager.WaitApp(ctx, version)
-	}
+	err = startWebUI(ctx, "restart")
 	if err != nil {
 		if rollback := store.Replace(file, previous); rollback != nil {
 			return errors.Join(err, rollback)
 		}
-		restart := platform.Service(ctx, "sing-man", "restart")
-		if restart == nil {
-			restart = manager.WaitApp(ctx, version)
-		}
-		return errors.Join(err, restart)
+		return errors.Join(err, startWebUI(ctx, "restart"))
 	}
 	return printSiteURL(site)
+}
+
+func replaceWebUISite(file string, site server.Site) error {
+	data, err := json.Marshal(site)
+	if err != nil {
+		return err
+	}
+	return store.Replace(file, append(data, '\n'))
 }
 
 func printSiteURL(site server.Site) error {

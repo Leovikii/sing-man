@@ -382,6 +382,7 @@ func (b *Backend) startCore(ctx context.Context, candidate coreCandidate) error 
 	}()
 	select {
 	case <-process.exited:
+		<-logsDone
 		if len(process.logs) > 0 {
 			return fmt.Errorf("sing-box quit during startup: %s", process.logs[len(process.logs)-1])
 		}

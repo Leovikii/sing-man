@@ -2,9 +2,38 @@ package main
 
 import (
 	"bufio"
+	"bytes"
+	"io"
 	"strings"
 	"testing"
+
+	"github.com/Leovikii/sing-man/internal/server"
 )
+
+func TestPrintWebUIAccess(t *testing.T) {
+	site := server.Site{Bind: "[::]:9091", Names: []string{"192.0.2.10"}}
+	translate := func(s string) string { return s }
+	var out bytes.Buffer
+	if err := printWebUIAccess(&out, site, "generated-secret", translate); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); got != "\nWebUI address: http://192.0.2.10:9091/\nWebUI password: generated-secret\n" {
+		t.Fatalf("unexpected initialization output: %q", got)
+	}
+	out.Reset()
+	if err := printWebUIAccess(&out, site, "", translate); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); !strings.Contains(got, "sing-man passwd") || strings.Contains(got, "WebUI password:") {
+		t.Fatalf("unexpected existing-credential output: %q", got)
+	}
+	r, w := io.Pipe()
+	r.Close()
+	defer w.Close()
+	if err := printWebUIAccess(w, site, "generated-secret", translate); err == nil || !strings.Contains(err.Error(), "sing-man passwd") {
+		t.Fatalf("failed output must leave reset guidance: %v", err)
+	}
+}
 
 func TestMenuLanguageAndNavigation(t *testing.T) {
 	locale := map[string]string{"LC_ALL": "en_US.UTF-8", "LC_MESSAGES": "zh_CN.UTF-8"}

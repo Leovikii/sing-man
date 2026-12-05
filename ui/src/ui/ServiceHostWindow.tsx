@@ -77,7 +77,7 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
   const profileUpdate = { ...update, error: profileError ? noticeMessage : undefined }
   const configuration = useConfigurationDialog(selectedProfile, profileUpdate.updated)
   const settingPending = pending && ['saveSettings', 'setCoreDirect', 'setUpdatePreview', 'setConfigOverrides', 'setInboundOverride', 'setIPv6Override', 'setLogLevel'].includes(pending.kind)
-  const busy = status === 'loading' || status === 'unavailable' || Boolean(pending && !settingPending)
+  const busy = status === 'loading' || status === 'unavailable' || Boolean(pending)
   const portPending = pending?.kind === 'mode' && (pending.value === 'config' || pending.value === 'all')
   const pendingMode = pending?.kind === 'mode' && !portPending ? pending.value : undefined
   const canStart = status === 'stopped' || status === 'standby' || status === 'error' || status === 'networkTimeout' || status === 'detecting' || status === 'networkUnverified'
@@ -99,13 +99,18 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
   const modes = modeControl?.options ?? []
   const showInboundSettings = inboundOverride?.editable
   const { autostart, startupDelay, autoConnect, closeAction } = snapshot.settings
-  const saveSettings = (settings: typeof snapshot.settings) => void execute({ kind: 'saveSettings', settings: { ...snapshot.settings, ...settings } })
+  const saveSettings = (settings: typeof snapshot.settings) => void execute({ kind: 'saveSettings', settings })
   const installing = Object.values(snapshot.updates ?? {}).some(update => update.state === 'updating')
   const coreUpdate = snapshot.updates?.core
   const appUpdate = snapshot.updates?.app
   const updateTarget = pending?.kind === 'checkUpdate' || pending?.kind === 'installUpdate' ? pending.target : undefined
   const previousUpdate = useRef({ updates: snapshot.updates, target: updateTarget })
   const [updateFailure, setUpdateFailure] = useState('')
+  useEffect(() => {
+    void client.takeUpdateRollback?.().then(rolledBack => {
+      if (rolledBack) setUpdateFailure('The application update failed. The previous version has been restored.')
+    }).catch(() => undefined)
+  }, [client])
   useEffect(() => {
     const previous = previousUpdate.current
     previousUpdate.current = { updates: snapshot.updates, target: updateTarget }

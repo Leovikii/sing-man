@@ -155,9 +155,17 @@ func main() {
 		application.InvokeSync(backend.saveWindowPlacement)
 		app.Quit()
 	}
+	var creatingWindow bool
 	show := func() {
 		application.InvokeAsync(func() {
 			if quitting.Load() {
+				return
+			}
+			if backend.windowClosing.Load() {
+				backend.reopenWindow = true
+				return
+			}
+			if creatingWindow {
 				return
 			}
 			if window := backend.window.Load(); window != nil {
@@ -166,6 +174,8 @@ func main() {
 				window.Focus()
 				return
 			}
+			creatingWindow = true
+			defer func() { creatingWindow = false }()
 			window := app.Window.NewWithOptions(application.WebviewWindowOptions{
 				Title: "Sing Man", Width: 1040, Height: 720, MinWidth: 320, MinHeight: 350, Frameless: true,
 				BackgroundType: application.BackgroundTypeTranslucent,
@@ -173,7 +183,7 @@ func main() {
 			})
 			backend.window.Store(window)
 			window.RegisterHook(events.Common.WindowClosing, func(event *application.WindowEvent) {
-				if !quitting.Load() && backend.window.Load() == window {
+				if !quitting.Load() && !backend.windowClosing.Load() && backend.window.Load() == window {
 					event.Cancel()
 					app.Event.Emit("sing-man:window-close-request")
 				}
@@ -195,6 +205,7 @@ func main() {
 			})
 		})
 	}
+	backend.showWindow = show
 	tray := app.SystemTray.New()
 	tray.SetTooltip("Sing Man")
 	tray.SetIcon(trayStoppedIcon)
