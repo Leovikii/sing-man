@@ -5,6 +5,9 @@ set -e
 . /lib/functions.sh
 pkgname=sing-man
 add_group_and_user
+if [ ! -d /usr/lib/sing-man/state ]; then
+    mkdir -p -m 0700 /usr/lib/sing-man/state
+fi
 if [ ! -d /etc/sing-man ]; then
     mkdir -m 0750 /etc/sing-man
 fi

@@ -9,8 +9,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/Leovikii/sing-man/internal/corefetch"
 	"github.com/Leovikii/sing-man/internal/platform"
@@ -22,15 +24,24 @@ var corePending = StateDir + "/core.pending"
 var coreCache = StateDir + "/core-current" + platform.Extension()
 
 const defaultCoreConfig = `{"inbounds":[],"outbounds":[{"type":"direct","tag":"direct"}]}`
+const coreOriginPath = ConfigDir + "/core-origin.json"
+
+type coreOrigin struct {
+	Path    string
+	Content []byte
+}
 
 type coreUndo struct {
-	Core      platform.Core
-	State     State
-	Config    []byte
-	UCI       []byte
-	Previous  string
-	Delayed   bool
-	Directory string
+	Core       platform.Core
+	State      State
+	Config     []byte
+	UCI        []byte
+	Previous   string
+	Standalone string
+	InitScript []byte
+	Delayed    bool
+	Directory  string
+	NewOrigin  bool
 }
 
 func commandOK(ctx context.Context, path string, args ...string) error {
@@ -58,15 +69,31 @@ func removePackage(ctx context.Context, name string) error {
 	return apk(ctx, "del", name)
 }
 
-func canManageCore(core platform.Core, state State) bool {
-	if core.Version != "" || core.Package {
-		return core.Version != "" && core.Package && state.Adopted
+func canInstallCore(core platform.Core) bool {
+	return !core.Package || core.Version != ""
+}
+
+// Avoid replacing or starting another copy alongside an independently launched process.
+func checkCoreProcess(core platform.Core) error {
+	info, err := os.Stat(platform.Binary)
+	if err != nil {
+		return err
 	}
-	if !platform.Debian() {
-		_, err := os.Lstat(openwrt.Init)
-		return errors.Is(err, os.ErrNotExist)
+	processes, err := os.ReadDir("/proc")
+	if err != nil {
+		return err
 	}
-	return true
+	for _, process := range processes {
+		pid, err := strconv.Atoi(process.Name())
+		if err != nil || pid == core.PID {
+			continue
+		}
+		binary, err := os.Stat(platform.ProcPath(pid, "exe"))
+		if err == nil && os.SameFile(info, binary) {
+			return errors.New("sing-box is running outside its service")
+		}
+	}
+	return nil
 }
 
 func coreClient(ctx context.Context, version string, direct, preview bool) (*corefetch.Client, error) {
@@ -179,8 +206,11 @@ func InstallCore(ctx context.Context, direct, preview, upgrade bool) error {
 	if err != nil {
 		return err
 	}
-	if core.Package && core.Version != "" {
-		if !upgrade {
+	if !canInstallCore(core) {
+		return errors.New("installed sing-box version could not be verified")
+	}
+	if core.Version != "" {
+		if !upgrade && core.Package {
 			return nil
 		}
 		asset, err := coreLatest(ctx, direct, preview)
@@ -191,9 +221,6 @@ func InstallCore(ctx context.Context, direct, preview, upgrade bool) error {
 			return nil
 		}
 		return installCorePackage(ctx, asset.Version, direct, preview)
-	}
-	if core.Version != "" || core.Package {
-		return errors.New("existing sing-box installation needs to be managed before installing a package")
 	}
 	return installCorePackage(ctx, "", direct, preview)
 }
@@ -218,8 +245,11 @@ func UninstallCore(ctx context.Context, direct bool) (result error) {
 	if core.Version == "" && !core.Package {
 		return nil
 	}
-	if !canManageCore(core, state) {
-		return errors.New("manage the installed sing-box first")
+	if !core.Package || core.Version == "" {
+		return errors.New("sing-box is not a recognized system package")
+	}
+	if err := checkCoreProcess(core); err != nil {
+		return err
 	}
 	directory, err := os.MkdirTemp(StateDir, "core-remove-")
 	if err != nil {
@@ -264,7 +294,8 @@ func UninstallCore(ctx context.Context, direct bool) (result error) {
 	if err := restoreFile(core.Config, config); err != nil {
 		return err
 	}
-	state.Adopted = false
+	state.ProfileRequired = state.needsConfiguration()
+	state.Managed = false
 	if err := saveState(state); err != nil {
 		return err
 	}
@@ -280,8 +311,8 @@ func installCorePackage(ctx context.Context, version string, direct, preview boo
 	if err != nil {
 		return err
 	}
-	if !canManageCore(core, state) {
-		return errors.New("existing sing-box installation needs to be managed before updating")
+	if !canInstallCore(core) {
+		return errors.New("installed sing-box version could not be verified")
 	}
 	directory, err := os.MkdirTemp(StateDir, "core-update-")
 	if err != nil {
@@ -295,6 +326,9 @@ func installCorePackage(ctx context.Context, version string, direct, preview boo
 	asset, candidate, err := fetchCore(ctx, version, direct, preview, directory)
 	if err != nil {
 		return err
+	}
+	if core.Version != "" && corefetch.Compare(asset.Version, core.Version) <= 0 {
+		return nil
 	}
 	extraction := filepath.Join(directory, "extracted")
 	executable, err := coreBinary(ctx, candidate, extraction)
@@ -340,6 +374,16 @@ func installCorePackage(ctx context.Context, version string, direct, preview boo
 	if err != nil || configDigest(configAgain) != configDigest(config) {
 		return errors.New("configuration changed during update preparation")
 	}
+	if core.Version != "" {
+		current, err := platform.Read(ctx)
+		if err != nil || current != core {
+			return errors.New("sing-box changed during update preparation")
+		}
+		if err := checkCoreProcess(core); err != nil {
+			return err
+		}
+	}
+	undo.NewOrigin = !fileExists(coreOriginPath)
 	if err := store.WriteJSON(corePending, undo); err != nil {
 		return err
 	}
@@ -348,8 +392,26 @@ func installCorePackage(ctx context.Context, version string, direct, preview boo
 			result = errors.Join(result, recoverCore(context.WithoutCancel(ctx)))
 		}
 	}()
+	if undo.NewOrigin {
+		if err := store.WriteJSON(coreOriginPath, coreOrigin{Path: core.Config, Content: config}); err != nil {
+			return err
+		}
+	}
 	if config == nil {
 		if err := store.Write(core.Config, []byte(defaultCoreConfig), 0o600); err != nil {
+			return err
+		}
+	}
+	if core.Version != "" && core.Fallback {
+		if core.Running {
+			if err := platform.Action(ctx, "stop"); err != nil {
+				return err
+			}
+			if err := platform.Wait(ctx, false); err != nil {
+				return err
+			}
+		}
+		if err := platform.Action(ctx, "disable"); err != nil {
 			return err
 		}
 	}
@@ -369,23 +431,27 @@ func installCorePackage(ctx context.Context, version string, direct, preview boo
 			return err
 		}
 	}
-	if core.Running {
-		if err := platform.Action(ctx, "restart"); err != nil {
+	if core.Version != "" {
+		installed, err := platform.Read(ctx)
+		if err != nil || installed.Config != core.Config || installed.WorkDir != core.WorkDir {
+			return errors.New("the new service does not preserve the existing configuration paths")
+		}
+		installedConfig, err := readConfig(core.Config)
+		if err != nil {
 			return err
 		}
-		if err := platform.Wait(ctx, true); err != nil {
-			return err
-		}
-	} else {
-		if err := platform.Action(ctx, "stop"); err != nil {
-			return err
+		if config != nil && configDigest(config) != configDigest(installedConfig) {
+			if err := restoreFile(core.Config, config); err != nil {
+				return err
+			}
 		}
 	}
-	if err := platform.SetBoot(ctx, core.Boot || undo.Delayed, undo.Delayed); err != nil {
+	if err := restoreCoreService(ctx, core, undo.Delayed); err != nil {
 		return err
 	}
-	state.Adopted, state.Managed = true, true
-	if core.Version == "" {
+	state.Managed = true
+	if core.Version == "" && config == nil {
+		state.ProfileRequired = state.Hash == ""
 		if state.Boot == nil {
 			state.Delayed = true
 		} else if *state.Boot && state.Hash != "" {
@@ -403,6 +469,20 @@ func installCorePackage(ctx context.Context, version string, direct, preview boo
 	return os.Remove(corePending)
 }
 
+func restoreCoreService(ctx context.Context, core platform.Core, delayed bool) error {
+	action := "stop"
+	if core.Running {
+		action = "restart"
+	}
+	if err := platform.Action(ctx, action); err != nil {
+		return err
+	}
+	if err := platform.Wait(ctx, core.Running); err != nil {
+		return err
+	}
+	return platform.SetBoot(ctx, core.Boot || delayed, delayed)
+}
+
 func backupCore(ctx context.Context, core platform.Core, state State, config []byte, directory, extraction string, direct bool) (coreUndo, error) {
 	undo := coreUndo{Core: core, State: state, Config: config, Directory: directory}
 	var err error
@@ -417,10 +497,35 @@ func backupCore(ctx context.Context, core platform.Core, state State, config []b
 		if err != nil {
 			return undo, err
 		}
-		undo.Previous, err = previousCore(ctx, core.Version, direct, directory, extraction)
+		if core.Package {
+			undo.Previous, err = previousCore(ctx, core.Version, direct, directory, extraction)
+			return undo, err
+		}
+		undo.Standalone = filepath.Join(directory, "sing-box")
+		if err := backupExecutable(platform.Binary, undo.Standalone); err != nil {
+			return undo, err
+		}
+		if !platform.Debian() && !core.Fallback {
+			undo.InitScript, err = os.ReadFile(openwrt.Init)
+		}
 		return undo, err
 	}
 	return undo, nil
+}
+
+func backupExecutable(source, target string) error {
+	info, err := os.Lstat(source)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || info.Sys().(*syscall.Stat_t).Uid != 0 {
+		return errors.New("standalone sing-box is not a regular root-owned executable")
+	}
+	data, err := os.ReadFile(source)
+	if err != nil {
+		return err
+	}
+	return store.Write(target, data, info.Mode().Perm())
 }
 
 func previousCore(ctx context.Context, version string, direct bool, directory, extraction string) (string, error) {
@@ -450,6 +555,9 @@ func previousCore(ctx context.Context, version string, direct bool, directory, e
 	if err := os.Mkdir(previous, 0o700); err != nil {
 		return "", err
 	}
+	if file := nativeRollbackPackage(ctx, previous, matches, extraction); file != "" {
+		return file, nil
+	}
 	_, file, err := fetchCore(ctx, version, direct, true, previous)
 	if err != nil {
 		return "", fmt.Errorf("verified rollback package is unavailable: %w", err)
@@ -458,6 +566,52 @@ func previousCore(ctx context.Context, version string, direct bool, directory, e
 		return "", errors.New("rollback package does not match the installed sing-box binary")
 	}
 	return file, os.RemoveAll(extraction)
+}
+
+func nativeRollbackPackage(ctx context.Context, directory string, matches func(string) bool, extraction string) string {
+	var candidates []string
+	if platform.Debian() {
+		version, err := platform.Run(ctx, "/usr/bin/dpkg-query", "-W", "-f=$"+"{Version}", "sing-box")
+		arch, archErr := platform.Arch(ctx)
+		if err != nil || archErr != nil {
+			return ""
+		}
+		name := "sing-box_" + strings.ReplaceAll(string(version), ":", "%3a") + "_" + arch + ".deb"
+		candidate := filepath.Join(directory, name)
+		cached := filepath.Join("/var/cache/apt/archives", name)
+		if data, err := os.ReadFile(cached); err == nil && store.Write(candidate, data, 0o600) == nil {
+			candidates = append(candidates, candidate)
+		} else {
+			// APT authenticates downloads against its configured repository metadata.
+			download, cancel := context.WithTimeout(ctx, 35*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(download, "/usr/bin/apt-get", "download", "sing-box="+string(version))
+			cmd.Dir = directory
+			if err := cmd.Run(); err == nil {
+				candidates = append(candidates, candidate)
+			}
+		}
+	} else {
+		installed, err := platform.Run(ctx, "/usr/bin/apk", "list", "--installed", "sing-box")
+		fields := strings.Fields(string(installed))
+		if err != nil || len(fields) == 0 || !strings.HasPrefix(fields[0], "sing-box-") {
+			return ""
+		}
+		name := fields[0]
+		if apk(ctx, "fetch", "--output", directory, "sing-box="+strings.TrimPrefix(name, "sing-box-")) == nil {
+			candidates = append(candidates, filepath.Join(directory, name+".apk"))
+		}
+	}
+	for _, file := range candidates {
+		valid := matches(file)
+		if os.RemoveAll(extraction) != nil {
+			return ""
+		}
+		if valid {
+			return file
+		}
+	}
+	return ""
 }
 
 func restoreFile(path string, content []byte) error {
@@ -488,9 +642,19 @@ func recoverCore(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("restore previous core package: %w", err)
 		}
-	} else if platform.Installed(ctx, "sing-box") {
+	} else if platform.Debian() || platform.Installed(ctx, "sing-box") {
 		if err := removePackage(ctx, "sing-box"); err != nil {
 			return err
+		}
+	}
+	if undo.Standalone != "" {
+		if err := backupExecutable(undo.Standalone, platform.Binary); err != nil {
+			return err
+		}
+		if undo.InitScript != nil {
+			if err := store.Write(openwrt.Init, undo.InitScript, 0o755); err != nil {
+				return err
+			}
 		}
 	}
 	if err := safeConfig(undo.Core.Config); err != nil {
@@ -504,23 +668,18 @@ func recoverCore(ctx context.Context) error {
 			return err
 		}
 	}
-	if undo.Previous != "" {
-		if err := platform.SetBoot(ctx, undo.Core.Boot || undo.Delayed, undo.Delayed); err != nil {
-			return err
-		}
-		if undo.Core.Running {
-			if err := platform.Action(ctx, "restart"); err != nil {
-				return err
-			}
-			if err := platform.Wait(ctx, true); err != nil {
-				return err
-			}
-		} else if err := platform.Action(ctx, "stop"); err != nil {
+	if undo.Previous != "" || undo.Standalone != "" {
+		if err := restoreCoreService(ctx, undo.Core, undo.Delayed); err != nil {
 			return err
 		}
 	}
 	if err := saveState(undo.State); err != nil {
 		return err
+	}
+	if undo.NewOrigin {
+		if err := restoreFile(coreOriginPath, nil); err != nil {
+			return err
+		}
 	}
 	if undo.Previous != "" {
 		staged := filepath.Join(undo.Directory, "restore-cache"+platform.Extension())

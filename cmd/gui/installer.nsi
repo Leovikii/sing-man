@@ -12,8 +12,6 @@ SetCompressor /SOLID lzma
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${REGISTRATION_NAME}"
 !define WEBVIEW_GUID "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
 Var Updating
-Var ClearDataCheckbox
-Var RemoveData
 
 Name "Sing Man"
 OutFile "${INSTALLER_OUTPUT}"
@@ -29,7 +27,7 @@ VIAddVersionKey "LegalCopyright" "Sing Man contributors"
 ShowInstDetails show
 
 !insertmacro MUI_PAGE_INSTFILES
-UninstPage custom un.Confirm un.SaveOptions
+UninstPage custom un.Confirm
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
 !insertmacro MUI_LANGUAGE "SimpChinese"
@@ -40,12 +38,10 @@ LangString FailedUpdate ${LANG_ENGLISH} "Sing Man could not be installed. Close 
 LangString FailedUpdate ${LANG_SIMPCHINESE} "无法安装 Sing Man。请退出 Sing Man 后重试。"
 LangString LaunchFailed ${LANG_ENGLISH} "Sing Man is installed but could not open. Retry now or open Sing Man from Start."
 LangString LaunchFailed ${LANG_SIMPCHINESE} "Sing Man 已安装，但未能启动。请重试，或从开始菜单打开 Sing Man。"
-LangString ClearData ${LANG_ENGLISH} "Remove Sing Man settings, configurations, downloaded kernel and local data"
-LangString ClearData ${LANG_SIMPCHINESE} "清理 Sing Man 的设置、配置、下载的内核和本地数据"
 LangString UninstallTitle ${LANG_ENGLISH} "Uninstall Sing Man"
 LangString UninstallTitle ${LANG_SIMPCHINESE} "卸载 Sing Man"
-LangString UninstallDetail ${LANG_ENGLISH} "Review the options before uninstalling Sing Man."
-LangString UninstallDetail ${LANG_SIMPCHINESE} "请在卸载 Sing Man 前确认清理选项。"
+LangString UninstallDetail ${LANG_ENGLISH} "Uninstalling removes the app, its settings, configurations and downloaded kernel."
+LangString UninstallDetail ${LANG_SIMPCHINESE} "卸载会删除程序、设置、配置和已下载的内核。"
 LangString CleanupFailed ${LANG_ENGLISH} "Could not remove $LOCALAPPDATA\${REGISTRATION_NAME}. Close any programs using it and retry."
 LangString CleanupFailed ${LANG_SIMPCHINESE} "无法清理 $LOCALAPPDATA\${REGISTRATION_NAME}。请关闭正在使用该目录的程序后重试。"
 LangString UninstallFailed ${LANG_ENGLISH} "Could not complete the uninstall. Exit Sing Man and retry."
@@ -204,14 +200,7 @@ Function un.Confirm
   Abort
   ${NSD_CreateLabel} 0 0 100% 22u "$INSTDIR"
   Pop $0
-  ${NSD_CreateCheckbox} 0 30u 100% 28u "$(ClearData)"
-  Pop $ClearDataCheckbox
-  ${NSD_Check} $ClearDataCheckbox
   nsDialogs::Show
-FunctionEnd
-
-Function un.SaveOptions
-  ${NSD_GetState} $ClearDataCheckbox $RemoveData
 FunctionEnd
 
 Section "Uninstall"
@@ -223,8 +212,7 @@ Section "Uninstall"
   IfErrors failed
   StrCmp $0 0 0 failed
 cleanup:
-  StrCmp $RemoveData ${BST_CHECKED} 0 remove
-  IfFileExists "$LOCALAPPDATA\${REGISTRATION_NAME}\" 0 remove
+  IfFileExists "$LOCALAPPDATA\${REGISTRATION_NAME}\*.*" 0 remove
   ClearErrors
   RMDir /r "$LOCALAPPDATA\${REGISTRATION_NAME}"
   IfErrors 0 remove

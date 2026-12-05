@@ -12,10 +12,12 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/unix"
 
 	"github.com/Leovikii/sing-man/internal/manager"
+	"github.com/Leovikii/sing-man/internal/platform"
 	"github.com/Leovikii/sing-man/internal/server"
 	"github.com/Leovikii/sing-man/internal/store"
 	shared "github.com/Leovikii/sing-man/ui"
@@ -270,7 +272,6 @@ func (c console) kernelMenu() error {
 		boot := state.Boot != nil && *state.Boot
 		return []menuItem{
 			{"Install sing-box", updateMenuAction("installUpdate", "core")},
-			{"Manage existing sing-box", cliAction("core", "adopt")},
 			{"Start", cliAction("core", "start")}, {"Stop", cliAction("core", "stop")}, {"Restart", cliAction("core", "restart")},
 			{"Logs", cliAction("core", "logs")},
 			{"Check for updates", updateMenuAction("checkUpdate", "core")},
@@ -427,12 +428,16 @@ func currentWebUIBind() string {
 
 func (c console) webUIMenu() error {
 	return c.menu("WebUI management", "Back", func() []menuItem {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		services, serviceErr := platform.ReadPanelStatus(ctx)
+		healthy := serviceErr == nil && services.WebUI == "running" && services.Worker == "running" && manager.WaitApp(ctx, version) == nil
 		host, port, err := net.SplitHostPort(currentWebUIBind())
 		if err != nil {
 			host, port = "Could not read status", "Could not read status"
 		}
 		return []menuItem{
-			{currentValue("Service status", toggleValue(manager.WebUIEnabled(), nil)), func() error {
+			{currentValue("Service status", toggleValue(healthy, serviceErr)), func() error {
 				fmt.Println(currentWebUIBind())
 				if manager.WebUIEnabled() {
 					site, err := store.Read[server.Site](filepath.Join(manager.ConfigDir, "host.json"))

@@ -20,7 +20,7 @@ Run `sing-man` to open the main menu. **Program management**, **Kernel managemen
 
 ## Manage sing-box
 
-Use `sing-man install-core` to install the current eligible sing-box package. Add `--preview` to include preview builds or `--direct` to download directly. Run `sing-man core adopt` to manage an existing supported installation, or `sing-man config import FILE` to apply a local configuration. With the WebUI enabled, HTTPS subscriptions can also be managed in **Configuration**. [Official sing-box releases](https://github.com/SagerNet/sing-box/releases)
+Use `sing-man install-core` to install the current eligible sing-box package. Add `--preview` to include preview builds or `--direct` to download directly. Sing Man automatically manages an existing sing-box installation on Debian and OpenWrt. First-time initialization checks for a newer official package and upgrades in place when rollback is available. Use `sing-man config import FILE` to apply a local configuration. With the WebUI enabled, manage HTTPS subscriptions in **Configuration**. [Official sing-box releases](https://github.com/SagerNet/sing-box/releases)
 
 Use `sing-man install-core --upgrade` to update or `sing-man uninstall-core` to remove a managed core and retain its configuration. `sing-man recover-core` recovers an interrupted core or configuration operation.
 
@@ -39,5 +39,5 @@ For private HTTPS subscriptions, authorize the hostname in `/etc/sing-man/subscr
 
 - Update the application and kernel in **Settings → Application** or in the corresponding CLI menus. Turn on each product's preview setting to include its prereleases. To install a specific newer signed application release over SSH, run `sing-man update app VERSION` and check `sing-man update-status app`.
 - For SSH recovery, run `sing-man recover-app` to check an interrupted update. Reinstall a verified local package with `sh install-sing-man.sh install --file PACKAGE` if needed.
-- Run `sh install-sing-man.sh uninstall` to remove the application and restore native startup control. The application retains settings and sing-box configuration.
+- Run `sh install-sing-man.sh uninstall` or `sing-man uninstall` to remove Sing Man and clear its settings, WebUI credentials, caches and recovery files. Use the separate kernel management command to remove the system sing-box package. Application updates preserve settings.
 - Before an OpenWrt firmware upgrade, use `sysupgrade -l` to check the saved paths. Reinstall Sing Man after reboot and verify the sing-box package and configuration before starting it.

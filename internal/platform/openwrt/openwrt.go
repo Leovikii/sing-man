@@ -15,18 +15,20 @@ import (
 
 const Binary = "/usr/bin/sing-box"
 const Init = "/etc/init.d/sing-box"
+const Fallback = "/etc/init.d/sing-man-core"
 const UCI = "/etc/config/sing-box"
 const BootInit = "/etc/init.d/sing-man-core-boot"
 const LockFile = "/var/lock/sm-manager.lock"
 
 type Core struct {
-	Version string
-	Package bool
-	Running bool
-	PID     int
-	Config  string
-	WorkDir string
-	Boot    bool
+	Version  string
+	Package  bool
+	Fallback bool
+	Running  bool
+	PID      int
+	Config   string
+	WorkDir  string
+	Boot     bool
 }
 
 func Run(ctx context.Context, name string, args ...string) ([]byte, error) {
@@ -143,7 +145,15 @@ func allowsStart(ctx context.Context) (bool, error) {
 	}
 }
 
+func fallbackService() bool {
+	_, err := os.Lstat(Init)
+	return errors.Is(err, os.ErrNotExist)
+}
+
 func Action(ctx context.Context, action string) error {
+	if fallbackService() {
+		return do(ctx, Fallback, action)
+	}
 	switch action {
 	case "start", "restart", "enable":
 		if err := do(ctx, "/sbin/uci", "-q", "export", "sing-box"); err != nil {
@@ -176,6 +186,10 @@ func Action(ctx context.Context, action string) error {
 
 func Status(ctx context.Context) (int, error) {
 	pid, _, err := ServiceState(ctx, "sing-box")
+	if err != nil || pid != 0 || !fallbackService() {
+		return pid, err
+	}
+	pid, _, err = ServiceState(ctx, "sing-man-core")
 	return pid, err
 }
 
@@ -223,6 +237,11 @@ func Read(ctx context.Context) (core Core, err error) {
 	core.PID, err = Status(ctx)
 	core.Running = core.PID != 0
 	if err != nil {
+		return core, err
+	}
+	core.Fallback = fallbackService()
+	if core.Fallback {
+		core.Boot, err = Enabled(ctx, Fallback)
 		return core, err
 	}
 	core.Boot, err = Enabled(ctx, Init)
@@ -279,14 +298,21 @@ func SetBoot(ctx context.Context, enabled, delayed bool) error {
 }
 
 func Logs(ctx context.Context) []string {
-	data, err := Run(ctx, "/sbin/logread", "-e", "sing-box", "-l", "120")
+	data, err := Run(ctx, "/sbin/logread", "-e", "sing-", "-l", "120")
 	if err != nil {
 		return nil
 	}
 	if len(data) > 48<<10 {
 		data = data[len(data)-(48<<10):]
 	}
-	return strings.Split(strings.TrimSpace(string(data)), "\n")
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	logs := lines[:0]
+	for _, line := range lines {
+		if strings.Contains(line, "sing-box") || strings.Contains(line, "sing-man-core") {
+			logs = append(logs, line)
+		}
+	}
+	return logs
 }
 
 func ProcPath(pid int, name string) string {

@@ -34,7 +34,7 @@ GOOS=linux GOARCH=amd64 GOAMD64=v1 CGO_ENABLED=0 go build \
 
 pack="$root/cmd/cli/packaging/openwrt"
 install -D -m 0755 "$staging/sing-man" "$staging/apk/usr/bin/sing-man"
-for service in sing-man sing-man-worker sing-man-core-boot; do
+for service in sing-man sing-man-worker sing-man-core-boot sing-man-core; do
     install -D -m 0755 "$pack/$service.init" "$staging/apk/etc/init.d/$service"
 done
 install -D -m 0644 "$pack/keep.conf" "$staging/apk/lib/upgrade/keep.d/sing-man"
@@ -48,6 +48,7 @@ asset="sing-man-openwrt-x86_64-$version.apk"
     --info "description:Sing Man management server" --info "license:GPL-3.0-or-later" \
     --info "url:https://github.com/Leovikii/sing-man" --info "depends:ca-bundle" \
     --script "post-install:$pack/post-install.sh" --script "post-upgrade:$pack/post-install.sh" \
+    --script "pre-deinstall:$pack/pre-deinstall.sh" --script "post-deinstall:$pack/post-deinstall.sh" \
     --files "$staging/apk" --output "$output/$asset"
 pack="$root/cmd/cli/packaging/debian"
 install -D -m 0755 "$staging/sing-man" "$staging/deb/usr/bin/sing-man"

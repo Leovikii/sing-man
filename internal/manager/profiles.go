@@ -49,7 +49,7 @@ func (state State) profile(id string) (profile, int) {
 }
 
 func (state State) needsConfiguration() bool {
-	return state.Hash == "" && (state.Managed || state.ProfileRequired)
+	return state.Hash == "" && state.ProfileRequired
 }
 
 func profileCachePath(id string) string {
@@ -97,11 +97,11 @@ func commitProfileCache(id string, cache profileCache, state State) error {
 
 func (m Manager) manageProfile(ctx context.Context, state State, core platform.Core, input command) error {
 	current, index := state.profile(input.ID)
-	ready := state.Adopted && core.Package && core.Version != ""
+	ready := core.Version != ""
 	switch input.Kind {
 	case "importProfile":
 		if !ready || !json.Valid(input.Raw) {
-			return errors.New("install and manage sing-box before importing a configuration")
+			return errors.New("install sing-box before importing a configuration")
 		}
 		name := strings.TrimSpace(input.Name)
 		if name == "" || utf8.RuneCountInString(name) > 128 {
@@ -153,7 +153,7 @@ func (m Manager) manageProfile(ctx context.Context, state State, core platform.C
 			return err
 		}
 		if !ready && cache.Raw != nil {
-			return errors.New("install and manage sing-box before changing the subscription URL")
+			return errors.New("install sing-box before changing the subscription URL")
 		}
 		updatedCache := profileCache{}
 		next.UpdatedAt = ""
@@ -204,9 +204,6 @@ func (m Manager) manageProfile(ctx context.Context, state State, core platform.C
 			return nil
 		}
 		if !ready {
-			if state.Adopted {
-				return errors.New("install sing-box before switching profiles")
-			}
 			state.ActiveProfileID = input.ID
 			return saveState(state)
 		}
@@ -226,7 +223,7 @@ func (m Manager) manageProfile(ctx context.Context, state State, core platform.C
 			if err != nil {
 				return err
 			}
-			if before.Adopted && (cache.Raw != nil || state.needsConfiguration()) {
+			if ready && (cache.Raw != nil || state.needsConfiguration()) {
 				state.Hash, state.ProfileRequired = "", true
 				if err := removeActiveConfiguration(ctx, core, before, state); err != nil {
 					return err

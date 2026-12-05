@@ -218,8 +218,7 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
           coreActions={snapshot.canRemoveCore && <IconButton icon={<Delete16Regular />} label={t('Uninstall sing-box')} disabled={busy || installing}
             onClick={() => setConfirmRemoveCore(true)} />}
           appearance={{ theme, scheme, language, onTheme, onScheme, onLanguage, disabled: !ready, error }}
-          coreControls={<>{snapshot.canAdoptCore ? <Button disabled={busy} onClick={() => void execute({ kind: 'adoptCore' })}>{t('Manage existing sing-box')}</Button>
-            : autoConnect === undefined && autostart !== undefined && <StartupSettings enabled={autostart} disabled={busy} onChange={autostart => saveSettings({ autostart })}
+          coreControls={<>{autoConnect === undefined && autostart !== undefined && <StartupSettings enabled={autostart} disabled={busy} onChange={autostart => saveSettings({ autostart })}
               delay={startupDelay !== undefined ? { enabled: startupDelay, onChange: startupDelay => saveSettings({ startupDelay }) } : undefined} />}
             {coreUpdate && <>
               <SettingsSwitch label={t('Include prereleases')} aria-label={`${t('Include prereleases')} · sing-box`} checked={selectedKernelPreview} disabled={busy || installing || pending?.kind === 'setUpdatePreview' && pending.target === 'core'}
@@ -254,8 +253,7 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
                 running={snapshot.status === 'running'} busy={busy || installing}
                 canManage={snapshot.canManageProfiles} onSelect={id => executeOrThrow({ kind: 'selectProfile', id })}
                 onOpen={configuration.open}
-              notice={snapshot.externalConfigurationEdit && <ServiceStatusNotice title="Configuration changed on the device" intent="info"
-                action={<Button disabled={busy} onClick={() => void execute({ kind: 'adoptCore' })}>{t('Use device configuration')}</Button>} />}
+              notice={snapshot.externalConfigurationEdit && <ServiceStatusNotice title="Configuration changed on the device" intent="info" />}
               overrideSwitch={snapshot.configOverrides !== undefined && <SettingsSwitch compact aria-label={t('Config override')} checked={snapshot.configOverrides}
                 disabledFocusable={busy || installing || pending?.kind === 'setConfigOverrides'} onChange={(_, data) => void execute({ kind: 'setConfigOverrides', value: data.checked ? 'on' : 'off' })} />}
               overrides={(portOverride || showInboundSettings || snapshot.logLevelOverride !== undefined) && <>

@@ -86,9 +86,20 @@ func CoreBootDelayed(ctx context.Context) (bool, error) {
 	}
 	return openwrt.Enabled(ctx, openwrt.BootInit)
 }
+
+const FallbackService = "sing-man-core"
+
+func debianCoreService(ctx context.Context) string {
+	out, _ := Run(ctx, "/usr/bin/systemctl", "show", "--property=LoadState", "--value", "sing-box.service")
+	if strings.TrimSpace(string(out)) == "not-found" {
+		return FallbackService
+	}
+	return "sing-box"
+}
+
 func Action(ctx context.Context, action string) error {
 	if Debian() {
-		return Service(ctx, "sing-box", action)
+		return Service(ctx, debianCoreService(ctx), action)
 	}
 	return openwrt.Action(ctx, action)
 }
@@ -131,13 +142,13 @@ func ConfigPaths(ctx context.Context) (string, string, error) {
 	if !Debian() {
 		return openwrt.ConfigPaths(ctx)
 	}
-	return debianConfigPaths(ctx, Installed(ctx, "sing-box"))
+	return debianConfigPaths(ctx)
 }
 
-func debianConfigPaths(ctx context.Context, installed bool) (string, string, error) {
+func debianConfigPaths(ctx context.Context) (string, string, error) {
 	const defaultConfig = "/etc/sing-box/config.json"
 	const defaultWorkDir = "/var/lib/sing-box"
-	if !installed {
+	if debianCoreService(ctx) == FallbackService {
 		return defaultConfig, defaultWorkDir, nil
 	}
 	out, err := Run(ctx, "/usr/bin/systemctl", "show", "--property=ExecStart", "--value", "sing-box.service")
@@ -187,7 +198,7 @@ func Status(ctx context.Context) (int, error) {
 	if !Debian() {
 		return openwrt.Status(ctx)
 	}
-	out, err := Run(ctx, "/usr/bin/systemctl", "show", "--property=MainPID", "--value", "sing-box.service")
+	out, err := Run(ctx, "/usr/bin/systemctl", "show", "--property=MainPID", "--value", debianCoreService(ctx)+".service")
 	if err != nil {
 		return 0, err
 	}
@@ -202,7 +213,8 @@ func Read(ctx context.Context) (core Core, err error) {
 		return openwrt.Read(ctx)
 	}
 	core.Package = Installed(ctx, "sing-box")
-	core.Config, core.WorkDir, err = debianConfigPaths(ctx, core.Package)
+	core.Fallback = debianCoreService(ctx) == FallbackService
+	core.Config, core.WorkDir, err = debianConfigPaths(ctx)
 	if err != nil {
 		return core, err
 	}
@@ -213,7 +225,7 @@ func Read(ctx context.Context) (core Core, err error) {
 		return core, err
 	}
 	core.Version, err = Version(ctx, Binary)
-	if err != nil || !core.Package {
+	if err != nil {
 		return core, err
 	}
 	core.PID, err = Status(ctx)
@@ -221,7 +233,7 @@ func Read(ctx context.Context) (core Core, err error) {
 		return core, err
 	}
 	core.Running = core.PID != 0
-	core.Boot, err = debianEnabled(ctx, "sing-box.service")
+	core.Boot, err = debianEnabled(ctx, debianCoreService(ctx)+".service")
 	return core, err
 }
 func Wait(ctx context.Context, running bool) error {
@@ -258,7 +270,7 @@ func Logs(ctx context.Context) []string {
 	if !Debian() {
 		return openwrt.Logs(ctx)
 	}
-	data, err := Run(ctx, "/usr/bin/journalctl", "-u", "sing-box.service", "-n", "120", "--no-pager")
+	data, err := Run(ctx, "/usr/bin/journalctl", "-u", "sing-box.service", "-u", FallbackService+".service", "-n", "120", "--no-pager")
 	if err != nil {
 		return nil
 	}

@@ -111,3 +111,24 @@ func PanelAction(ctx context.Context, action string) error {
 	}
 	return nil
 }
+
+func StopCoreBoot(ctx context.Context) error {
+	return DisableCoreHelper(ctx, "sing-man-core-boot")
+}
+
+func DisableCoreHelper(ctx context.Context, unit string) error {
+	running := true
+	if !Debian() {
+		_, registered, err := openwrt.ServiceState(ctx, unit)
+		if err != nil {
+			return err
+		}
+		running = registered
+	}
+	if running {
+		if err := Service(ctx, unit, "stop"); err != nil {
+			return err
+		}
+	}
+	return Service(ctx, unit, "disable")
+}

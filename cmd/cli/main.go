@@ -45,7 +45,7 @@ func main() {
 
 var commands = [...]struct{ name, arguments, description string }{
 	{"init", " [--webui=true|false] [--bind IP:PORT] [--password-stdin]", "Initialize Sing Man or change WebUI availability"},
-	{"core", " start|stop|restart|logs|adopt|enable|disable", "Manage the sing-box service"},
+	{"core", " start|stop|restart|logs|enable|disable", "Manage the sing-box service"},
 	{"config", " import FILE", "Validate and apply a local sing-box configuration"},
 	{"override", " on|off|ports all|config|log LEVEL", "Manage overrides while the WebUI is enabled"},
 	{"status", "", "Show the WebUI, worker and boot status"},
@@ -67,7 +67,7 @@ var commands = [...]struct{ name, arguments, description string }{
 	{"uninstall-core", " [--direct]", "Remove managed sing-box and retain its configuration"},
 	{"recover-core", "", "Recover an interrupted core or configuration operation"},
 	{"apply-update", " TARGET TASK-ID", ""},
-	{"serve", "", ""}, {"worker", "", ""}, {"boot", "", ""}, {"relinquish", "", ""},
+	{"serve", "", ""}, {"worker", "", ""}, {"boot", "", ""}, {"prepare-uninstall", "", ""},
 }
 
 func helpFlag(value string) bool { return value == "-h" || value == "--help" }
@@ -140,8 +140,6 @@ func run(args []string) error {
 				fmt.Println(line)
 			}
 			return nil
-		case "adopt":
-			return (manager.Manager{Version: version}).RunLocal(ctx, "adoptCore", "")
 		case "start", "stop", "restart":
 			return (manager.Manager{Version: version}).RunLocal(ctx, args[1], "")
 		case "enable", "disable":
@@ -204,8 +202,8 @@ func run(args []string) error {
 		return worker()
 	case "boot":
 		return manager.Boot(context.Background())
-	case "relinquish":
-		return manager.Relinquish(context.Background())
+	case "prepare-uninstall":
+		return manager.PrepareUninstall(context.Background())
 	case "uninstall":
 		return manager.Uninstall(context.Background())
 	case "recover-app":

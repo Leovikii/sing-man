@@ -39,11 +39,10 @@ type Preferences struct {
 
 type State struct {
 	Schema          int       `json:"schemaVersion"`
-	Adopted         bool      `json:"adopted"`
 	Hash            string    `json:"hash"`
 	Delayed         bool      `json:"delayed"`
 	Boot            *bool     `json:"boot,omitempty"`
-	Managed         bool      `json:"managed"`
+	Managed         bool      `json:"managed"` // The installed package has been verified by Sing Man.
 	Profiles        []profile `json:"profiles,omitempty"`
 	ActiveProfileID string    `json:"activeProfileId,omitempty"`
 	ProfileRequired bool      `json:"profileRequired,omitempty"`
@@ -207,7 +206,7 @@ func (m Manager) snapshot(w http.ResponseWriter, ctx context.Context, problem er
 		}
 	}
 	settings := map[string]bool{}
-	if err == nil && core.Package && state.Adopted {
+	if err == nil && core.Version != "" {
 		delay, delayErr := platform.CoreBootDelayed(ctx)
 		if delayErr == nil {
 			settings["autostart"] = core.Boot || delay
@@ -215,7 +214,7 @@ func (m Manager) snapshot(w http.ResponseWriter, ctx context.Context, problem er
 		}
 	}
 	externalEdit := false
-	if state.Adopted && state.Hash != "" && core.Package && err == nil {
+	if state.Hash != "" && core.Version != "" && err == nil {
 		if data, readErr := readConfig(core.Config); readErr == nil {
 			externalEdit = state.Hash != configDigest(data)
 		}
@@ -226,7 +225,11 @@ func (m Manager) snapshot(w http.ResponseWriter, ctx context.Context, problem er
 	}
 	active, _ := state.profile(state.ActiveProfileID)
 	cache, _ := loadProfileCache(active.ID)
-	panel := dashboardStatus(m.dashboard, ctx, core, coreLogs)
+	panelCore := core
+	if err != nil || core.Version == "" {
+		panelCore.PID = 0
+	}
+	panel := dashboardStatus(m.dashboard, ctx, panelCore, coreLogs)
 	if core.Running && panel["state"] == "unavailable" && panel["reason"] == nil {
 		if active.ID != "" && cache.Raw == nil {
 			panel["reason"] = "unapplied"
@@ -238,10 +241,10 @@ func (m Manager) snapshot(w http.ResponseWriter, ctx context.Context, problem er
 		"status": status, "mode": nil, "profiles": profiles, "activeProfileId": nullable(active.ID), "appVersion": m.Version,
 		"coreVersion": nullable(core.Version), "updatedAt": nullable(active.UpdatedAt), "logs": logs,
 		"settings": settings, "inboundOverride": map[string]bool{"enabled": false, "editable": false},
-		"canManageProfiles": true, "canAdoptCore": err == nil && core.Package && !state.Adopted,
-		"canRemoveCore":             err == nil && core.Version != "" && canManageCore(core, state),
+		"canManageProfiles":         true,
+		"canRemoveCore":             err == nil && core.Version != "" && core.Package,
 		"externalConfigurationEdit": externalEdit,
-		"updates":                   m.updates(ctx, core, state),
+		"updates":                   m.updates(core, err == nil),
 		"dashboard":                 panel,
 	}
 	if problem != nil {
@@ -249,7 +252,7 @@ func (m Manager) snapshot(w http.ResponseWriter, ctx context.Context, problem er
 	}
 	if WebUIEnabled() {
 		result["configOverrides"] = state.Overrides
-		if state.Overrides && state.Adopted && cache.Raw != nil && !externalEdit {
+		if state.Overrides && core.Version != "" && cache.Raw != nil && !externalEdit {
 			ports, logs := overrideAvailability(cache.Raw)
 			if ports {
 				result["portOverride"] = active.AllPorts
@@ -453,34 +456,9 @@ func (m Manager) mutate(ctx context.Context, input command) error {
 	switch input.Kind {
 	case "saveProfile", "selectProfile", "removeProfile", "importProfile":
 		return m.manageProfile(ctx, state, core, input)
-	case "adoptCore":
-		if core.Version == "" || !core.Package {
-			return errors.New("no manageable sing-box package found")
-		}
-		data, err := readConfig(core.Config)
-		if err != nil {
-			return err
-		}
-		digest := configDigest(data)
-		if state.Adopted && state.Hash != digest {
-			if active, index := state.profile(state.ActiveProfileID); index >= 0 {
-				if err := saveProfileCache(active.ID, profileCache{}); err != nil {
-					return err
-				}
-				state.Profiles[index].AllPorts = false
-				state.Profiles[index].UpdatedAt = ""
-			}
-		}
-		state.Adopted = true
-		state.Hash = digest
-		state.ProfileRequired = false
-		if state.Boot == nil {
-			state.Boot = &core.Boot
-		}
-		return saveState(state)
 	}
-	if !state.Adopted || !core.Package {
-		return errors.New("manage the installed sing-box first")
+	if core.Version == "" {
+		return errors.New("sing-box is unavailable")
 	}
 	switch input.Kind {
 	case "start", "stop", "restart":
@@ -492,6 +470,11 @@ func (m Manager) mutate(ctx context.Context, input command) error {
 		}
 		if err := os.WriteFile(bootCancelled, nil, 0o600); err != nil {
 			return err
+		}
+		if input.Kind != "stop" {
+			if err := checkCoreProcess(core); err != nil {
+				return err
+			}
 		}
 		if err := platform.Action(ctx, input.Kind); err != nil {
 			return fmt.Errorf("could not %s sing-box", input.Kind)
@@ -552,11 +535,14 @@ func Boot(ctx context.Context) error {
 		return err
 	}
 	enabled, err := platform.CoreBootDelayed(ctx)
-	if err != nil || !enabled || !state.Delayed || !state.Adopted || state.needsConfiguration() || fileExists(bootCancelled) {
+	if err != nil || !enabled || !state.Delayed || state.needsConfiguration() || fileExists(bootCancelled) {
 		return err
 	}
 	core, err := platform.Read(ctx)
-	if err != nil || !fileExists(core.Config) || core.Running {
+	if err != nil || core.Version == "" || !fileExists(core.Config) || core.Running {
+		return err
+	}
+	if err := checkCoreProcess(core); err != nil {
 		return err
 	}
 	if err := platform.Action(ctx, "start"); err != nil {
