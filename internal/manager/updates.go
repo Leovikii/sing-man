@@ -1,6 +1,7 @@
 package manager
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -72,13 +73,13 @@ func CheckMaintenance() error {
 	return nil
 }
 
-func (m Manager) updates(ctx context.Context, core platform.Core, state State) map[string]updateState {
+func (m Manager) updates(core platform.Core, readable bool) map[string]updateState {
 	updates := make(map[string]updateState)
 	if fileExists(trustedReleaseKey) {
 		updates["app"] = readUpdate("app")
 	}
 	coreUpdate := readUpdate("core")
-	if canManageCore(core, state) || oneOf(coreUpdate.State, "updating", "success", "installError") {
+	if readable && canInstallCore(core) || oneOf(coreUpdate.State, "updating", "success", "installError") {
 		updates["core"] = coreUpdate
 	}
 	return updates
@@ -134,10 +135,9 @@ func (m Manager) checkUpdate(ctx context.Context, target string, background, dir
 		notes = record.Notes
 	case "core":
 		core, readErr := platform.Read(ctx)
-		state, stateErr := readState()
-		if err = errors.Join(readErr, stateErr); err == nil {
-			if !canManageCore(core, state) {
-				return errors.New("existing sing-box installation needs to be managed before updating")
+		if err = readErr; err == nil {
+			if !canInstallCore(core) {
+				return errors.New("installed sing-box version could not be verified")
 			}
 			var release corefetch.Asset
 			release, err = coreLatest(ctx, direct, preview)
@@ -202,6 +202,42 @@ func WriteUpdateStatus(w io.Writer, target string) error {
 	return json.NewEncoder(w).Encode(readUpdate(target))
 }
 
+// UpdateExistingCore checks for a newer package at first initialization.
+func UpdateExistingCore(ctx context.Context) error {
+	core, err := platform.Read(ctx)
+	if err != nil || core.Version == "" {
+		return err
+	}
+	options := readUpdate("core")
+	release, lookupErr := coreLatest(ctx, options.Direct, options.Preview)
+
+	lock, err := Lock()
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := CheckMaintenance(); err != nil {
+		return err
+	}
+	next := readUpdate("core")
+	if next.Direct != options.Direct || next.Preview != options.Preview {
+		return nil
+	}
+	if lookupErr != nil {
+		next.State, next.Error = "checkError", lookupErr.Error()
+		return setUpdate("core", next)
+	}
+	core, err = platform.Read(ctx)
+	if err != nil || core.Version == "" {
+		return err
+	}
+	if corefetch.Compare(release.Version, core.Version) <= 0 {
+		next.State, next.Version, next.Error = "latest", core.Version, ""
+		return setUpdate("core", next)
+	}
+	return startUpdate("core", release.Version, "", &options.Preview, &options.Direct)
+}
+
 func startUpdate(target, version, mirror string, preview, direct *bool) error {
 	if !oneOf(target, "app", "core") {
 		return errors.New("unsupported update target")
@@ -225,7 +261,7 @@ func startUpdate(target, version, mirror string, preview, direct *bool) error {
 		return errors.New("a previous operation needs recovery")
 	}
 	if version != "" {
-		current = updateState{Version: version, Mirror: mirror, Preview: current.Preview}
+		current = updateState{Version: version, Mirror: mirror, Preview: current.Preview, Direct: current.Direct}
 	} else if target == "app" && (current.State != "available" || current.Version == "") {
 		return errors.New("check for an application update first")
 	}
@@ -295,12 +331,11 @@ func RunUpdate(ctx context.Context, target, id, appVersion string) error {
 		return errors.New("unknown update job")
 	}
 	if target == "core" {
-		state, stateErr := readState()
 		core, readErr := platform.Read(ctx)
-		err = errors.Join(stateErr, readErr)
+		err = readErr
 		if err == nil {
-			if !canManageCore(core, state) {
-				err = errors.New("existing sing-box installation needs to be managed before updating")
+			if !canInstallCore(core) {
+				err = errors.New("installed sing-box version could not be verified")
 			} else if job.Version == "" || core.Version == "" {
 				var release corefetch.Asset
 				release, err = coreLatest(ctx, job.Direct, job.Preview)
@@ -338,7 +373,7 @@ func (m Manager) job(w http.ResponseWriter, r *http.Request) {
 	http.NotFound(w, r)
 }
 
-func Relinquish(ctx context.Context) error {
+func PrepareUninstall(ctx context.Context) error {
 	lock, err := Lock()
 	if err != nil {
 		return err
@@ -347,60 +382,118 @@ func Relinquish(ctx context.Context) error {
 	if err := CheckMaintenance(); err != nil {
 		return err
 	}
-	return relinquish(ctx)
+	if err := platform.DisableCoreHelper(ctx, platform.FallbackService); err != nil {
+		return err
+	}
+	if err := restoreNativeCore(ctx); err != nil {
+		return err
+	}
+	return errors.Join(platform.PanelAction(ctx, "stop"), platform.PanelAction(ctx, "disable"), platform.StopCoreBoot(ctx))
 }
 
-func relinquish(ctx context.Context) error {
-	if WebUIEnabled() {
-		if err := ApplyWebUIModeLocked(ctx, false); err != nil {
-			return err
-		}
-	}
+func restoreNativeCore(ctx context.Context) error {
 	state, err := readState()
 	if err != nil {
 		return err
 	}
-	if !state.Adopted {
-		return nil
+	origin, err := store.Read[coreOrigin](coreOriginPath)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
 	core, err := platform.Read(ctx)
 	if err != nil {
+		if origin.Path == "" && state.Hash == "" {
+			return nil
+		}
 		return err
 	}
-	if core.Package {
+	if core.Version == "" {
+		return nil
+	}
+	var removed bool
+	if origin.Path == core.Config {
+		removed, err = restoreCoreConfigOnUninstall(ctx, core, state, origin.Content)
+		if err != nil {
+			return err
+		}
+	} else if origin.Path == "" && core.Package && WebUIEnabled() {
+		active, err := readConfig(core.Config)
+		if err != nil {
+			return err
+		}
+		if state.Hash == configDigest(active) {
+			if err := ApplyWebUIModeLocked(ctx, false); err != nil {
+				return err
+			}
+		}
+	}
+	if !core.Fallback {
+		if removed {
+			return platform.SetBoot(ctx, false, false)
+		}
 		delayed, err := platform.CoreBootDelayed(ctx)
 		if err != nil {
 			return err
 		}
-		if err := platform.SetBoot(ctx, core.Boot || delayed, false); err != nil {
-			return fmt.Errorf("restore native autostart: %w", err)
+		if delayed {
+			if err := platform.SetBoot(ctx, true, false); err != nil {
+				return fmt.Errorf("restore native autostart: %w", err)
+			}
 		}
 	}
-	state.Adopted, state.Delayed = false, false
-	state.Boot = nil
-	return saveState(state)
+	return nil
+}
+
+func restoreCoreConfigOnUninstall(ctx context.Context, core platform.Core, state State, original []byte) (bool, error) {
+	active, err := readConfig(core.Config)
+	if err != nil || bytes.Equal(active, original) {
+		return active == nil && original == nil, err
+	}
+	if configDigest(active) != state.Hash && !bytes.Equal(active, []byte(defaultCoreConfig)) {
+		return false, nil
+	}
+	if original == nil && core.Running {
+		if err := platform.Action(ctx, "stop"); err != nil {
+			return false, err
+		}
+		if err := platform.Wait(ctx, false); err != nil {
+			return false, err
+		}
+	}
+	if err := restoreFile(core.Config, original); err != nil {
+		return false, err
+	}
+	if original != nil && core.Running {
+		restart := func() error {
+			if err := platform.Action(ctx, "restart"); err != nil {
+				return err
+			}
+			return platform.Wait(ctx, true)
+		}
+		if err := restart(); err != nil {
+			if rollback := restoreFile(core.Config, active); rollback != nil {
+				return false, errors.Join(err, rollback)
+			}
+			return false, errors.Join(err, restart())
+		}
+	}
+	return original == nil, nil
 }
 
 func Uninstall(ctx context.Context) error {
+	var err error
 	if platform.Debian() {
-		return removePackage(ctx, "sing-man")
+		err = commandOK(ctx, "/usr/bin/dpkg", "--purge", "sing-man")
+	} else {
+		err = removePackage(ctx, "sing-man")
 	}
-	lock, err := Lock()
 	if err != nil {
 		return err
 	}
-	defer lock.Close()
-	if err := CheckMaintenance(); err != nil {
-		return err
+	for _, path := range []string{ConfigDir, StateDir, RunDir, lockPath} {
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("uninstall did not clear %s", path)
+		}
 	}
-	if err := relinquish(ctx); err != nil {
-		return err
-	}
-	if err := platform.PanelAction(ctx, "stop"); err != nil {
-		return err
-	}
-	if err := platform.PanelAction(ctx, "disable"); err != nil {
-		return err
-	}
-	return removePackage(ctx, "sing-man")
+	return nil
 }

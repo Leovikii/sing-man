@@ -114,7 +114,7 @@ export function createMockHost(configuration: ConfigurationFixture, scenario: Sc
       } else if (command.kind === 'setLogLevel') {
         if (!openwrt || !overridesEnabled || !profileDownloaded.get(model.profile)) throw new HostError('operationFailed')
         logLevels.set(model.profile, command.value)
-      } else if (command.kind === 'adoptCore' || command.kind === 'removeCore' || command.kind === 'setCoreDirect' || command.kind === 'setUpdatePreview' || command.kind === 'checkUpdate' || command.kind === 'installUpdate' || command.kind === 'setIPv6Override') {
+      } else if (command.kind === 'removeCore' || command.kind === 'setCoreDirect' || command.kind === 'setUpdatePreview' || command.kind === 'checkUpdate' || command.kind === 'installUpdate' || command.kind === 'setIPv6Override') {
         throw new HostError('operationFailed')
       } else {
         if (command.kind === 'mode' && openwrt && !overridesEnabled) throw new HostError('operationFailed')

@@ -1,0 +1,12 @@
+[Unit]
+Description=Sing Man service for standalone sing-box
+After=network-online.target
+Wants=network-online.target
+ConditionPathIsExecutable=/usr/bin/sing-box
+
+[Service]
+ExecStartPre=/usr/bin/mkdir -p /var/lib/sing-box
+ExecStart=/usr/bin/sing-box -D /var/lib/sing-box -c /etc/sing-box/config.json run
+
+[Install]
+WantedBy=multi-user.target

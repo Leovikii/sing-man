@@ -3,11 +3,6 @@ import { createPresenceComponent } from '@fluentui/react-components'
 const entrance = 'cubic-bezier(0,0,0,1)'
 const exit = 'cubic-bezier(1,0,1,1)'
 
-export const PageMotion = createPresenceComponent({
-  enter: { keyframes: [{ opacity: 0, transform: 'translateY(16px)' }, { opacity: 1, transform: 'translateY(0)' }], duration: 250, easing: entrance },
-  exit: { keyframes: [{ opacity: 1 }, { opacity: 0 }], duration: 83, easing: 'linear' },
-})
-
 export const BottomSheetMotion = createPresenceComponent({
   enter: {
     keyframes: [{ transform: 'translateY(100%)' }, { transform: 'translateY(0)' }],

@@ -137,7 +137,7 @@ func (m Manager) applyConfiguration(ctx context.Context, state State, core platf
 	if err != nil {
 		return err
 	}
-	if state.Hash != "" && state.Hash != configDigest(old) {
+	if input.Kind != "importProfile" && state.Hash != "" && state.Hash != configDigest(old) {
 		return errors.New("active configuration was modified outside Sing Man")
 	}
 	cached, err := loadProfileCache(id)
@@ -190,6 +190,11 @@ func (m Manager) applyConfiguration(ctx context.Context, state State, core platf
 	current, err := readConfig(core.Config)
 	if err != nil || configDigest(current) != configDigest(old) {
 		return errors.New("active configuration changed while preparing the update")
+	}
+	if !fileExists(coreOriginPath) {
+		if err := store.WriteJSON(coreOriginPath, coreOrigin{Path: core.Config, Content: old}); err != nil {
+			return err
+		}
 	}
 	undo := configurationUndo{Config: core.Config, Content: old, Old: cached, State: state, Running: core.Running, ProfileID: id}
 	var boot *configurationBoot
@@ -258,11 +263,11 @@ func ReadOverrideSettings(ctx context.Context) (result OverrideSettings, err err
 	}
 	state, err := readState()
 	result.Enabled = state.Overrides
-	if err != nil || !state.Overrides || !state.Adopted {
+	if err != nil || !state.Overrides {
 		return result, err
 	}
 	core, err := platform.Read(ctx)
-	if err != nil || !core.Package {
+	if err != nil || core.Version == "" {
 		return result, err
 	}
 	current, err := readConfig(core.Config)
@@ -290,7 +295,7 @@ func SetOverridesLocked(ctx context.Context, enabled bool) error {
 // ApplyWebUIModeLocked reconciles the runtime config without changing the user's preference.
 func ApplyWebUIModeLocked(ctx context.Context, webUI bool) error {
 	state, err := readState()
-	if err != nil || !state.Overrides || !state.Adopted {
+	if err != nil || !state.Overrides {
 		return err
 	}
 	return applyOverridesLocked(ctx, webUI, false)

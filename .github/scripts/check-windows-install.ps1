@@ -9,14 +9,16 @@ param(
 $ErrorActionPreference = 'Stop'
 $parent = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
 $qaRoot = Join-Path $parent ('sing-man-install-' + [Guid]::NewGuid().ToString('N'))
-$installDir = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) "Programs/$RegistrationName"
+$localAppData = [Environment]::GetFolderPath('LocalApplicationData')
+$installDir = Join-Path $localAppData "Programs/$RegistrationName"
+$dataDir = Join-Path $localAppData $RegistrationName
 $alternateDir = Join-Path $qaRoot 'Alternate'
 $uninstallKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$RegistrationName"
 $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $app = Join-Path $installDir 'sing-man.exe'
 $uninstaller = Join-Path $installDir 'Uninstall.exe'
 $startup = Get-Item -LiteralPath $runKey -ErrorAction SilentlyContinue
-if ((Test-Path -LiteralPath $installDir) -or (Test-Path -LiteralPath $uninstallKey) -or
+if ((Test-Path -LiteralPath $installDir) -or (Test-Path -LiteralPath $dataDir) -or (Test-Path -LiteralPath $uninstallKey) -or
     ($startup -and $null -ne $startup.GetValue($RegistrationName))) {
     throw 'The Windows installation check requires a user account without an existing Sing Man installation.'
 }
@@ -40,7 +42,7 @@ function Confirm-BinaryVersion([string]$Expected) {
 
 $previousAppData = $env:LOCALAPPDATA
 $priorData = Join-Path $qaRoot 'Browser Data'
-$profile = Join-Path $priorData 'Sing Man/profile-qa.txt'
+$profile = Join-Path $dataDir 'profile-qa.txt'
 $oldProcess = $null
 try {
     $env:LOCALAPPDATA = $priorData
@@ -82,15 +84,29 @@ try {
     if ($UpgradeInstaller -and $nextVersion -eq $initialVersion) { throw 'Upgrade did not change the version.' }
     if ((Get-Content -LiteralPath $profile -Raw).Trim() -ne 'fixture') { throw 'Upgrade changed the profile data.' }
 
+    if (!(Test-Path -LiteralPath $runKey)) { New-Item -Path $runKey | Out-Null }
+    Set-ItemProperty -LiteralPath $runKey -Name $RegistrationName -Value ('"' + $app + '" --autostart')
+    $locked = [IO.File]::Open($profile, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    try {
+        $attempt = Start-Process -FilePath $uninstaller -ArgumentList '/S' -WindowStyle Hidden -PassThru
+        if (!$attempt.WaitForExit(30000)) { throw 'Timed out while attempting to uninstall with locked data.' }
+        if (!(Test-Path -LiteralPath $app) -or !(Test-Path -LiteralPath $profile) -or !(Test-Path -LiteralPath $uninstallKey)) {
+            throw 'Locked application data did not stop uninstall with a retryable failure.'
+        }
+    } finally {
+        $locked.Dispose()
+    }
     Invoke-CheckedProcess $uninstaller '/S'
     $deadline = [DateTime]::UtcNow.AddSeconds(20)
-    while (((Test-Path -LiteralPath $app) -or (Test-Path -LiteralPath $uninstallKey)) -and [DateTime]::UtcNow -lt $deadline) {
+    while (((Test-Path -LiteralPath $installDir) -or (Test-Path -LiteralPath $uninstallKey) -or
+        (Test-Path -LiteralPath $dataDir)) -and [DateTime]::UtcNow -lt $deadline) {
         Start-Sleep -Milliseconds 250
     }
-    if ((Test-Path -LiteralPath $app) -or (Test-Path -LiteralPath $uninstallKey) -or !(Test-Path -LiteralPath $profile)) {
-        throw 'Silent uninstall left installer registration or removed user data.'
+    if ((Test-Path -LiteralPath $installDir) -or (Test-Path -LiteralPath $uninstallKey) -or (Test-Path -LiteralPath $dataDir)) {
+        throw 'Silent uninstall left the installation directory, registration or application data.'
     }
-    Write-Output "Verified NSIS install, replacement ($initialVersion -> $nextVersion), data retention and silent uninstall."
+    if ($null -ne (Get-Item -LiteralPath $runKey).GetValue($RegistrationName)) { throw 'Silent uninstall left startup registration.' }
+    Write-Output "Verified NSIS install, replacement ($initialVersion -> $nextVersion), data retention during upgrade and full silent uninstall."
 } finally {
     if (Test-Path -LiteralPath $uninstaller) { Invoke-CheckedProcess $uninstaller '/S' }
     $env:LOCALAPPDATA = $previousAppData

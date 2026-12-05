@@ -1,8 +1,11 @@
 #!/bin/sh
 set -e
 
-if [ "$1" = purge ]; then
+if [ "$1" = remove ] || [ "$1" = purge ]; then
     rm -rf /etc/sing-man /var/lib/sing-man /run/sing-man
+    rm -f /var/lock/sm-manager.lock
+    if id sing-man >/dev/null 2>&1; then deluser --system sing-man; fi
+    if getent group sing-man >/dev/null; then delgroup --system sing-man; fi
 fi
 if [ -d /run/systemd/system ]; then
     systemctl daemon-reload

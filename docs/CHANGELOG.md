@@ -12,6 +12,8 @@
 - Use the shared notification for update failures and keep details in the logs.
 - Keep the Windows mode selector steady while applying changes.
 - Install to the default Windows directory and launch Sing Man automatically.
+- Automatically manage an existing sing-box installation on Debian and OpenWrt.
+- Clean up Sing Man data and services on uninstall.
 
 ## 0.1.0-alpha.7
 

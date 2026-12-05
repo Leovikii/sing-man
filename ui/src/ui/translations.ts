@@ -88,7 +88,7 @@ const chinese: Readonly<Record<string, string>> = {
   "Retry download": "重试下载",
   "Downloading sing-box…": "正在下载内核…",
   "Configuration changed on the device": "设备上的配置已更改",
-  "Use device configuration": "使用设备配置",
+
   "Configuration missing": "缺少配置",
   "No configuration": "缺少配置",
   "Add a configuration or update the selected one.": "添加配置或更新当前配置",

@@ -58,7 +58,26 @@ func initialize(args []string) error {
 		}
 		password = &value
 	}
-	return configureWebUI(context.Background(), *web, *bind, password)
+	ctx := context.Background()
+	first := !initialized()
+	if err := configureWebUI(ctx, *web, *bind, password); err != nil {
+		return err
+	}
+	if first {
+		checkExistingCore(ctx)
+	}
+	return nil
+}
+
+func initialized() bool {
+	_, err := os.Stat(manager.CLIModePath)
+	return err == nil
+}
+
+func checkExistingCore(ctx context.Context) {
+	if err := manager.UpdateExistingCore(ctx); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+	}
 }
 
 func configureWebUI(ctx context.Context, enabled bool, bind string, customPassword *string) error {
@@ -260,7 +279,9 @@ func interactive() error {
 			default:
 				continue
 			}
-			if err := configureWebUI(context.Background(), enabled, bind, nil); err == nil {
+			ctx := context.Background()
+			if err := configureWebUI(ctx, enabled, bind, nil); err == nil {
+				checkExistingCore(ctx)
 				break
 			} else {
 				fmt.Fprintln(os.Stderr, err)

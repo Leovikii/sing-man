@@ -66,9 +66,9 @@ $version = (Get-Content -Raw VERSION).Trim()
 
 双击 Windows 安装包后立即按每用户默认路径 `%LOCALAPPDATA%\Programs\Sing Man` 安装并显示进度。安装完成后启动 Sing Man 并关闭安装窗口。验收成功流程无需点击、目录固定、原位升级及数据保留。
 
-Windows 安装包不得捆绑 WebView2 运行库或引导程序。NSIS 复用系统已有 WebView2，缺失时从 Microsoft 下载安装并检查注册结果。下载或安装失败时显示联网要求并允许重试。验收已有运行库的断网安装，以及无运行库的联网首装。卸载前等待程序退出以清理内核和代理，保留共享 WebView2。重装原位替换，升级及被动卸载保留数据，交互卸载可取消数据清理。更新上游 NSIS 模板时保留 MIT / Apache-2.0 许可与版权头。 [Alpha 7 模板](https://github.com/Leovikii/sing-man/blob/v0.1.0-alpha.7/desktop/src-tauri/nsis/installer.nsi) · [上游](https://github.com/tauri-apps/tauri/blob/tauri-bundler-v2.9.4/crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi)
+Windows 安装包不得捆绑 WebView2 运行库或引导程序。NSIS 复用系统已有 WebView2，缺失时从 Microsoft 下载安装并检查注册结果。下载或安装失败时显示联网要求并允许重试。验收已有运行库的断网安装，以及无运行库的联网首装。卸载前等待程序退出以清理内核和代理。交互与静默卸载均完整清除应用数据。原位升级保持现有设置。更新上游 NSIS 模板时保留 MIT / Apache-2.0 许可与版权头。 [Alpha 7 模板](https://github.com/Leovikii/sing-man/blob/v0.1.0-alpha.7/desktop/src-tauri/nsis/installer.nsi) · [上游](https://github.com/tauri-apps/tauri/blob/tauri-bundler-v2.9.4/crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi)
 
-安装器、卸载器及主程序共用 Sing Man 品牌 ICO。交互卸载在确认页默认勾选清理 Sing Man 本地数据，可取消勾选。静默卸载和原位升级保留数据。 [Windows 实施方案](ALPHA_8_PLAN.md#windows-安装与平台能力补齐)
+安装器、卸载器及主程序共用 Sing Man 品牌 ICO。交互卸载确认页明示清理范围。验收覆盖确认、取消和静默卸载，以及文件占用时的重试。 [Windows 实施方案](ALPHA_8_PLAN.md#windows-安装与平台能力补齐)
 
 交互安装保留安装位置与进度页面。安装及校验成功后启动 Sing Man 并自动关闭安装窗口。启动失败时提示重试或从开始菜单打开。普通静默安装只安装程序，`/UPDATE` 完成原位替换后启动程序。 [NSIS 安装流程](../cmd/gui/installer.nsi)
 
@@ -104,7 +104,7 @@ Go 服务端独立完成内核运维。Alpha 8 的脚本仅管理 Sing Man 的�
 - `/etc/sing-man/` 保存管理配置和档案原文。事务及回退包存于 OpenWrt 的 `/usr/lib/sing-man/state/` 或 Debian 的 `/var/lib/sing-man/`，socket 与临时调度信息放运行目录。写入检查路径归属，用同文件系统临时文件、`fsync` 和原子改名。
 - SSH 初始化可指定监听地址和端口，默认 HTTP 地址为 `[::]:9091`。「WebUI 管理」菜单支持查状态、启停、分别修改地址或端口，以及重置密码。修改监听经健康检查后提交，失败时恢复旧设置。交互重置密码不回显，自动化从标准输入读取，保存加盐哈希，重置后旧会话失效。 [SSH 用法](SERVER.md#webui-management)
 - OpenWrt 使用固件自带的 `jsonfilter` 选择稳定版和预发行，采用系统 `sort` 按版本号排序。联网安装仍用 `curl` 约束 HTTPS 跳转、连接超时和下载超时。仅在缺少验签、并发锁或下载工具时由安装器补齐对应依赖。 [安装器](../shell/installer/main.sh)
-- 接管原生内核前确认包来源、配置路径、自启与运行状态。OpenWrt 沿用 UCI 的 `conffile` 和 `workdir`，由 `ubus` 确认状态，日志使用有限容量的 `logread`。查询失败报告状态不可用。
+- Linux 自动识别现有 sing-box 软件包、标准路径下的二进制和原生服务。首次 CLI 初始化检查当前更新通道，复用 Go 更新组件原位覆盖安装严格更新的官方包。安装失败从已验证的原包或独立二进制备份回退。无原生服务的独立二进制使用 Sing Man 随包提供的服务。OpenWrt 沿用 UCI 的 `conffile` 和 `workdir`，由 `ubus` 确认状态，日志使用有限容量的 `logread`。查询失败报告状态不可用。
 - 自启与运行状态分别读取，更改自启保留运行状态。OpenWrt 原生启动链接与延迟任务互斥，到期持锁复核，手动停止取消本次延迟任务。卸载应用时恢复原生自启方式。
 - 按档案原文生成候选，通过 `sing-box check` 后持锁复核配置摘要，再原子替换。运行时等新版就绪后提交，失败恢复配置和运行状态。删除当前已生效档案前须停机。
 
@@ -113,6 +113,7 @@ Go 服务端独立完成内核运维。Alpha 8 的脚本仅管理 Sing Man 的�
 - 应用包安装前验签。清单绑定产品、版本、平台、架构、文件名、大小和 SHA-256。服务端用原生包管理器安装已校验的内核包及其依赖。 [签名](#签名) · [内核下载与更新](#内核下载与更新)
 - 独立进程持锁更新。预检依赖、磁盘、版本、旧包和配置，写入事务记录后才变更设备。WebUI 刷新后按任务 ID 续读。确认目标版本和核心或管理进程就绪后提交，失败从本地包及配置回退。恢复受阻时保留材料及 SSH 入口。
 - OpenWrt 固件保留清单覆盖配置及凭据。刷机前用 `sysupgrade -l` 检查，刷机后重装包并核对内核来源，确认配置有效后恢复运行。 [设备维护](SERVER.md#update-recover-and-uninstall)
+- Debian 和 OpenWrt 共用 Go 卸载准备，平台包钩子在移除时清理 Sing Man 的配置、凭据、服务、恢复与运行数据。系统 sing-box 按独立的内核生命周期管理。验证原位升级保留应用设置，以及完全卸载后重新进入首装初始化。 [服务端卸载](SERVER.md#update-recover-and-uninstall)
 
 ## 内核下载与更新
 

@@ -22,6 +22,8 @@ dpkg-deb -x "$output/$deb" "$work/deb"
     "$output/$apk"
 cmp "$work/sing-man" "$work/deb/usr/bin/sing-man"
 cmp "$work/sing-man" "$work/apk/usr/bin/sing-man"
+[[ -x "$work/apk/etc/init.d/sing-man-core" ]]
+[[ -f "$work/deb/usr/lib/systemd/system/sing-man-core.service" ]]
 [[ ! -e "$work/apk/usr/libexec/sing-man/openwrt-core-worker" ]]
 [[ ! -e "$work/apk/usr/libexec/sing-man/sm.sh" ]]
 for manifest in sing-man-openwrt-x86_64.apk sing-man-debian-amd64.deb sing-man-linux-x64.tar.gz; do
