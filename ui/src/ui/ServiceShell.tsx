@@ -1,4 +1,4 @@
-import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type CSSProperties, type ReactNode } from 'react'
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import {
   Dialog, DialogBody, DialogContent, DialogSurface, DialogTitle, DialogTrigger,
   Menu, MenuItem, MenuList, MenuPopover, MenuTrigger, MessageBar, MessageBarBody, Popover, PopoverSurface, PopoverTrigger,
@@ -24,9 +24,8 @@ export type { ServiceIssue, ServiceOperation, ServiceStatus } from './serviceSta
 
 export type SettingsTab = 'profiles' | 'logs' | 'app'
 
-export function ServiceWindow({ controls, chrome, caption, dashboard, tab, onTab, settingsNotice, settingsContent, notification, announceProfileUpdate, children }: {
+export function ServiceWindow({ controls, caption, dashboard, tab, onTab, settingsNotice, settingsContent, notification, announceProfileUpdate, children }: {
   controls: Omit<ServiceControlsProps, 'onSettings'>
-  chrome?: Omit<ComponentProps<typeof WindowTitleBar>, 'children'>
   caption?: ReactNode
   dashboard: ReactNode
   tab: SettingsTab | null
@@ -38,7 +37,7 @@ export function ServiceWindow({ controls, chrome, caption, dashboard, tab, onTab
   children?: ReactNode
 }) {
   return <div className="app-shell">
-    <WindowTitleBar {...chrome}><ServiceControls {...controls} onSettings={onTab} />{caption}</WindowTitleBar>
+    <WindowTitleBar><ServiceControls {...controls} onSettings={onTab} />{caption}</WindowTitleBar>
     <ProfileUpdateAnnouncement state={announceProfileUpdate ? controls.profileUpdate.state : 'idle'} running={controls.running}
       announceFailure={tab !== 'profiles' && notification?.intent !== 'error'} />
     <main className="app-content" aria-label="Sing Man">

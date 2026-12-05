@@ -36,8 +36,6 @@ button.window-caption-button.window-caption-button {
 button.window-caption-button:focus-visible { outline: 2px solid var(--colorStrokeFocus2); outline-offset: -3px; }
 button.window-caption-close:hover { background: var(--colorPaletteRedBackground3); color: var(--colorNeutralForegroundStaticInverted); }
 button.window-caption-close:active { background: var(--colorPaletteDarkRedBackground2); color: var(--colorNeutralForegroundStaticInverted); }
-.winbox-titlebar[data-window-inactive] .winbox-title,
-.winbox-titlebar[data-window-inactive] button.window-caption-button:not(:hover):not(:focus-visible) { color: var(--colorNeutralForeground3); }
 @media (width <= 640px) {
   .winbox-titlebar { padding-inline-start: 8px; }
   .winbox-title { gap: var(--ui-gap-compact); }

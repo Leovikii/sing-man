@@ -25,17 +25,11 @@ export function WindowCaptionButtons({ label, minimize, close, maximize }: {
   </div>
 }
 
-export function WindowTitleBar({ children, indicator, nativeDrag = false, active = true }: {
-  children: ReactNode
-  indicator?: ReactNode
-  nativeDrag?: boolean
-  active?: boolean
-}) {
-  const drag = nativeDrag || undefined
-  return <header className="winbox-titlebar" data-window-inactive={active ? undefined : ''}>
-    <div className="winbox-title" data-tauri-drag-region={drag}>
-      <img src={logo} className="winbox-logo" alt="" data-tauri-drag-region={drag} />
-      <span className="window-brand-title" data-tauri-drag-region={drag}>Sing Man</span>{indicator}
+export function WindowTitleBar({ children }: { children: ReactNode }) {
+  return <header className="winbox-titlebar">
+    <div className="winbox-title">
+      <img src={logo} className="winbox-logo" alt="" />
+      <span className="window-brand-title">Sing Man</span>
     </div>
     <div className="winbox-window-actions">{children}</div>
   </header>
