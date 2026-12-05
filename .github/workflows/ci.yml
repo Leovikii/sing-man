@@ -136,6 +136,7 @@ jobs:
       - name: Build and test script
         run: |
           bash shell/build.sh output/shell-lint
+          cmp output/shell-lint/install-sing-man.sh shell/downloads/install-sing-man.sh
           shellcheck -S warning output/shell-lint/install-sing-man.sh shell/build.sh shell/sign.sh shell/tests/*.sh
 
   shell-compatibility:

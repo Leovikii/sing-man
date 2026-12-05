@@ -135,7 +135,7 @@ bash shell/sign.sh output/shell /path/to/usign /path/to/review.sec /path/to/revi
 bash shell/tests/installer.sh /path/to/usign
 ```
 
-脚本使用 `shell/installer/VERSION`，安装器和签名随 `shell-downloads` CI 产物交付。CI 使用临时密钥验证签名与篡改拒绝，在 Debian 和原版 OpenWrt 基础镜像验证 Shell 入口。安装功能在干净虚拟机验证。
+脚本使用 `shell/installer/VERSION`。修改脚本后运行 `bash shell/build.sh`，将生成的 `output/shell/install-sing-man.sh` 同步到 README 指向的 `shell/downloads/`。CI 比对两份脚本，签名版随 `shell-downloads` 产物交付。CI 使用临时密钥验证签名与篡改拒绝，在 Debian 和原版 OpenWrt 基础镜像验证 Shell 入口。安装功能在干净虚拟机验证。
 
 ## 发布
 
@@ -161,7 +161,7 @@ bash shell/tests/installer.sh /path/to/usign
 
 ### 签名
 
-- Windows 正式发布通过 `WINDOWS_SIGNING_PFX` 和 `WINDOWS_SIGNING_PASSWORD` 配置 Authenticode 证书。发布工作流先签署程序和 NSIS 安装包，再为最终安装包生成 SHA-256 和签名清单。 [发布工作流](../.github/workflows/release.yml)
+- Windows 可选用 `WINDOWS_SIGNING_PFX` 和 `WINDOWS_SIGNING_PASSWORD` 为程序及 NSIS 安装包加上 Authenticode 签名。两项均未配置时，工作流仍构建并验证安装包。两种情况下都使用最终安装包的 SHA-256 生成 `usign` 签名清单。 [发布工作流](../.github/workflows/release.yml)
 - Windows、Debian 与 OpenWrt 共用 `usign` 发布密钥和 Go 验签，Debian 与 OpenWrt 继续使用现有 `release.pub`。正式私钥由 release 环境的 `SERVER_USIGN_PRIVATE_KEY` 提供。测试密钥可用 OpenWrt SDK 的 `staging_dir/host/bin/usign` 生成。 [签名脚本](../cmd/cli/sign-release.sh)
 - `release` 环境仅允许 `main`，配置 `SERVER_USIGN_PRIVATE_KEY`。私钥 secret 保存文件原文，代码仅提交公钥。 [仓库设置](https://github.com/Leovikii/sing-man/settings)
 

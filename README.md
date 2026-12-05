@@ -1,13 +1,25 @@
 # Sing Man
 
-Manage sing-box profiles, services and updates from a desktop app, CLI or WebUI.
+Manage sing-box on Windows, Debian and OpenWrt.
 
-## Desktop
+## Windows
 
-Download released Windows installers from [GitHub Releases](https://github.com/Leovikii/sing-man/releases).
+Download and run the x64 installer from [GitHub Releases](https://github.com/Leovikii/sing-man/releases).
 
 ## CLI and WebUI
 
-The Alpha 8 CLI targets Debian 13 amd64 and OpenWrt 25.12.6 x86_64. Download the review installer from the `shell-downloads` CI artifact and run `sh install-sing-man.sh` as root over SSH. Sing Man handles initialization after installation. [Installation and setup](docs/SERVER.md) · [CI runs](https://github.com/Leovikii/sing-man/actions/workflows/ci.yml)
+For Debian 13 amd64 and OpenWrt 25.12.6 x86_64. Run as root over SSH.
 
-[Alpha 8 plan](docs/ALPHA_8_PLAN.md) · [Development progress](docs/ALPHA_8_PROGRESS.md)
+```sh
+wget -O install-sing-man.sh https://raw.githubusercontent.com/Leovikii/sing-man/main/shell/downloads/install-sing-man.sh && sh install-sing-man.sh
+```
+
+If GitHub is slow, download the script from the CDN.
+
+```sh
+wget -O install-sing-man.sh https://cdn.jsdelivr.net/gh/Leovikii/sing-man@main/shell/downloads/install-sing-man.sh && sh install-sing-man.sh
+```
+
+Choose **Install** to begin. For the preview channel, run `sh install-sing-man.sh install --preview`.
+
+[Installation and setup](docs/SERVER.md)

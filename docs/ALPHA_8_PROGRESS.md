@@ -21,7 +21,7 @@ TUI 待另行要求。本批继续使用编号菜单和既有 SSH 子命令。
 ## 待复验与发布
 
 - **Debian WebUI**　WSL 仍运行上一批评审包，管理服务和工作进程健康。沿用 `127.0.0.1:19444` 及已有凭据，请用 HTTP 地址登录。首次订阅更新异常的原现场条件仍待用户复验。 [测试 WebUI](http://127.0.0.1:19444/)
-- **正式发布**　三平台评审包已构建，本地草稿、续跑和替换演练通过。正式 Windows 签名仍需 `WINDOWS_SIGNING_PFX` 和 `WINDOWS_SIGNING_PASSWORD`。 [签名规范](DEVELOPMENT.md#签名)
+- **正式发布**　三平台评审包已构建，本地草稿、续跑和替换演练通过。Windows Authenticode 签名可选，三平台安装包的 `usign` 签名清单仍由发布流程生成。 [签名规范](DEVELOPMENT.md#签名)
 
 ### Windows 发布前验收
 

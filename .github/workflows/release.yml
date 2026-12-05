@@ -78,22 +78,29 @@ jobs:
           ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
       - uses: ./.github/actions/windows-tools
-      - name: Build and sign the Windows installer
+      - name: Build and verify the Windows installer
         env:
           WINDOWS_SIGNING_PFX: ${{ secrets.WINDOWS_SIGNING_PFX }}
           WINDOWS_SIGNING_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PASSWORD }}
         run: |
           $ErrorActionPreference = 'Stop'
-          if (!$env:WINDOWS_SIGNING_PFX) { throw 'Set WINDOWS_SIGNING_PFX in the release environment.' }
-          $file = Join-Path $env:RUNNER_TEMP 'sing-man-release.pfx'
-          try {
-            [System.IO.File]::WriteAllBytes($file, [Convert]::FromBase64String($env:WINDOWS_SIGNING_PFX))
-            $password = ConvertTo-SecureString $env:WINDOWS_SIGNING_PASSWORD -AsPlainText -Force
-            $cert = Import-PfxCertificate -FilePath $file -CertStoreLocation Cert:\CurrentUser\My -Password $password
-            ./cmd/gui/build.ps1 -CertificateThumbprint $cert.Thumbprint
-          } finally {
-            if ($cert) { Remove-Item -LiteralPath "Cert:\CurrentUser\My\$($cert.Thumbprint)" }
-            if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file }
+          if ($env:WINDOWS_SIGNING_PFX -or $env:WINDOWS_SIGNING_PASSWORD) {
+            if (!$env:WINDOWS_SIGNING_PFX -or !$env:WINDOWS_SIGNING_PASSWORD) {
+              throw 'Configure both Windows signing secrets to enable Authenticode.'
+            }
+            $file = Join-Path $env:RUNNER_TEMP 'sing-man-release.pfx'
+            $cert = $null
+            try {
+              [System.IO.File]::WriteAllBytes($file, [Convert]::FromBase64String($env:WINDOWS_SIGNING_PFX))
+              $password = ConvertTo-SecureString $env:WINDOWS_SIGNING_PASSWORD -AsPlainText -Force
+              $cert = Import-PfxCertificate -FilePath $file -CertStoreLocation Cert:\CurrentUser\My -Password $password
+              ./cmd/gui/build.ps1 -CertificateThumbprint $cert.Thumbprint
+            } finally {
+              if ($cert) { Remove-Item -LiteralPath "Cert:\CurrentUser\My\$($cert.Thumbprint)" }
+              if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file }
+            }
+          } else {
+            ./cmd/gui/build.ps1
           }
           $version = (Get-Content -Raw -LiteralPath VERSION).Trim()
           ./.github/scripts/check-windows-install.ps1 "output/windows/sing-man-windows-x64-$version-setup.exe"
