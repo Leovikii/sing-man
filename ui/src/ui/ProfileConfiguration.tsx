@@ -43,11 +43,11 @@ function formatRecentUpdate(locale: string, time: number, dateOnly: boolean, now
   return new Intl.DateTimeFormat(locale, { year, month: 'numeric', day: 'numeric' }).format(time)
 }
 
-export type ProfileUpdate = { state: 'idle' | 'updating' | 'success'; timeLabel: string; updated: string; onUpdate(): Promise<void> }
+export type ProfileUpdate = { state: 'idle' | 'updating' | 'success' | 'failed'; timeLabel: string; updated: string; available?: boolean; error?: string; onUpdate(): Promise<void> }
 
 export function useProfileUpdate(profile: string, updatedAt: string | null | undefined, update: () => Promise<boolean>): ProfileUpdate {
   const { locale, t } = useLanguage()
-  const [feedback, setFeedback] = useState<{ profile: string; state: 'updating' | 'success' }>()
+  const [feedback, setFeedback] = useState<{ profile: string; state: 'updating' | 'success' | 'failed' }>()
   const [now, setNow] = useState(Date.now)
   const inFlight = useRef(false)
   const { time, dateOnly } = configurationTimestamp(updatedAt ?? '')
@@ -79,12 +79,13 @@ export function useProfileUpdate(profile: string, updatedAt: string | null | und
     try { success = await update() }
     finally {
       inFlight.current = false
-      setFeedback(success ? { profile, state: 'success' } : undefined)
+      setFeedback({ profile, state: success ? 'success' : 'failed' })
     }
   })
 
   return {
     state: feedback?.profile === profile ? feedback.state : 'idle',
+    available: Boolean(profile),
     ...dates,
     onUpdate,
   }
@@ -102,16 +103,17 @@ function ProfileUpdateButton({ update, busy, available }: {
   available: boolean
 }) {
   const { t } = useLanguage()
-  const label = t('Update profile')
+  const label = t(update.state === 'failed' ? 'Retry configuration update' : 'Update profile')
   const updating = update.state === 'updating'
   const success = update.state === 'success'
   const icon = updating ? <Spinner size="tiny" aria-hidden="true" />
     : success ? <Checkmark16Regular aria-hidden="true" /> : <ArrowClockwise16Regular aria-hidden="true" />
+  available = available && (update.available ?? true)
   return <Button size="small" className="profile-action-button profile-update-button" icon={icon}
     aria-label={label} aria-description={update.updated ? `${t('Last updated')} ${update.updated}` : undefined}
     aria-busy={updating || undefined} disabled={!available || (busy && !updating)} disabledFocusable={updating}
     onClick={() => { if (available && !busy && !updating) void update.onUpdate() }}>
-    <span className="profile-action-label">{updating ? t('Updating...') : success ? t('Just now') : update.timeLabel || label}</span>
+    <span className="profile-action-label">{updating ? t('Updating...') : success ? t('Just now') : update.state === 'failed' ? label : update.timeLabel || label}</span>
   </Button>
 }
 
@@ -170,20 +172,15 @@ export function ProfileActions({ actions, canOpen, running, onOpen, ...buttonPro
 interface ProfilePickerProps {
   profiles: readonly HostProfile[]
   profileId: string
-  source?: string
   disabled: boolean
   onProfile(id: string): void
 }
 
-export function ProfilePicker({ profiles, profileId, source, disabled, onProfile }: ProfilePickerProps) {
+export function ProfilePicker({ profiles, profileId, disabled, onProfile }: ProfilePickerProps) {
   const { t } = useLanguage()
   const [open, setOpen] = useState(false)
   useEffect(() => { if (disabled) setOpen(false) }, [disabled])
   const name = profiles.find(profile => profile.id === profileId)?.name
-  if (source !== undefined) {
-    return <Input className="service-profile-source" aria-label={t('Configuration URL')} readOnly value={source}
-      placeholder={t('No address saved')} title={source || undefined} input={{ dir: 'ltr' }} />
-  }
   return <Select className="service-profile-select" aria-label={t('Profile')}
     value={name ?? t('Choose a profile')} selectedOptions={name ? [profileId] : []} disabled={!profiles.length} aria-disabled={disabled || undefined}
     open={!disabled && open} onOpenChange={(_, data) => setOpen(!disabled && data.open)}
@@ -192,11 +189,11 @@ export function ProfilePicker({ profiles, profileId, source, disabled, onProfile
   </Select>
 }
 
-export function ConfigurationCard({ profiles, profileId, source, profileUpdate, running, busy, canManage = true, onSelect, onOpen }: {
+export function ConfigurationCard({ profiles, profileId, profileUpdate, showUpdateError = true, running, busy, canManage = true, onSelect, onOpen }: {
   profiles: readonly HostProfile[]
   profileId: string
-  source?: string
   profileUpdate: ProfileUpdate
+  showUpdateError?: boolean
   running: boolean
   busy: boolean
   canManage?: boolean
@@ -207,11 +204,9 @@ export function ConfigurationCard({ profiles, profileId, source, profileUpdate, 
   const switching = useRef(false)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
-  const remote = source !== undefined
   const selected = profiles.some(profile => profile.id === profileId)
   const actions: ProfileAction[] = ['preview']
-  if (canManage) actions.push('edit')
-  if (!remote && canManage) actions.push('delete')
+  if (canManage) actions.push('edit', 'delete')
   const locked = busy || pending
   const select = async (id: string) => {
     if (locked || switching.current) return
@@ -222,19 +217,22 @@ export function ConfigurationCard({ profiles, profileId, source, profileUpdate, 
     catch (error) { setError(error instanceof Error ? error.message : 'Could not switch profile') }
     finally { switching.current = false; setPending(false) }
   }
-  return <SettingsCard title={t(remote ? 'Remote configuration' : 'Profiles')} icon={<DocumentSettings16Regular aria-hidden="true" />}
-    action={!remote && canManage && <ProfileAddButton disabled={locked} onClick={event => onOpen('add', event.currentTarget)} />}>
+  return <SettingsCard title={t('Profiles')} icon={<DocumentSettings16Regular aria-hidden="true" />}
+    action={canManage && <ProfileAddButton disabled={locked} onClick={event => onOpen('add', event.currentTarget)} />}>
     <div className="configuration-selector">
-      <ProfilePicker profiles={profiles} profileId={profileId} source={source} disabled={locked} onProfile={id => void select(id)} />
-      <ProfileActions actions={actions} update={profileUpdate} busy={locked} available={remote ? Boolean(source) : selected}
-        canOpen={remote || selected} running={running} onOpen={onOpen} />
+      <ProfilePicker profiles={profiles} profileId={profileId} disabled={locked} onProfile={id => void select(id)} />
+      <ProfileActions actions={actions} update={profileUpdate} busy={locked} available={selected}
+        canOpen={selected} running={running} onOpen={onOpen} />
     </div>
     {pending && <div className="configuration-meta" role="status"><Spinner size="tiny" />{t('Switching profile…')}</div>}
+    {showUpdateError && profileUpdate.state === 'failed' && <MessageBar intent="error"><MessageBarBody>{profileUpdate.error ?? t('Configuration update failed.')}</MessageBarBody></MessageBar>}
+    {profileUpdate.state === 'success' && !running && <div className="configuration-meta">{t('Saved. Applies on next start.')}</div>}
     {error && <MessageBar intent="error"><MessageBarBody>{t(error)}</MessageBarBody></MessageBar>}
   </SettingsCard>
 }
 
-export function ConfigurationPage({ overrides, notice, inert, ...card }: ComponentProps<typeof ConfigurationCard> & {
+export function ConfigurationPage({ overrideSwitch, overrides, notice, inert, ...card }: ComponentProps<typeof ConfigurationCard> & {
+  overrideSwitch?: ReactNode
   overrides?: ReactNode
   notice?: ReactNode
   inert?: boolean
@@ -243,7 +241,7 @@ export function ConfigurationPage({ overrides, notice, inert, ...card }: Compone
   return <div className="service-settings-page" inert={inert}>
     <ConfigurationCard {...card} />
     {notice}
-    {overrides && <SettingsCard title={t('Config override')} icon={<Code16Regular aria-hidden="true" />}>{overrides}</SettingsCard>}
+    {(overrideSwitch || overrides) && <SettingsCard title={t('Config override')} icon={<Code16Regular aria-hidden="true" />} action={overrideSwitch}>{overrides}</SettingsCard>}
   </div>
 }
 
@@ -263,25 +261,24 @@ export function useConfigurationDialog(profile: HostProfile | undefined, updated
   return { request, open, close }
 }
 
-export function ConfigurationDialog({ request, profileId, running, source, read, onCommand, onSaveSource, onClose, acceptsHttp }: {
+export function ConfigurationDialog({ request, profileId, running, read, onCommand, onClose, acceptsLocal }: {
   request: ConfigurationRequest
   profileId: string
   running: boolean
-  source?: string
   read: FrontendHost['readConfiguration']
   onCommand?: (command: ProfileCommand) => Promise<void>
-  onSaveSource?: (address: string) => Promise<void>
   onClose(): void
-  acceptsHttp?: boolean
+  acceptsLocal?: boolean
 }) {
   const { t, locale } = useLanguage()
   const { action, profile, open, trigger } = request
-  const remote = source !== undefined
   const editing = action === 'edit' || action === 'add'
   const initialName = action === 'edit' ? profile?.name ?? '' : ''
-  const initialAddress = action === 'edit' ? profile?.address ?? source ?? '' : ''
+  const initialAddress = action === 'edit' ? profile?.address ?? '' : ''
   const [name, setName] = useState(initialName)
   const [address, setAddress] = useState(initialAddress)
+  const [local, setLocal] = useState<{ filename: string; content: string }>()
+  const file = useRef<HTMLInputElement>(null)
   const [error, setError] = useState('')
   const [confirmDiscard, setConfirmDiscard] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -290,7 +287,7 @@ export function ConfigurationDialog({ request, profileId, running, source, read,
   const focusedField = useRef<HTMLElement>(null)
   const requestId = useRef<string>(undefined)
   const form = useId()
-  const dirty = name !== initialName || address !== initialAddress
+  const dirty = name !== initialName || address !== initialAddress || Boolean(local)
   const deleteTarget = !running && profile?.id === profileId ? profile : undefined
   useEffect(() => { if (confirmDiscard) keepEditing.current?.focus() }, [confirmDiscard])
   const resume = () => { setConfirmDiscard(false); focusedField.current?.focus({ preventScroll: true }) }
@@ -314,27 +311,27 @@ export function ConfigurationDialog({ request, profileId, running, source, read,
     if (confirmDiscard || writing.current) return
     const nextName = name.trim()
     const nextAddress = address.trim()
-    if (!remote && (!nextName || [...nextName].length > 128)) {
+    if (!nextName || [...nextName].length > 128) {
       setError(nextName ? 'Profile name must be at most 128 characters' : 'Enter a profile name')
       return
     }
-    let valid = Boolean(configAddress(nextAddress))
-    if (acceptsHttp) {
-      try { const url = new URL(nextAddress); valid = ['http:', 'https:'].includes(url.protocol) && Boolean(url.hostname) }
-      catch { valid = false }
-    }
-    if (!valid) {
-      setError(acceptsHttp ? 'Only HTTP and HTTPS URLs are supported' : 'Enter an HTTPS address')
+    if (!configAddress(nextAddress) && !(acceptsLocal && !nextAddress && (local || profile?.local))) {
+      setError('Enter an HTTPS address')
       return
     }
-    if (remote && onSaveSource) void perform(() => onSaveSource(nextAddress))
-    else if (!remote && onCommand && (action === 'add' || profile)) {
-      if (action === 'add') requestId.current ??= crypto.randomUUID()
-      void perform(() => onCommand({ kind: 'saveProfile', id: action === 'add' ? null : profile?.id ?? null, name: nextName, address: nextAddress, requestId: requestId.current }))
+    if (onCommand && (action === 'add' || profile)) {
+      if (action === 'add' && !requestId.current) {
+        const bytes = crypto.getRandomValues(new Uint8Array(16))
+        bytes[6] = (bytes[6] & 0x0f) | 0x40
+        bytes[8] = (bytes[8] & 0x3f) | 0x80
+        const hex = Array.from(bytes, value => value.toString(16).padStart(2, '0')).join('')
+        requestId.current = [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-')
+      }
+      void perform(() => onCommand({ kind: 'saveProfile', id: action === 'add' ? null : profile?.id ?? null, name: nextName, address: nextAddress, requestId: requestId.current, content: local?.content }))
     }
   }
   const title = action === 'preview' ? t('Preview') : action === 'add' ? t('Add profile') : action === 'delete' ? t('Delete profile?')
-    : t(remote ? 'Edit address' : 'Edit subscription')
+    : t(acceptsLocal ? 'Edit profile' : 'Edit subscription')
 
   return <ProductDialog open={open} onOpenChange={next => {
     if (next) return
@@ -357,9 +354,28 @@ export function ConfigurationDialog({ request, profileId, running, source, read,
     {confirmDiscard && <MessageBar intent="warning"><MessageBarBody>{t('Unsaved changes')}</MessageBarBody></MessageBar>}
     {action === 'preview' && <ConfigurationContent open={open} loadConfiguration={load} profileName={profile?.name} updated={request.updated} text={uiText[locale]} />}
     {editing && <form id={form} className="configuration-form" onFocus={event => { focusedField.current = event.target }} onSubmit={save} noValidate>
-      {!remote && <Field label={t('Name')} required><Input disabled={busy} readOnly={confirmDiscard} value={name} onChange={(_, data) => { setName(data.value); setError('') }} /></Field>}
-      <Field label={t(remote ? 'Configuration URL' : 'Subscription URL')} required><Input type="url" disabled={busy} readOnly={confirmDiscard}
-        value={address} onChange={(_, data) => { setAddress(data.value); setError('') }} /></Field>
+      <Field label={t('Name')} required><Input disabled={busy} readOnly={confirmDiscard} value={name} onChange={(_, data) => { setName(data.value); setError('') }} /></Field>
+      <Field label={t('Subscription URL')} required={!acceptsLocal}><Input type="url" disabled={busy} readOnly={confirmDiscard}
+        value={address} onChange={(_, data) => { setAddress(data.value); setLocal(undefined); setError('') }} /></Field>
+      {acceptsLocal && <>
+        <input ref={file} type="file" accept=".json,application/json" hidden onChange={async event => {
+          const chosen = event.target.files?.[0]
+          event.target.value = ''
+          if (!chosen) return
+          try {
+            if (chosen.size > 4 * 1024 * 1024) throw new Error()
+            const content = await chosen.text()
+            const parsed: unknown = JSON.parse(content)
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error()
+            setLocal({ filename: chosen.name, content })
+            setName(current => current || chosen.name.replace(/\.json$/i, ''))
+            setAddress('')
+            setError('')
+          } catch { setError('Choose a valid JSON configuration up to 4 MiB') }
+        }} />
+        <Button appearance="secondary" disabled={busy || confirmDiscard} onClick={() => file.current?.click()}>{t('Choose JSON file')}</Button>
+        {local && <span role="status">{local.filename}</span>}
+      </>}
     </form>}
     {action === 'delete' && <>
       {profile && <p className="configuration-delete-name"><bdi>{profile.name}</bdi></p>}

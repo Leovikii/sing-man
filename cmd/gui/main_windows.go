@@ -1,0 +1,282 @@
+package main
+
+import (
+	"embed"
+	"fmt"
+	"io/fs"
+	"log"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync/atomic"
+
+	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/events"
+	"golang.org/x/sys/windows"
+)
+
+//go:embed all:frontend/dist
+var bundle embed.FS
+
+//go:embed assets/tray.png
+var trayIcon []byte
+
+//go:embed assets/tray-stopped.png
+var trayStoppedIcon []byte
+
+//go:embed assets/tray-proxy.png
+var trayProxyIcon []byte
+
+//go:embed assets/tray-tun.png
+var trayTUNIcon []byte
+
+//go:embed assets/tray-mixed.png
+var trayMixedIcon []byte
+
+func trayModeIcon(mode string) []byte {
+	switch mode {
+	case "proxy":
+		return trayProxyIcon
+	case "tun":
+		return trayTUNIcon
+	case "mixed":
+		return trayMixedIcon
+	default:
+		return trayStoppedIcon
+	}
+}
+
+var version = "dev"
+var browserTestArg string
+
+func main() {
+	if len(os.Args) > 1 && os.Args[1] == "--uwp-exemptions" {
+		if err := runUWPHelper(os.Args[2:]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if len(os.Args) == 2 && os.Args[1] == "version" {
+		fmt.Println("Sing Man " + version)
+		return
+	}
+	if len(os.Args) == 2 && os.Args[1] == "--verify-install" {
+		if _, err := bundle.ReadFile("frontend/dist/index.html"); err != nil {
+			os.Exit(1)
+		}
+		return
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	user, err := sessionUser()
+	if err != nil {
+		log.Fatal(err)
+	}
+	startElevated := len(os.Args) == 3 && os.Args[1] == "--start-core" && os.Args[2] == user && windows.GetCurrentProcessToken().IsElevated()
+	if len(os.Args) > 1 && os.Args[1] == "--start-core" && !startElevated {
+		log.Fatal("elevated launch requires the same Windows user")
+	}
+	name, _ := windows.UTF16PtrFromString(`Local\SingMan-` + user)
+	lock, err := windows.CreateMutex(nil, false, name)
+	if lock == 0 {
+		log.Fatal(err)
+	}
+	defer windows.CloseHandle(lock)
+	if len(os.Args) == 2 && (os.Args[1] == "--request-quit" || os.Args[1] == "--prepare-uninstall") {
+		if err := requestQuit(lock, user); err != nil {
+			log.Fatal(err)
+		}
+		if os.Args[1] == "--prepare-uninstall" {
+			root, err := os.UserCacheDir()
+			if err != nil {
+				log.Fatal(err)
+			}
+			backend := Backend{dir: filepath.Join(root, "Sing Man"), proxyKey: internetSettings}
+			if err := backend.restoreProxy(); err != nil {
+				log.Fatal(err)
+			}
+		}
+		return
+	}
+	var timeout uint32
+	if startElevated {
+		timeout = 15000
+	}
+	status, err := windows.WaitForSingleObject(lock, timeout)
+	if err != nil || (status != windows.WAIT_OBJECT_0 && status != windows.WAIT_ABANDONED) {
+		if !startElevated {
+			signalWindow(user, "show")
+		}
+		return
+	}
+	defer windows.ReleaseMutex(lock)
+	root, err := os.UserCacheDir()
+	if err != nil {
+		log.Fatal(err)
+	}
+	backend, err := newBackend(filepath.Join(root, "Sing Man"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	if err := backend.restoreProxy(); err != nil {
+		backend.status = "recoveryFailed"
+	}
+	if err := backend.startDashboardHost(); err != nil {
+		log.Fatal(err)
+	}
+	assets, err := fs.Sub(bundle, "frontend/dist")
+	if err != nil {
+		log.Fatal(err)
+	}
+	windowOptions := application.WindowsOptions{WebviewUserDataPath: filepath.Join(backend.dir, "webview")}
+	if browserTestArg != "" {
+		windowOptions.AdditionalBrowserArgs = []string{browserTestArg}
+	}
+	app := application.New(application.Options{
+		Name:       "Sing Man",
+		Icon:       trayIcon,
+		Assets:     application.AssetOptions{Handler: application.BundledAssetFileServer(assets)},
+		Services:   []application.Service{application.NewService(backend)},
+		OnShutdown: backend.shutdown,
+		Windows:    windowOptions,
+	})
+	backend.app = app
+	autostart := len(os.Args) == 2 && os.Args[1] == "--autostart"
+	backend.window = app.Window.NewWithOptions(application.WebviewWindowOptions{
+		Title: "Sing Man", Width: 1040, Height: 720, MinWidth: 320, MinHeight: 350, Frameless: true,
+		Hidden:         autostart,
+		BackgroundType: application.BackgroundTypeTranslucent,
+		Windows:        application.WindowsWindow{BackdropType: application.Mica},
+	})
+	var quitting atomic.Bool
+	backend.quit = func() {
+		if quitting.Swap(true) {
+			return
+		}
+		backend.saveWindowPlacement()
+		app.Quit()
+	}
+	backend.window.RegisterHook(events.Common.WindowClosing, func(event *application.WindowEvent) {
+		if !quitting.Load() {
+			event.Cancel()
+			backend.CloseWindow()
+		}
+	})
+	tray := app.SystemTray.New()
+	tray.SetTooltip("Sing Man")
+	tray.SetIcon(trayStoppedIcon)
+	show := func() { backend.window.UnMinimise(); backend.window.Show(); backend.window.Focus() }
+	tray.OnClick(show)
+	menu := app.Menu.New()
+	menu.Add("Sing Man").OnClick(func(*application.Context) { show() })
+	trayAction := func(kind string) func(*application.Context) {
+		return func(*application.Context) {
+			go func() {
+				result, err := backend.Execute(Command{Kind: kind})
+				var problem string
+				if err != nil {
+					problem = err.Error()
+				} else if notice, ok := result["notice"].(map[string]any); ok {
+					message, _ := notice["message"].(map[string]string)
+					problem = message["text"]
+				}
+				if problem != "" {
+					backend.mu.Lock()
+					backend.trayError = problem
+					backend.mu.Unlock()
+					show()
+					backend.notify()
+				}
+			}()
+		}
+	}
+	start := menu.Add("Start").OnClick(trayAction("start"))
+	stop := menu.Add("Stop").OnClick(trayAction("stop"))
+	restart := menu.Add("Restart").OnClick(trayAction("restart"))
+	exit := menu.Add("Exit").OnClick(func(*application.Context) { backend.quit() })
+	tray.SetMenu(menu)
+	var menuLanguage string
+	var trayMode string
+	updateTray := func() {
+		backend.mu.Lock()
+		running := backend.core != nil
+		mode := ""
+		if running {
+			mode = backend.core.mode
+		}
+		language := backend.prefs.Language
+		backend.mu.Unlock()
+		if language == "system" {
+			languages, _ := windows.GetUserPreferredUILanguages(windows.MUI_LANGUAGE_NAME)
+			if len(languages) > 0 {
+				language = languages[0]
+			}
+		}
+		translate := func(en, zh string) string {
+			if strings.HasPrefix(strings.ToLower(language), "zh") {
+				return zh
+			}
+			return en
+		}
+		if language != menuLanguage {
+			start.SetLabel(translate("Start", "启动"))
+			stop.SetLabel(translate("Stop", "停止"))
+			restart.SetLabel(translate("Restart", "重启"))
+			exit.SetLabel(translate("Exit", "退出"))
+			menu.Update()
+			menuLanguage = language
+		}
+		label := "Sing Man · " + translate("Stopped", "已停止")
+		if running {
+			label = "Sing Man · " + translate("Running", "运行中")
+			switch mode {
+			case "proxy":
+				label += " · " + translate("System proxy", "系统代理")
+			case "tun":
+				label += " · " + translate("TUN", "虚拟网卡")
+			case "mixed":
+				label += " · " + translate("Dual", "组合模式")
+			}
+		}
+		if mode != trayMode {
+			tray.SetIcon(trayModeIcon(mode))
+			trayMode = mode
+		}
+		tray.SetTooltip(label)
+	}
+	updateTray()
+	backend.refreshTray = func() { application.InvokeAsync(updateTray) }
+	stopMonitor, err := monitorWindow(user, show, backend.quit)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer stopMonitor()
+	var started atomic.Bool
+	rememberBounds := func(*application.WindowEvent) {
+		if started.Load() && !quitting.Load() {
+			backend.rememberWindowBounds()
+		}
+	}
+	backend.window.OnWindowEvent(events.Common.WindowDidMove, rememberBounds)
+	backend.window.OnWindowEvent(events.Common.WindowDidResize, rememberBounds)
+	backend.window.OnWindowEvent(events.Common.WindowRuntimeReady, func(*application.WindowEvent) {
+		if started.Swap(true) {
+			return
+		}
+		backend.refreshTray()
+		backend.restoreWindowPlacement(autostart)
+		backend.rememberWindowBounds()
+		if startElevated {
+			go backend.Execute(Command{Kind: "start"})
+		} else {
+			go func() {
+				backend.startAtLogin()
+				backend.checkAppInBackground()
+			}()
+		}
+	})
+	if err := app.Run(); err != nil {
+		log.Fatal(err)
+	}
+}

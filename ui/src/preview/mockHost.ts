@@ -27,6 +27,8 @@ export function createMockHost(configuration: ConfigurationFixture, scenario: Sc
   const updatedAt = scenario === 'config-missing' ? null : new Date(Date.now() - 120 * 60_000).toISOString()
   const profileDownloaded = new Map(availableProfiles.map(({ id }) => [id, updatedAt]))
   const allPorts = new Map<string, boolean>()
+  const logLevels = new Map<string, string>()
+  let overridesEnabled = true
 
   const activateProfile = (id: string) => {
     const available = Boolean(profileDownloaded.get(id))
@@ -38,7 +40,9 @@ export function createMockHost(configuration: ConfigurationFixture, scenario: Sc
 
   const snapshot = (): HostSnapshot => ({
     status: model.status, mode: model.mode, coreVersion: model.coreVersion,
-    portOverride: openwrt && profileDownloaded.get(model.profile) ? model.mode === 'all' : undefined,
+    configOverrides: openwrt && profileDownloaded.get(model.profile) ? overridesEnabled : undefined,
+    portOverride: openwrt && overridesEnabled && profileDownloaded.get(model.profile) ? model.mode === 'all' : undefined,
+    logLevelOverride: openwrt && overridesEnabled && profileDownloaded.get(model.profile) ? logLevels.get(model.profile) ?? '' : undefined,
     activeProfileId: model.profile || null, profiles: availableProfiles, settings,
     inboundOverride: { editable: !openwrt, enabled: overrideInbounds, restartRequired: model.status === 'running' && runningWithOverride !== overrideInbounds },
     updatedAt: profileDownloaded.get(model.profile) ?? null,
@@ -97,15 +101,23 @@ export function createMockHost(configuration: ConfigurationFixture, scenario: Sc
         availableProfiles = availableProfiles.filter(item => item.id !== command.id)
         profileDownloaded.delete(command.id)
         allPorts.delete(command.id)
+        logLevels.delete(command.id)
         if (command.id === model.profile) activateProfile('')
       } else if (command.kind === 'saveSettings') {
         settings = { ...command.settings }
       } else if (command.kind === 'setInboundOverride') {
         if (openwrt) throw new HostError('operationFailed')
         overrideInbounds = command.enabled
-      } else if (command.kind === 'saveSource' || command.kind === 'adoptCore' || command.kind === 'checkUpdate' || command.kind === 'installUpdate') {
+      } else if (command.kind === 'setConfigOverrides') {
+        if (!openwrt || !profileDownloaded.get(model.profile)) throw new HostError('operationFailed')
+        overridesEnabled = command.value === 'on'
+      } else if (command.kind === 'setLogLevel') {
+        if (!openwrt || !overridesEnabled || !profileDownloaded.get(model.profile)) throw new HostError('operationFailed')
+        logLevels.set(model.profile, command.value)
+      } else if (command.kind === 'adoptCore' || command.kind === 'removeCore' || command.kind === 'setCoreDirect' || command.kind === 'setUpdatePreview' || command.kind === 'checkUpdate' || command.kind === 'installUpdate' || command.kind === 'setIPv6Override') {
         throw new HostError('operationFailed')
       } else {
+        if (command.kind === 'mode' && openwrt && !overridesEnabled) throw new HostError('operationFailed')
         if (command.kind === 'mode' && !openwrt && !overrideInbounds) throw new HostError('operationFailed')
         const time = new Date().toLocaleTimeString('en-GB')
         model = finishOperation(model, command, time)

@@ -77,7 +77,7 @@ button.ui-icon-button.ui-icon-button {
 .setting-switch .fui-Switch__input.fui-Switch__input { inset-inline: 0; inline-size: 100%; }
 .setting-switch .fui-Switch__indicator { margin-inline: 0 4px; }
 .setting-switch .fui-Switch__label { flex: 1; min-inline-size: 0; margin: 0; padding: 0; overflow-wrap: anywhere; font-size: var(--ui-body-size); line-height: var(--ui-body-line); }
-.ui-select.ui-select, .service-profile-source.service-profile-source { flex: none; inline-size: var(--ui-setting-select-width); min-inline-size: 0; max-inline-size: 100%; }
+.ui-select.ui-select { flex: none; inline-size: var(--ui-setting-select-width); min-inline-size: 0; max-inline-size: 100%; }
 .ui-select-button.ui-select-button { min-inline-size: 0; }
 .ui-select-value { flex: 1 1 auto; min-inline-size: 0; overflow: hidden; text-align: start; text-overflow: ellipsis; white-space: nowrap; }
 .ui-select-chevron { flex: none; }
@@ -103,14 +103,16 @@ button.ui-icon-button.ui-icon-button {
 .settings-stack > .settings-card { flex: none; }
 .settings-page { width: min(var(--ui-settings-width), 100%); margin-inline: auto; padding: var(--ui-page-gutter); }
 .settings-card { container-type: inline-size; width: 100%; min-width: 0; padding: var(--ui-card-padding); border: 1px solid var(--colorNeutralStrokeAlpha); border-radius: var(--ui-surface-radius); background: var(--colorNeutralBackgroundAlpha2); color: var(--colorNeutralForeground1); }
-.settings-section-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--ui-section-gap); margin-block-end: var(--ui-section-gap); }
+.settings-section-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--ui-section-gap); }
+.settings-section-heading:not(:last-child) { margin-block-end: var(--ui-section-gap); }
 .settings-section-heading .settings-heading { margin: 0; }
+.settings-heading-switch { flex: none; }
 .setting-control { display: flex; align-items: center; justify-content: flex-end; min-width: 0; }
 .setting-label { min-width: 0; overflow-wrap: anywhere; font-size: var(--ui-body-size); line-height: var(--ui-body-line); }
 .setting-row { display: flex; align-items: center; justify-content: space-between; gap: var(--ui-section-gap); min-height: var(--ui-control); padding-block: var(--ui-gap); }
 .setting-row:has(.ui-select) { flex-wrap: wrap; }
-.setting-row:has(.ui-select) .setting-label { flex: 1 1 var(--ui-setting-select-width); }
-.setting-row:has(.ui-select) .setting-control { max-inline-size: 100%; margin-inline-start: auto; }
+.setting-row:has(.ui-select) .setting-label { flex: 1 0 auto; max-inline-size: 100%; }
+.setting-row:has(.ui-select) .setting-control { flex: none; max-inline-size: 100%; margin-inline-start: auto; }
 .expand-content { overflow: hidden; }
 .appearance-swatch { display: inline-block; flex: none; inline-size: 12px; block-size: 12px; margin-inline-end: var(--ui-gap); border: 1px solid var(--colorNeutralStrokeAccessible); border-radius: var(--borderRadiusCircular); }
 .product-dialog, .service-sheet { --visual-viewport-bottom: max(0px, 100dvh - var(--visual-viewport-top, 0px) - var(--visual-viewport-height, 100dvh)); }
@@ -146,20 +148,16 @@ button.ui-icon-button.ui-icon-button {
   .settings-card, .product-dialog.product-dialog { border-color: CanvasText; box-shadow: none; }
 }
 
-.version-row { display: grid; grid-template-columns: minmax(0, 1fr) fit-content(55%); align-items: start; }
-.version-details { display: grid; gap: var(--ui-gap-compact); min-inline-size: 0; overflow-wrap: anywhere; color: var(--colorNeutralForeground2); font-size: var(--ui-caption-size); line-height: var(--ui-caption-line); }
+.version-row { flex-wrap: wrap; align-items: start; gap: var(--ui-gap) var(--ui-section-gap); }
+.version-details { display: grid; flex: 1 1 12ch; gap: var(--ui-gap-compact); min-inline-size: 0; overflow-wrap: anywhere; color: var(--colorNeutralForeground2); font-size: var(--ui-caption-size); line-height: var(--ui-caption-line); }
 .version-summary { display: flex; flex-wrap: wrap; align-content: center; align-items: baseline; gap: var(--ui-gap-compact) var(--ui-gap); min-block-size: var(--ui-control); }
 .version-summary > .setting-label { color: var(--colorNeutralForeground1); }
 .version-announcement, .profile-update-announcement { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .version-error { color: var(--colorPaletteRedForeground1); }
-.version-action { min-inline-size: 0; justify-self: end; }
+.version-action { display: flex; align-items: stretch; justify-content: flex-end; gap: var(--ui-gap-compact); max-inline-size: 100%; margin-inline-start: auto; }
 .version-action > .fui-Button { max-inline-size: 100%; }
 .version-action > .update-check-button.update-check-button { inline-size: 8.5rem; min-inline-size: var(--ui-control); }
 .version-action > [aria-busy="true"] { --colorNeutralForegroundDisabled: var(--colorNeutralForeground2); }
-@container (width < 332px) {
-  .version-row { grid-template-columns: minmax(0, 1fr); gap: var(--ui-gap); }
-  .version-action { justify-self: start; max-inline-size: 100%; }
-}
 .progress-action { display: flex; flex-direction: column; justify-content: center; gap: var(--ui-gap-compact); width: var(--ui-setting-select-width); max-inline-size: 100%; min-height: var(--ui-control); color: var(--colorNeutralForeground2); font-size: var(--ui-caption-size); }
 .progress-action-bar { width: 100%; }
 .progress-action > span { text-align: center; font-variant-numeric: tabular-nums; }
@@ -181,3 +179,14 @@ button.ui-icon-button.ui-icon-button {
 .markdown-body pre { margin-bottom: 1rem; padding: 1rem; overflow-x: auto; border: 1px solid var(--colorNeutralStroke2); border-radius: 4px; background: rgba(128,128,128,.12); }
 .markdown-body pre code { padding: 0; background: transparent; }
 .github-icon { display: inline-block; width: 16px; height: 16px; background-color: currentColor; mask: url("./assets/github.svg") center / contain no-repeat; }
+.loopback-apps {
+  display: grid;
+  gap: 0.25rem;
+  max-block-size: min(17rem, 45dvh);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+.loopback-apps small {
+  display: block;
+}

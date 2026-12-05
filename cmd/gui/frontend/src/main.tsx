@@ -1,0 +1,57 @@
+import { createRoot } from 'react-dom/client'
+import { FrontendApp, type FrontendHost } from 'sing-ui'
+import './window.css'
+
+type WailsRuntime = {
+  Call: { ByName<T>(method: string, ...args: unknown[]): Promise<T> }
+  Events: { On(name: string, listener: () => void): () => void }
+}
+
+const runtimePath = '/wails/runtime.js'
+const runtime: WailsRuntime = await import(/* @vite-ignore */ runtimePath)
+const service = 'main.Backend.'
+const call = <T,>(method: string, ...args: unknown[]) => runtime.Call.ByName<T>(service + method, ...args)
+const checked = async <T,>(signal: AbortSignal, request: () => Promise<T>) => {
+  signal.throwIfAborted()
+  const result = await request()
+  signal.throwIfAborted()
+  return result
+}
+
+const client: FrontendHost = {
+  platform: 'windows',
+  acceptsLocalProfile: true,
+  appVersion: await call<string>('Version'),
+  preferences: {
+    read: () => call('Preferences'),
+    save: preferences => call('SetPreferences', preferences),
+  },
+  read: signal => checked(signal, () => call('Snapshot')),
+  execute: (command, signal) => checked(signal, () => call('Execute', command)),
+  readConfiguration: (id, signal) => checked(signal, () => call('Configuration', id ?? '')),
+  loopbackExemptions: {
+    read: () => call('UWPApps'),
+    save: changes => call('SetUWPExemptions', changes),
+  },
+  subscribe: invalidate => {
+    const stop = runtime.Events.On('sing-man:snapshot', invalidate)
+    const timer = window.setInterval(() => { if (!document.hidden) invalidate() }, 3000)
+    document.addEventListener('visibilitychange', invalidate)
+    return () => {
+      stop()
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', invalidate)
+    }
+  },
+  windowControls: {
+    minimize: () => call('Minimize'),
+    close: () => call('CloseWindow'),
+    onCloseRequest: listener => runtime.Events.On('sing-man:close', listener),
+    resolveClose: quit => call('ResolveClose', quit),
+  },
+}
+
+createRoot(document.getElementById('root')!).render(<FrontendApp client={client} mica={{
+  platform: 'windows',
+  setWindowTheme: (mode, dark) => call('SetWindowTheme', mode, dark),
+}} />)

@@ -29,7 +29,7 @@ openwrt="sing-man-openwrt-x86_64-$version.apk"
 assets=("$windows" "$debian" "$openwrt")
 expected_assets=$(printf '%s\n' "${assets[@]}" | sort)
 metadata=(latest.json)
-for name in sing-man-debian-amd64.deb sing-man-openwrt-x86_64.apk; do
+for name in sing-man-windows-x64-setup.exe sing-man-debian-amd64.deb sing-man-openwrt-x86_64.apk; do
     metadata+=("$name.manifest" "$name.manifest.sig")
 done
 
@@ -103,10 +103,8 @@ folder="releases/$tag"
 printf '%s\n' "$notes" > "$work/notes"
 cd "$2"
 jq -n --arg version "$version" --arg url "$release_url/releases/download/$tag/$windows" \
-    --rawfile signature "$windows.sig" \
-    '{version: $version, platforms: {"windows-x86_64-nsis": {url: $url, signature: ($signature | rtrimstr("\n") | rtrimstr("\r"))}}}' \
-    > latest.json
-jq -e '.platforms["windows-x86_64-nsis"].signature | length > 0' latest.json >/dev/null
+    --arg manifest "sing-man-windows-x64-setup.exe.manifest" \
+    '{version: $version, platforms: {"windows-x86_64-nsis": {url: $url, manifest: $manifest}}}' > latest.json
 sha256sum "${assets[@]}" "${metadata[@]}" > SHA256SUMS
 sha256sum -c SHA256SUMS
 

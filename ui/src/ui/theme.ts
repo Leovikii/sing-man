@@ -1,5 +1,4 @@
 import { createDarkTheme, createLightTheme, type BrandVariants, type Theme } from '@fluentui/react-components'
-import type { CSSProperties } from 'react'
 
 export function luminance(hex: string) {
   const channels = hex.match(/[a-f\d]{2}/gi)!.map(value => parseInt(value, 16) / 255)
@@ -52,13 +51,4 @@ export function createWinBoxTheme(accent: string, dark: boolean): Theme {
     fontFamilyBase: '"Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif',
     fontFamilyMonospace: '"Cascadia Mono", Consolas, monospace',
   }
-}
-
-// Local semantic actions share Fluent's primary-button states and focus behavior.
-export function brandButtonStyle(accent: string, dark: boolean): CSSProperties {
-  const theme = createWinBoxTheme(accent, dark)
-  return Object.fromEntries([
-    'colorBrandBackground', 'colorBrandBackgroundHover', 'colorBrandBackgroundPressed',
-    'colorBrandBackgroundSelected', 'colorNeutralForegroundOnBrand',
-  ].map(key => [`--${key}`, theme[key as keyof Theme]])) as CSSProperties
 }

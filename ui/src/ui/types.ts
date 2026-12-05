@@ -17,10 +17,11 @@ export const defaultPreferences = preferencesDefaults as AppearancePreferences
 export type ConnectionMode = 'proxy' | 'tun' | 'mixed'
 export type PortMode = 'config' | 'common' | 'all'
 export type Mode = ConnectionMode | PortMode
-export type Status = 'loading' | 'standby' | 'stopped' | 'running' | 'error' | 'unavailable' | 'coreMissing' | 'configMissing' | 'recovering' | 'recoveryFailed' | 'permissionRequired' | 'networkTimeout'
+export type Status = 'loading' | 'standby' | 'stopped' | 'running' | 'error' | 'unavailable' | 'coreMissing' | 'configMissing' | 'recovering' | 'recoveryFailed' | 'permissionRequired' | 'detecting' | 'networkUnverified' | 'networkTimeout'
 
 export type Operation =
-  | { kind: 'start' | 'stop' | 'restart' | 'update' | 'retry' | 'dashboard' }
+  | { kind: 'start' | 'stop' | 'restart' | 'retry' | 'dashboard' }
+  | { kind: 'update'; id?: string }
   | { kind: 'mode'; value: Mode }
 
 export interface ConfigurationPreview {
@@ -32,4 +33,6 @@ export interface ConfigurationPreview {
 export interface SettingsModel {
   autostart?: boolean
   startupDelay?: boolean
+  autoConnect?: 'smart' | 'always' | 'off'
+  closeAction?: 'ask' | 'tray' | 'quit'
 }

@@ -111,10 +111,14 @@ bash "$root/.github/scripts/release.sh" plan "$base"
 grep -Fx 'publish=true' "$GITHUB_OUTPUT"
 grep -Fx "sha=$RELEASE_SHA" "$GITHUB_OUTPUT"
 version=${tag#v}
-for file in "sing-man-windows-x64-$version-setup.exe"{,.sig} \
+for file in "sing-man-windows-x64-$version-setup.exe" sing-man-windows-x64-setup.exe.manifest{,.sig} \
     "sing-man-debian-amd64-$version.deb" "sing-man-openwrt-x86_64-$version.apk" \
     sing-man-debian-amd64.deb.manifest{,.sig} sing-man-openwrt-x86_64.apk.manifest{,.sig}; do
-    printf '%s\n' "$file" > "$work/build/$file"
+    if [[ -n "${RELEASE_FIXTURES:-}" ]]; then
+        cp -- "$RELEASE_FIXTURES/$file" "$work/build/$file"
+    else
+        printf '%s\n' "$file" > "$work/build/$file"
+    fi
 done
 
 if [[ "${1:-}" == fresh ]]; then

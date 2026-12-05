@@ -1,4 +1,4 @@
 packages:
   - ui
-  - desktop/frontend
-  - server/frontend
+  - cmd/cli/frontend
+  - cmd/gui/frontend

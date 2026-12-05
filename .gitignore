@@ -6,5 +6,3 @@ dist/
 /output/
 target/
 test-results/
-desktop/src-tauri/gen/
-desktop/src-tauri/binaries/

@@ -1,7 +1,7 @@
 import { ProgressBar, Spinner } from '@fluentui/react-components'
 import { CheckmarkCircle16Regular } from '@fluentui/react-icons'
 import { Button } from './Button'
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useLanguage } from './LanguageProvider'
 import { ProductDialog } from './ProductDialog'
 import { renderChangelog } from './changelog'
@@ -85,9 +85,9 @@ type VersionUpdate = {
   restartOnSuccess?: boolean
 }
 
-export type VersionInfo = { version: string | null; update?: VersionUpdate; error?: string; unavailableReason?: string }
+export type VersionInfo = { version: string | null; update?: VersionUpdate; unavailableReason?: string }
 
-export function VersionRow({ label, version, update, error, unavailableReason }: VersionInfo & { label: string }) {
+export function VersionRow({ label, version, update, unavailableReason, actions }: VersionInfo & { label: string; actions?: ReactNode }) {
   const { t } = useLanguage()
   const statusId = useId()
   const state = update?.state
@@ -100,11 +100,11 @@ export function VersionRow({ label, version, update, error, unavailableReason }:
   const working = checking || (state === 'success' && (update?.restartOnSuccess ?? program))
   const failure = state === 'checkError' || state === 'installError'
   const status = working ? t(checking ? 'Checking…' : 'Restarting…')
-    : failure ? t(state === 'checkError' ? 'Update check failed' : 'Update failed')
+    : failure ? t(state === 'checkError' ? 'Update check failed' : missingKernel ? 'Download failed' : 'Update failed')
       : available ? t('Update available')
         : state === 'success' ? t('Updated')
           : latest ? t('Latest') : unavailableReason ?? ''
-  const actionLabel = working || latest ? status : failure ? t('Retry')
+  const actionLabel = working || latest ? status : failure ? t(state === 'checkError' ? 'Retry check' : missingKernel ? 'Retry download' : 'Retry update')
     : remoteVersion ? t(missingKernel ? 'Download {version}' : program ? 'View update {version}' : 'Update to {version}').replace('{version}', () => remoteVersion)
       : missingKernel ? t('Download') : available ? t(program ? 'View update' : 'Update') : t('Check for updates')
   const action = state === 'installError' ? update?.onRetry
@@ -118,15 +118,15 @@ export function VersionRow({ label, version, update, error, unavailableReason }:
         {status}{remoteVersion && ` · ${remoteVersion}`}
       </span>
       {checkAgain && <span id={`${statusId}-check`} hidden>{checkAgain}</span>}
-      {error && <span>{error}</span>}
     </div>
-    {update && <div className="version-action">
-      {state === 'updating' ? <UpdateProgress kind={update.kind} progress={update.progress} />
+    {(update || actions) && <div className="version-action">
+      {actions}
+      {update && (state === 'updating' ? <UpdateProgress kind={update.kind} progress={update.progress} />
         : <Button className={checkButton ? 'update-check-button' : undefined}
           aria-describedby={checkAgain ? `${statusId} ${statusId}-check` : statusId} title={checkAgain}
           disabled={update.disabled && !working} disabledFocusable={working} aria-busy={working || undefined}
           icon={working ? <Spinner size="tiny" aria-hidden="true" /> : latest ? <CheckmarkCircle16Regular aria-hidden="true" /> : undefined}
-          onClick={action}>{actionLabel}</Button>}
+          onClick={action}>{actionLabel}</Button>)}
     </div>}
   </div>
 }

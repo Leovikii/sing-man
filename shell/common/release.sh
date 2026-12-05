@@ -1,43 +1,10 @@
 # Shared release selection, download and verification.
 DEFAULT_MIRROR='https://gh-proxy.org'
-SCRIPT_DOWNLOADS='https://raw.githubusercontent.com/Leovikii/sing-man/main/shell/downloads'
 
 die() { printf '%s\n' "$*" >&2; exit 1; }
 download() {
     http_status=$(curl -fsL --proto '=https' --proto-redir '=https' --connect-timeout 8 \
         --max-time "${3:-180}" -w '%{http_code}' -o "$2" "$1")
-}
-
-validate_mirror() {
-    printf '%s\n' "$mirror" | grep -Eq '^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~/-]*)?$'
-}
-
-choose_download() {
-    printf 'Download from GitHub: [1] Direct, [2] HTTPS acceleration [%s]: ' "$1" >&2
-    IFS= read -r choice || return 1
-    case "${choice:-$1}" in
-        1) mirror='' ;;
-        2)
-            printf 'Acceleration URL [%s]: ' "$DEFAULT_MIRROR" >&2
-            IFS= read -r mirror || return 1
-            mirror=${mirror:-$DEFAULT_MIRROR}
-            validate_mirror || { printf '%s\n' 'Invalid HTTPS acceleration URL.' >&2; return 1; }
-            ;;
-        *) printf '%s\n' 'Select 1 or 2.' >&2; return 1 ;;
-    esac
-}
-
-github_download() {
-    if download "${mirror:+${mirror%/}/}$1" "$2" "${3:-180}"; then return 0; fi
-    [ "${http_status:-}" != 404 ] || return 4
-    printf 'Could not download %s (HTTP %s).\n' "${1##*/}" "${http_status:-000}" >&2
-    [ -t 0 ] && [ -z "$password_stdin" ] || return 1
-    next=2
-    [ -z "$mirror" ] || next=1
-    choose_download "$next" || return 1
-    if download "${mirror:+${mirror%/}/}$1" "$2" "${3:-180}"; then return 0; fi
-    [ "${http_status:-}" != 404 ] || return 4
-    return 1
 }
 
 valid_version() {
@@ -93,33 +60,4 @@ verify_package() {
     [ "$(wc -c < "$1" | tr -d ' ')" = "$size" ] || return 1
     actual=$(sha256sum "$1") || return 1
     [ "${actual%% *}" = "$digest" ]
-}
-
-script_version() {
-    sed -n -e "s/^INSTALLER_VERSION='\([^']*\)'$/\1/p" -e 's/^SCRIPT_VERSION="\([^"]*\)"$/\1/p' "$1"
-}
-
-stage_script_update() {
-    base="$SCRIPT_DOWNLOADS"
-    version=''
-    download_manifest "$1" || die 'Could not download the script manifest.'
-    verify_manifest "$manifest" "$signature" || die 'Invalid script signature.'
-    read_manifest "$manifest" any && [ "$name" = "$1" ] || die 'Invalid script manifest.'
-    version=$release
-    valid_version "$version" || die 'Invalid script version.'
-    newer=$(jq -n --arg installed "$3" --arg candidate "$version" "$version_order"'
-        ($candidate | order) > ($installed | order)') || die 'Could not compare script versions.'
-    [ "$newer" = true ] || return 4
-    github_download "$base/$1" "$tmp/script" || die 'Could not download the script.'
-    verify_package "$tmp/script" && "$2" -n "$tmp/script" || die 'Invalid script download.'
-    [ "$(script_version "$tmp/script")" = "$version" ] || die 'Script version does not match its manifest.'
-}
-
-replace_script() {
-    [ -f "$1" ] && [ ! -L "$1" ] || die 'The installed script must be a regular file.'
-    [ "$(script_version "$1")" = "$2" ] || die 'The script changed. Run it again.'
-    replacement=$(mktemp "$1.update.XXXXXX") || die 'Could not stage the script replacement.'
-    cp -- "$tmp/script" "$replacement" && chmod 0755 "$replacement" &&
-        mv -f -- "$replacement" "$1" || die 'Could not replace the script.'
-    replacement=''
 }

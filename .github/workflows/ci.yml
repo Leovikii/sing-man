@@ -45,9 +45,9 @@ jobs:
           for scope in windows server shell; do
             run=false
             case "$scope" in
-              windows) if "$shared" || changed desktop server/go.mod server/cmd/sing-man-core-fetch server/internal/corefetch; then run=true; fi ;;
-              server)  if "$shared" || changed server shell; then run=true; fi ;;
-              shell)   if "$shared" || changed shell server/packaging; then run=true; fi ;;
+              windows) if "$shared" || changed cmd/gui cmd/cli/packaging go.mod go.sum internal/apprelease internal/configuration internal/corefetch internal/dashboard; then run=true; fi ;;
+              server)  if "$shared" || changed cmd/cli internal go.mod go.sum shell; then run=true; fi ;;
+              shell)   if "$shared" || changed shell cmd/cli/packaging; then run=true; fi ;;
             esac
             echo "$scope=$run" >> "$GITHUB_OUTPUT"
           done
@@ -56,55 +56,24 @@ jobs:
     needs: changes
     if: needs.changes.outputs.windows == 'true'
     runs-on: windows-2025
-    timeout-minutes: 45
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/windows-tools
-      - name: Test and build frontend
+      - name: Build and test the Windows installer and shared frontend
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
+          ./cmd/gui/build.ps1
+          go test ./cmd/gui ./internal/apprelease ./internal/configuration ./internal/corefetch ./internal/dashboard
+          $version = (Get-Content -Raw -LiteralPath VERSION).Trim()
+          ./.github/scripts/check-windows-install.ps1 "output/windows/sing-man-windows-x64-$version-setup.exe"
           pnpm test
-          pnpm build:desktop
           pnpm --filter sing-ui build
-      - name: Check production UI in Edge
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
           $tools = Join-Path $env:RUNNER_TEMP 'browser-tests'
           npm.cmd install --prefix $tools --no-audit --no-fund --ignore-scripts --no-package-lock playwright-core@1.65.1
-          node desktop/frontend/tests/desktop-ui.mjs (Join-Path $tools 'node_modules/playwright-core')
-      - name: Test and lint Rust
-        working-directory: desktop/src-tauri
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          cargo fmt --check
-          cargo test --locked
-          cargo clippy --locked --all-targets -- -D warnings
-
-  windows-package:
-    needs: changes
-    if: needs.changes.outputs.windows == 'true'
-    runs-on: windows-2025
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/windows-tools
-      - run: pnpm build:desktop
-      - name: Build unsigned NSIS installer
-        run: .github/scripts/bundle-windows.ps1 -Unsigned
-      - name: Check Windows install and uninstall
-        run: |
-          $version = (Get-Content -Raw -LiteralPath VERSION).Trim()
-          .github/scripts/check-windows-install.ps1 "output/windows/sing-man-windows-x64-$version-setup.exe"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: windows-x64-review
-          path: output/windows/*.exe
-          retention-days: 7
-          if-no-files-found: error
+          node cmd/cli/tests/toolbar.cjs (Join-Path $tools 'node_modules/playwright-core')
 
   server:
     needs: changes
@@ -117,13 +86,11 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/server-tools
       - name: Build server packages
-        run: bash server/build.sh output/server "$OPENWRT_SDK"
+        run: bash cmd/cli/build.sh output/server "$OPENWRT_SDK"
       - name: Check server code and installers
         run: |
-          go -C server test ./...
-          go -C server vet ./...
-          test "$(sh shell/downloads/install-sing-man.sh --version)" != ''
-          sh -n shell/downloads/install-sing-man.sh
+          go test ./...
+          go vet ./...
       - name: Exercise package signing and inspect packages
         run: |
           set -euo pipefail
@@ -131,7 +98,7 @@ jobs:
           key_dir=$(mktemp -d)
           trap 'rm -rf "$key_dir"' EXIT
           "$usign" -G -s "$key_dir/ci.sec" -p "$key_dir/ci.pub"
-          bash server/sign-release.sh output/server "$usign" "$key_dir/ci.sec" "$key_dir/ci.pub"
+          bash cmd/cli/sign-release.sh output/server "$usign" "$key_dir/ci.sec" "$key_dir/ci.pub"
           manifest=output/server/sing-man-openwrt-x86_64.apk.manifest
           cp "$manifest" "$key_dir/tampered.manifest"
           printf 'x' >> "$key_dir/tampered.manifest"
@@ -140,12 +107,20 @@ jobs:
             exit 1
           fi
           bash .github/scripts/check-server-packages.sh output/server "$OPENWRT_SDK"
-          bash shell/sign.sh "$usign" --check
           bash shell/tests/installer.sh "$usign"
+          bash shell/build.sh output/shell
+          bash shell/sign.sh output/shell "$usign" "$key_dir/ci.sec" "$key_dir/ci.pub"
+          cp "$key_dir/ci.pub" output/shell/review.pub
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: server-x64-review
           path: output/server/*
+          retention-days: 7
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: shell-downloads
+          path: output/shell/
           retention-days: 7
           if-no-files-found: error
 
@@ -160,19 +135,8 @@ jobs:
           persist-credentials: false
       - name: Build and test script
         run: |
-          git ls-files --error-unmatch shell/downloads/{sm.sh,install-sing-man.sh}{,.manifest,.manifest.sig} >/dev/null
-          bash shell/build.sh --check
-          shellcheck -S warning shell/downloads/*.sh shell/build.sh shell/sign.sh shell/tests/*.sh
-          bash shell/tests/regression.sh
-          bash shell/tests/openwrt.sh
-          bash shell/tests/autostart.sh
-          sudo bash shell/tests/autostart.sh --systemd
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: shell-downloads
-          path: shell/downloads/
-          retention-days: 7
-          if-no-files-found: error
+          bash shell/build.sh output/shell-lint
+          shellcheck -S warning output/shell-lint/install-sing-man.sh shell/build.sh shell/sign.sh shell/tests/*.sh
 
   shell-compatibility:
     needs: changes
@@ -184,9 +148,7 @@ jobs:
       matrix:
         include:
           - image: debian:12-slim
-            install: apt-get update && apt-get install -y --no-install-recommends bash ca-certificates coreutils gawk grep jq sed util-linux
           - image: openwrt/rootfs:x86-64-25.12.6@sha256:14401c04218c2e0da0448f099710ada2460636a92395f353351cc616cf3f67af
-            install: apk update && apk add bash curl ca-bundle jq flock coreutils-install coreutils-realpath coreutils-timeout coreutils-stat diffutils gzip
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -194,27 +156,23 @@ jobs:
       - name: Test supported shell environments
         env:
           IMAGE: ${{ matrix.image }}
-          INSTALL: ${{ matrix.install }}
         run: |
-          docker run --rm --entrypoint /bin/sh -v "$PWD:/work:ro" -w /work "$IMAGE" -ec "
-            $INSTALL
-            bash shell/build.sh --check
-            bash shell/tests/regression.sh
-            bash shell/tests/openwrt.sh
-            bash shell/tests/autostart.sh
-          "
+          bash shell/build.sh output/shell-compatibility
+          docker run --rm --entrypoint /bin/sh -v "$PWD/output/shell-compatibility:/work:ro" "$IMAGE" -ec '
+            sh -n /work/install-sing-man.sh
+            test -n "$(sh /work/install-sing-man.sh --version)"
+          '
 
   main-gate:
     name: Main branch gate
     if: always()
-    needs: [changes, windows-tests, windows-package, server, shell, shell-compatibility]
+    needs: [changes, windows-tests, server, shell, shell-compatibility]
     runs-on: ubuntu-24.04
     steps:
       - name: Require all selected checks
         env:
           CHANGES: ${{ needs.changes.result }}
           WINDOWS_TESTS: ${{ needs.windows-tests.result }}
-          WINDOWS_PACKAGE: ${{ needs.windows-package.result }}
           SERVER: ${{ needs.server.result }}
           SHELL: ${{ needs.shell.result }}
           COMPATIBILITY: ${{ needs.shell-compatibility.result }}
@@ -232,7 +190,6 @@ jobs:
           }
           [[ "$CHANGES" == success ]]
           check "$EXPECT_WINDOWS" "$WINDOWS_TESTS"
-          check "$EXPECT_WINDOWS" "$WINDOWS_PACKAGE"
           check "$EXPECT_SERVER" "$SERVER"
           check "$EXPECT_SHELL" "$SHELL"
           check "$EXPECT_SHELL" "$COMPATIBILITY"

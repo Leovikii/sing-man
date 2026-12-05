@@ -46,6 +46,11 @@ jobs:
           REPAIR_SHA: ${{ inputs.source_sha }}
         run: |
           set -euo pipefail
+          if [[ ! -f cmd/gui/build.ps1 ]]; then
+            echo 'Windows GUI packaging is pending. Skipping publication.'
+            echo 'publish=false' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             [[ "$REPAIR_SHA" =~ ^[0-9a-f]{40}$ ]]
             git rev-list --first-parent HEAD | grep -Fx "$REPAIR_SHA" >/dev/null
@@ -73,25 +78,25 @@ jobs:
           ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
       - uses: ./.github/actions/windows-tools
-      - run: pnpm build:desktop
-      - name: Build NSIS with Tauri updater signature
+      - name: Build and sign the Windows installer
         env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          WINDOWS_SIGNING_PFX: ${{ secrets.WINDOWS_SIGNING_PFX }}
+          WINDOWS_SIGNING_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PASSWORD }}
         run: |
-          if (!$env:TAURI_SIGNING_PRIVATE_KEY -or !$env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD) {
-            throw 'Set the Tauri updater key and password in the release environment.'
+          $ErrorActionPreference = 'Stop'
+          if (!$env:WINDOWS_SIGNING_PFX) { throw 'Set WINDOWS_SIGNING_PFX in the release environment.' }
+          $file = Join-Path $env:RUNNER_TEMP 'sing-man-release.pfx'
+          try {
+            [System.IO.File]::WriteAllBytes($file, [Convert]::FromBase64String($env:WINDOWS_SIGNING_PFX))
+            $password = ConvertTo-SecureString $env:WINDOWS_SIGNING_PASSWORD -AsPlainText -Force
+            $cert = Import-PfxCertificate -FilePath $file -CertStoreLocation Cert:\CurrentUser\My -Password $password
+            ./cmd/gui/build.ps1 -CertificateThumbprint $cert.Thumbprint
+          } finally {
+            if ($cert) { Remove-Item -LiteralPath "Cert:\CurrentUser\My\$($cert.Thumbprint)" }
+            if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file }
           }
-          .github/scripts/bundle-windows.ps1
-      - name: Verify installer using the embedded updater public key
-        run: |
           $version = (Get-Content -Raw -LiteralPath VERSION).Trim()
-          $env:SING_MAN_SIGNED_INSTALLER = (Resolve-Path "output/windows/sing-man-windows-x64-$version-setup.exe").Path
-          cargo test --manifest-path desktop/src-tauri/Cargo.toml --locked --test program_updater signed_installer_matches_embedded_public_key -- --ignored
-      - name: Check Windows install and uninstall
-        run: |
-          $version = (Get-Content -Raw -LiteralPath VERSION).Trim()
-          .github/scripts/check-windows-install.ps1 "output/windows/sing-man-windows-x64-$version-setup.exe"
+          ./.github/scripts/check-windows-install.ps1 "output/windows/sing-man-windows-x64-$version-setup.exe"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-windows
@@ -101,7 +106,7 @@ jobs:
           if-no-files-found: error
 
   server:
-    needs: plan
+    needs: [plan, windows]
     if: needs.plan.outputs.publish == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -112,9 +117,13 @@ jobs:
           ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
       - uses: ./.github/actions/server-tools
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-windows
+          path: output/windows
       - name: Build and verify server packages
         run: |
-          bash server/build.sh output/server "$OPENWRT_SDK"
+          bash cmd/cli/build.sh output/server "$OPENWRT_SDK"
           bash .github/scripts/check-server-packages.sh output/server "$OPENWRT_SDK"
       - name: Sign release manifests
         env:
@@ -125,14 +134,32 @@ jobs:
           key_dir=$(mktemp -d)
           trap 'rm -rf "$key_dir"' EXIT
           printf '%s\n' "${SERVER_USIGN_PRIVATE_KEY:?Set SERVER_USIGN_PRIVATE_KEY in the release environment}" > "$key_dir/release.sec"
-          bash server/sign-release.sh output/server "$OPENWRT_SDK/staging_dir/host/bin/usign" \
-            "$key_dir/release.sec" server/packaging/release.pub
+          bash cmd/cli/sign-release.sh output/server "$OPENWRT_SDK/staging_dir/host/bin/usign" \
+            "$key_dir/release.sec" cmd/cli/packaging/release.pub
+          version=$(cat VERSION)
+          installer="sing-man-windows-x64-$version-setup.exe"
+          digest=$(sha256sum "output/windows/$installer" | cut -d ' ' -f1)
+          size=$(stat -c %s "output/windows/$installer")
+          manifest=sing-man-windows-x64-setup.exe.manifest
+          printf '%s %s %s %s %s\n' "$version" x64 "$installer" "$digest" "$size" > "output/server/$manifest"
+          bash cmd/cli/sign-release.sh output/server "$OPENWRT_SDK/staging_dir/host/bin/usign" \
+            "$key_dir/release.sec" cmd/cli/packaging/release.pub "$manifest"
+          bash shell/build.sh output/shell
+          bash shell/sign.sh output/shell "$OPENWRT_SDK/staging_dir/host/bin/usign" \
+            "$key_dir/release.sec" cmd/cli/packaging/release.pub
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-server
           path: output/server/*
           retention-days: 7
           compression-level: 0
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: shell-downloads
+          path: output/shell/
+          retention-days: 7
           if-no-files-found: error
 
   publish:
