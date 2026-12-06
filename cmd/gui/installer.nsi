@@ -237,6 +237,10 @@ failed:
   Delete "$INSTDIR\sing-man-service.exe.new"
   StrCmp $Updating "1" 0 report
   IfFileExists "$INSTDIR\sing-man.exe" 0 report
+  ClearErrors
+  ExecWait '"$INSTDIR\sing-man-service.exe" --desktop-quit' $0
+  IfErrors report
+  StrCmp $0 0 0 report
   ExecWait '"$INSTDIR\sing-man-service.exe" --desktop-update-failed' $0
 report:
   StrCmp $Updating "1" report_update

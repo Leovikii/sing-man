@@ -74,6 +74,9 @@ func helpFlag(value string) bool { return value == "-h" || value == "--help" }
 
 func run(args []string) error {
 	if len(args) == 0 {
+		if !interactiveTerminal(os.Stdin, os.Stdout, os.Getenv("TERM")) {
+			return run([]string{"--help"})
+		}
 		if err := platform.Require(); err != nil {
 			return err
 		}
@@ -461,6 +464,10 @@ func promptPassword(input *bufio.Scanner, terminal *unix.Termios) (string, error
 }
 
 func changeSite(change func(*server.Site) error, allowUninitialized bool) error {
+	return changeSiteTo(context.Background(), change, allowUninitialized, os.Stdout)
+}
+
+func changeSiteTo(ctx context.Context, change func(*server.Site) error, allowUninitialized bool, out io.Writer) error {
 	lock, err := manager.Lock()
 	if err != nil {
 		return err
@@ -509,15 +516,14 @@ func changeSite(change func(*server.Site) error, allowUninitialized bool) error 
 	if !enabled {
 		return nil
 	}
-	ctx := context.Background()
 	err = startWebUI(ctx, "restart")
 	if err != nil {
 		if rollback := store.Replace(file, previous); rollback != nil {
 			return errors.Join(err, rollback)
 		}
-		return errors.Join(err, startWebUI(ctx, "restart"))
+		return errors.Join(err, startWebUI(context.WithoutCancel(ctx), "restart"))
 	}
-	return printSiteURL(site)
+	return printSiteURLTo(out, site)
 }
 
 func checkWebUIBindChange(before, after server.Site, running bool) error {
@@ -543,11 +549,15 @@ func replaceWebUISite(file string, site server.Site) error {
 }
 
 func printSiteURL(site server.Site) error {
+	return printSiteURLTo(os.Stdout, site)
+}
+
+func printSiteURLTo(out io.Writer, site server.Site) error {
 	authority, _, err := site.Access()
 	if err != nil {
 		return err
 	}
-	fmt.Println("http://" + authority + "/")
+	fmt.Fprintln(out, "http://"+authority+"/")
 	return nil
 }
 

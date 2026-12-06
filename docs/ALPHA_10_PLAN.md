@@ -1,6 +1,6 @@
 # Alpha 10 开发方案
 
-目标版本为 `0.1.0-alpha.10`。本阶段以 **Windows GUI 系统级内核服务化（方案 A：提权安装器自动注册按需内核服务 + Windows 统一单路径托管）** 为核心主题：将 Windows 端从“整进程提权运行”重构为“**始终普通权限的 GUI + 极简单职责特权内核服务**”，安装即用，日常切换模式、启用 TUN/组合模式、重启与开机自连**全程零 UAC 弹窗**；同时通过**按需启动、严格绑定 GUI 生命周期、零轮询事件驱动**保证笔记本续航与零后台负担，建立**三层系统代理关机/崩溃恢复机制**，并修复 Alpha 9 实测发现的体验问题。沿用现有仓库结构、共享 `ui/` 契约及发版流程。 [开发规范](DEVELOPMENT.md) · [开发进度](ALPHA_10_PROGRESS.md) · [Alpha 9 基线](ALPHA_9_PLAN.md) · [界面规范](UI_DESIGN.md)
+目标版本为 `0.1.0-alpha.10`。本阶段以 **Windows GUI 系统级内核服务化（方案 A：提权安装器自动注册按需内核服务 + Windows 统一单路径托管）** 与 **Linux CLI 极简交互 TUI** 为核心主题：Windows 端从“整进程提权运行”重构为“**始终普通权限的 GUI + 极简单职责特权内核服务**”，安装即用、全程零 UAC、零轮询保笔记本续航并建立**三层系统代理关机/崩溃恢复机制**；Linux 端以零新增依赖的极简控件化 TUI 彻底替换旧编号 CLI 菜单；同时修复 Alpha 9 实测发现的体验问题。沿用现有仓库结构、共享 `ui/` 契约及发版流程。 [开发规范](DEVELOPMENT.md) · [开发进度](ALPHA_10_PROGRESS.md) · [Alpha 9 基线](ALPHA_9_PLAN.md) · [界面规范](UI_DESIGN.md)
 
 ## 实施优先级
 
@@ -10,7 +10,7 @@
 2. **P1 极简特权内核服务实现**：实现单职责 `sing-man-service`（SCM 按需托管、Job Object 监管 `sing-box`、GUI 进程句柄/管道断开秒级回收、电源休眠事件响应、`PRESHUTDOWN` 代理恢复、受保护目录内核安全安装及原生 Win32 API 服务注册/注销）。
 3. **P2 普通权限 GUI 统一接入内核服务**：改造 `cmd/gui` 统一经由内核服务管理 `sing-box`，彻底移除整进程提权重启与本地直启双路径，实现跨权限 Dashboard 监听归属校验与日志/更新同步，并保持 UWP 豁免独立按需提权。
 4. **P3 提权安装器闭环与共享契约对齐**：改造 NSIS 为管理员安装器（`RequestExecutionLevel admin`），安装至 `%ProgramFiles%\Sing Man\`、调用原生 Win32 API 自动注册按需服务、收尾降权启动普通权限 GUI；同步卸载/升级链路与 `ui/` 服务状态提示（如服务异常或缺失时的明确诊断反馈）。
-5. **P4 实机验收与发版收口**：完成 Windows 物理机（含笔记本休眠唤醒、关机重启、Defender 启发式核查、免 UAC 全流程、崩溃强杀、卸载重装）及 Linux 回归验收，核对签名与发布草稿。
+5. **P4 审计收口、Linux CLI TUI 升级与发版验收**：收口一轮代码审计发现的并发竞态与安全加固项，落地零新增依赖的 Linux CLI 控件化 TUI（彻底替换旧编号菜单），完成 Windows 物理机与 Debian/OpenWrt 终端实测，核对签名与发布草稿。
 
 ---
 
@@ -185,9 +185,98 @@
 - `internal/server/http.go:103-107, 155-159`：`acceptsLocalDestination` 与 `PanelHandler` 兼容端口 80 省略 `:80` 的 `Host` 头。
 - 清理已废弃代码与补齐 CI 检查：移除 `ui/src/ui/ServiceShell.tsx` / `translations.ts` / `text.ts` 残留的 `permissionPending` 及旧提权文案与 `cmd/gui/uwp_windows.go:207-211` 不可达分支；`.github/scripts/check-windows-install.ps1` 的 `finally` 块补 `try/catch` 防止掩盖主测试失败并增加全用户开始菜单 `Sing Man.lnk` 校验。
 
+### 5. 二轮复审微调项
+- **[中] `/S /UPDATE` 前置失败回拉 `--update-failed` 互斥锁竞态**（`cmd/gui/installer.nsi:227-240`）：`EnsureWebView` 或 `--verify-install` 位于 `quit:` 之前，若此时失败跳转 `failed:`，并发退出的旧 `sing-man.exe` 可能仍持有单实例互斥锁导致新拉起的 `--update-failed` 静默退出。在 `failed:` 的 `$Updating == "1"` 分支调用 `--desktop-update-failed` 前先执行 `ExecWait '"$INSTDIR\sing-man-service.exe" --desktop-quit' $0`。
+- **[低] 服务修复后 `Retry` 清除陈旧 `error` 状态**（`cmd/gui/backend_windows.go:527-539`）：`Status` 成功后同步将 `b.status = ""`，避免 `startAtLogin()` 留下的 `"error"` 在服务恢复后顶替正常状态。
+- **[低] `Connect()` 重试列表补充 `windows.ERROR_NO_DATA`**（`internal/winservice/client_windows.go:64-67`）：覆盖服务端空闲退出关闭管道瞬间 `WriteFrame` 返回 232 错误码的场景。
+- **[低] `requestConsoleStop()` 控制台处理器**：每次成功附加控制台后注册处理器，在分离前保持有效。Windows 附加或分离控制台时会重置处理器表。 [Microsoft 文档](https://learn.microsoft.com/windows/console/setconsolectrlhandler)
+- **[低] 残留文案与 `httpDestination` 细节**（`ui/src/ui/translations.ts:115, 273-274`、`internal/server/http.go:115-120`）：移除 3 条无引用旧文案（`"Authorize"`、`"TUN and Dual need approval"`、`"About auto connect"`）；`httpDestination` 补充 `port != ""` 及方括号地址 `Is6()` 校验。
+
 ---
 
-## 八、验收标准
+## 八、Linux CLI 极简交互 TUI（Debian / OpenWrt）
+
+将 Debian / OpenWrt 上无参数运行 `sing-man` 时的编号文本菜单升级为**零新增依赖、参照 WebUI 控件直观展示状态的极简 TUI**，兼顾 OpenWrt 体积与精简 SSH/串口终端兼容性。
+
+### 1. 入口边界与替换策略
+- **彻底替换旧编号菜单**：无参数运行 `sing-man` 直接进入唯一 TUI，删除 `cmd/cli/menu.go` 中的旧编号循环，不再维护双套交互菜单。
+- **非交互终端行为**：通过 `TCGETS` 检测 `stdin`/`stdout` 是否为 TTY 且 `TERM != "dumb"`；非交互终端（管道、重定向、脚本误调用无参 `sing-man`）直接打印命令行帮助并提示使用子命令。
+- **子命令完全不变**：`sing-man status`、`sing-man core restart`、`sing-man init ...` 等所有 CLI 子命令的用法、输出与退出码保持不变，底层与 TUI 共用同一套 `internal/manager` 与平台逻辑。
+- **CLI 命令范围**：保留安装和脚本自动化、SSH 运维、诊断与恢复入口。本版保留 `setup` 及其 `--names` 用法，常规初始化使用 `init`。`serve`、`worker`、`boot`、`prepare-uninstall` 和 `apply-update` 继续由服务、安装包和更新任务调用，公开帮助保持隐藏。档案和外观等交互操作沿用 TUI 或 WebUI。
+
+### 2. 技术选型与终端兼容约束
+- **复用既有依赖**：保持 `CGO_ENABLED=0` 静态编译，使用 `golang.org/x/sys/unix` 处理终端和信号，以现有版本的 `github.com/rivo/uniseg` 计算显示宽度和字素边界。以相同工具链构建并记录 Debian 和 OpenWrt 安装包的实际体积增量。
+- **备用屏与状态安全恢复**：进入 TUI 启用备用屏（`\x1b[?1049h`，类 `htop`/`vim`），退出后恢复原终端历史不刷屏；通过 `defer` 与 `SIGINT`/`SIGTERM` 信号处理确保任何退出路径都恢复原始 `termios`、显示光标、关闭鼠标/粘贴模式并退出备用屏。
+- **基础 VT100 / 16 色与尺寸自适应**：仅使用基础 16 色与终端属性（加粗、反显、弱化、绿/红状态点），不依赖真彩色或特殊图标字体；适配 `80×24` 常见终端尺寸，监听 `SIGWINCH` 动态重绘并按显示宽度安全截断长行，防止中文折行错位。
+
+### 3. 界面布局与四个标签页
+采用 **「顶部精简状态栏 + 4 标签页切换 + 页内直观控件 + 底部反馈与快捷键栏」** 布局，所有状态与操作留在 TUI 内部完成，无需跳回原始命令行提示：
+
+- **顶部状态栏**：展示品牌与版本、`sing-box` 运行状态及 WebUI 监听状态，下方紧接标签栏 `[1 内核] [2 配置] [3 WebUI] [4 系统]`（支持 `1-4`、`Tab` 与鼠标点击切换）。
+- **四个标签页**（完整覆盖现有 CLI 菜单能力，并遵循 WebUI 规则与中英文偏好）：
+  1. **`[1 内核]`**：服务操作按钮组（`[ 启动 ] [ 停止 ] [ 重启 ] [ 日志 ]`）、即时开关（`开机自启`、`延迟启动`、`下载加速`、`包含 sing-box 预发行版`）、内核版本行与 `[ 检查更新 ] [ 安装/更新 ] [ 卸载 ]`。
+  2. **`[2 配置]`**：配置档案列表（高亮当前选中与启用档案）及操作按钮（`[ 设为当前 ] [ 新建/编辑 ] [ 导入本地 ] [ 更新订阅 ] [ 预览 ] [ 删除 ]`）；下方放置「配置覆盖」总开关（关闭时折叠子项，WebUI 停用时隐藏），展开后提供「代理所有端口」开关（默认关闭）与「日志级别」选项器。
+  3. **`[3 WebUI]`**：WebUI 启用/停用开关、当前监听地址/端口与固定面板端口展示、修改监听地址/端口入口、修改与重置 WebUI 凭据入口。
+  4. **`[4 系统]`**：语言选项器（`跟随系统 / English / 简体中文`，即时生效）、Sing Man 版本行与程序更新（含预发行通道开关）、故障恢复（`recover-app` / `recover-core`）及卸载 Sing Man（卸载完成后自动退出 TUI）。
+- **底部栏**：上方一行展示最近操作反馈（成功/错误/异步任务进度），末行仿 `htop` 展示上下文快捷键提示（如 `↑/↓ 移动  ←/→ 切换  Space/Enter 触发  1-4/Tab 切页  q 退出`）。
+
+### 4. 六类核心极简自研控件与交互
+- **`Tabs`**：顶部模块标签页，`1-4`、`Tab` 或鼠标点击切换。
+- **`Switch`**：`[● 开启]` / `[  关闭]`，`Space`/`Enter` 或鼠标点击即时翻转并保存。
+- **`Select`**：`< 简体中文 >` / `< info >`，`←`/`→` 或鼠标点击循环切换并保存。
+- **`Buttons`**：同组横向排布，`←`/`→` 移动焦点，`Enter` 或鼠标点击触发。
+- **`List`**：配置档案列表，`↑`/`↓`（及 `k`/`j`）或鼠标选择并支持超出高度自动滚屏。
+- **`Modal`（表单 / 确认 / 只读查看器）**：
+  - **表单弹窗（`TextInput` / 密码框）**：承载新建/编辑档案、导入文件路径、编辑监听地址/端口（预填当前值）与修改 WebUI 凭据（掩码密码 `••••`）；按 UTF-8 字素处理 `←`/`→`/`Home`/`End`/`Backspace`/`Delete`，启用 **Bracketed Paste（`\x1b[?2004h`）** 防止粘贴长订阅 URL 误触发快捷键，支持超宽文本水平滚动。
+  - **确认弹窗**：卸载、删除档案、重置凭据等危险操作弹出确认并明示目标名称，**默认焦点在 `[ 取消 ]`**。
+  - **只读查看器（`Pager`）**：内核日志与配置预览在 TUI 内提供可滚动视图（`↑`/`↓`/`PgUp`/`PgDn`/鼠标滚轮，`Esc`/`q` 关闭）。
+- **鼠标支持**：启用标准 SGR 鼠标模式（`\x1b[?1000h\x1b[?1006h`），渲染时记录控件命中坐标；不支持鼠标的串口或旧终端自动忽略，纯键盘完整可用。
+
+### 5. 异步非阻塞耗时任务刷新
+- 下载/安装/更新内核、更新程序本体、拉取订阅等耗时操作在后台 goroutine 执行，不阻塞主事件循环与窗口重绘。
+- 复用 `internal/manager` 既有的任务状态与 `RunDir`（`tmpfs`）下载进度，在底部状态栏或进度弹窗内实时展示百分比（`0–99%`）与阶段（`安装中…` / `已完成` / `失败原因`），任务结束后自动重读并刷新所有控件状态。
+
+### 6. TUI 审计收口项
+- **[高] 未闭合 Bracketed Paste 锁死输入**（`cmd/cli/tui_terminal.go:85-99`）：为粘贴态增加无输入超时（1–2s 自动中止/结算），并允许 `Ctrl+C` 或超 `maxTUIInput` 时安全退出粘贴态，防止结束序列丢失导致键盘全部失效。
+- **[高] 异步更新失败状态误报与进度遮挡**（`cmd/cli/tui_pages.go:458-469`、`tui.go:141-168`）：在 `collect()` 跟踪 `coreUpdate`/`appUpdate` 状态迁移（`"updating"` → `"installError"`/`"success"`/`"latest"`）更新底部反馈，避免后台失败后回落显示「操作已完成」；后续快照成功时清除快照引发的 `feedbackErr`，且活跃 `"updating"` 进度优先显示不被陈旧错误遮挡。
+- **[中] 转义序列解析边界**（`cmd/cli/tui_terminal.go:132-146`）：CSI 参数扫描限定在 `0x20..0x3f`，遇非法字节仅丢弃 `d.buffer[:end]`；消费 OSC/DCS/APC 至 ST（`\x1b\\` 或 `\x07`，带上限），防止非 CSI 序列或 `Alt+<key>` 拆出字符误触 TUI 快捷键。
+- **[中] 自启状态与无内核开关对齐**（`cmd/cli/tui_pages.go:69-76, 172-177`）：`state.bootKnown` 保留 `localErr == nil && err == nil` 校验；`core.Version == ""`（未安装内核）时与 WebUI 一致隐藏开机自启与延迟启动开关，避免展示必报错入口。
+- **[低] 退出帧、信号与滚动细节**：
+  - `cmd/cli/tui_terminal.go:218-241` & `tui.go:165-166`：`screen.collect()` 置 `screen.quit = true` 后立即 `break`，避免多画一帧与空等 50ms。
+  - `cmd/cli/tui.go:281-285`：忙碌时按 `q` 同步清 `s.feedbackErr = false`。
+  - `cmd/cli/tui_terminal.go:42, 241`：用持续 `signal.Notify` 保护终端恢复至 `defer` 完成；空闲无任务时放宽 `unix.Poll` 超时减少 OpenWrt 唤醒。
+  - `cmd/cli/tui_modal.go:74-75, 155-172`：`Pager` 水平滚动按最长行宽封顶；输入框右缘滚动多左移一字素避免光标落在 `"…"` 上。
+  - `cmd/cli/tui.go:368-373` & `internal/winservice/process_windows.go:221`：`layoutCells` 补 `len(cells) == 0` 保护；修正 `FreeConsole` 注释。
+
+### 7. TUI 极简排版与视觉对齐（复现 GUI Fluent 卡片 + Catppuccin 风格）
+在保持零新增依赖与精简体积的前提下，参照 [UI_DESIGN.md](UI_DESIGN.md) 与 [catppuccin.ts](../ui/src/ui/catppuccin.ts) 将 Sing Man GUI 的设置菜单风格复现至 TUI，并**严格按 `uniseg.StringWidth` 显示宽度排版，保证中文（双宽字符）与英文界面同样整齐美观**：
+- **限宽居中容器 + 圆角设置卡片**：宽终端下主内容列限宽约 `76–88` 列并水平居中（呼应 GUI 设置页限宽居中），`80×24` / `60×20` 窄屏自动铺满可用宽度；按功能区块使用细圆角框线（`╭─ 标题 ──╮` / `│ ... │` / `╰──────╯`）组织卡片，彻底消除左上角空荡感与行间粘连。
+- **Catppuccin Mocha 强调色 + 自动降级**：读取 `/etc/sing-man/preferences.json` 的 `colorScheme`（`pink` `#f5c2e7` / `mauve` `#cba6f7` / `blue` `#89b4fa`），在 TrueColor 终端（`COLORTERM=truecolor|24bit`）精确渲染 Catppuccin Mocha 强调色及语义绿（`#a6e3a1`）/危险红（`#f38ba8`），在普通 SSH/串口终端自动降级为标准 ANSI 16 色；可在「系统」页同步切换配色方案。
+- **清爽页签栏与前缘强调竖条**：顶部左放品牌与版本、右放内核与 WebUI 状态点；下方采用 Fluent 风格清爽页签（选中页签以强调色加粗 + 底部短横线 `━━━━` 标记，保留 `1–4`/`Tab`/鼠标点击切换，告别硬括号与均分大空白）；卡片内当前焦点行左侧使用强调色竖条 `┃` 标记（呼应 GUI 前缘竖条）。
+- **卡片内右对齐控件与主次按钮分层**：开关与选项行左侧显示标签，右缘对齐控件。开启态用语义绿色 `● 开启`/`● On`，关闭态用暗灰 `○ 关闭`/`○ Off`。同组同级按钮按最长文案的显示宽度等宽排列，间距 2 格，窄屏换行。每组最多一个强调主操作，次要按钮用中性色，卸载、删除和重置用危险红，禁用按钮用暗灰。
+- **克制底栏与反馈行**：抛弃 `htop` 风格的反显按键色块，底部使用柔和单行快捷键提示（`↑↓ 移动 · ←→ 切换 · Space/Enter 确认 · 1-4 页签 · q 退出`）与语义反馈行（绿 `✓` / 红 `✗` / 文本进度条），在 `80×24` 与 `60×20` 中英文环境下均按显示宽度安全截断不折行。
+
+### 8. TUI 二轮审计收口、异步反馈优化与自启默认延迟
+- **[高] 卡片纵向滚动裁切**（`cmd/cli/tui_layout.go:233-236`）：记录首个与末个可聚焦行索引；聚焦首项时向上滚至 `0`（跨卡片向上移动时带出当前卡片顶栏），聚焦末项时向下滚至 `len(lines)-1` 露出最后一张卡片的 `╰───╯` 底边框，修复窄屏滚动后顶部卡片标题/内核状态行与底边框永久不可见的问题。
+- **[高] TUI 异步操作与表单提交反馈闭环**（`cmd/cli/tui.go:161-217`、`tui_modal.go:41-52`、`tui_pages.go`）：
+  - **动态 Spinner 与具象动作文案**：`s.task` 携带明确动作说明（如「正在下载配置…」「正在更新订阅…」「正在检查更新…」「正在重启 sing-box…」），`s.busy` 期间以 ~120ms 驱动轻量 Spinner 动画并在忙碌时弱化页面操作按钮，彻底消除“点击无视觉反馈像卡死”的问题。
+  - **表单提交保活、失败不丢输入**：新建/编辑配置、导入本地配置、修改监听地址、修改 WebUI 凭据 4 类表单弹窗在点击 `[ 保存 ]` 后保持打开并进入提交中状态（显示 Spinner、禁止重复提交）；失败时在弹窗内就地展示错误并保留全部已填内容供直接修改重试。
+  - **结果同帧回传快照，消除空白闪烁**：`s.task` 在后台执行成功后顺带读取最新 `tuiSnapshot` 随 `tuiResult` 一并回传，关闭弹窗与刷新档案列表/控件状态在同一帧完成，消除「回到配置页先显示“暂无配置”、过一会才刷出新配置」的割裂感。
+- **[中] Linux 开机自启默认联动开启启动延迟**：`setCoreBoot` 与 `saveSettings` 共用开启规则。自启从关切到开且没有显式设置延迟时，默认启用延迟。用户可在 TUI 或 WebUI 独立调整延迟。非交互式 `core enable` / `core disable` 继续控制开机自启。
+- **[中] `controlString`、`tuiField.window` 与局部 `preferences.json` 边界修复**：
+  - `cmd/cli/tui_terminal.go:98-119, 326`：`d.controlString` 增加 `0x03`（`Ctrl+C`）立即脱困与 `maxTUIInput` 字节上限，并移除将裸字节 `0x9c` 视为 ST 的误判（仅认 `\a` 与 `\x1b\\`）。
+  - `cmd/cli/tui_modal.go:166-171` & `main_test.go:182-185`：`tuiField.window()` 按右侧首字素宽度计算滚动条件（`caret+rightWidth > width && caret+firstRight >= width`），避免双宽中文/Emoji 下光标落在 `"…"` 上并收紧测试断言。
+  - `cmd/cli/preferences.go:25-31`：`readPreferences()` 先加载 `shared.DefaultPreferences` 再叠加 `preferences.json`，修复局部配置文件缺少 `colorScheme` 时渲染蓝色却显示「粉色」的问题。
+- **[低] 切页保持当前档案选中**：`cmd/cli/tui.go:223-226, 244-266` 切入「配置」页时初始化聚焦到 `s.profile` 对应行，避免 `clampFocus` 将活跃档案选中态重置为列表第 1 项。
+
+### 9. TUI 三轮复审微调项
+- **[中] TUI 自启关闭态隐藏启动延迟开关**（`cmd/cli/tui_pages.go:215-217`）：与 WebUI（`ui/src/ui/ApplicationSettings.tsx:39-44`）对齐，在 `!s.state.boot` 时隐藏 `Startup delay` 行，避免自启关闭态手动关掉延迟后开启自启又被后端 `startupDelayForChange` 覆写为 `true` 的预期冲突。
+- **[低] `preferences.json` 显式空串兜底**（`cmd/cli/preferences.go:24-36`）：反序列化到临时结构体后仅用非空字段覆盖 `DefaultPreferences`，防止旧/手工文件中的 `""` 覆写默认配色或主题。
+- **[低] Spinner 唤醒条件与测试补全**（`cmd/cli/tui_terminal.go:304, 332`、`internal/manager/manager_test.go:40-61`）：120ms Spinner 唤醒补充 `screen.spinnerX != 0` 条件；`TestStartupDelayDefaultsOnlyWhenEnabling` 补充非零 `State` 与关闭自启回归用例。
+
+---
+
+## 九、验收标准
 
 | 范围 | 验收项 |
 | :--- | :--- |
@@ -196,4 +285,4 @@
 | **笔记本续航与电源** | 验证服务运行期间空闲 CPU 接近 `0.00%`、内存 `≤ 10 MB`、无周期性唤醒；验证合盖休眠与唤醒后 TUN/连接状态恢复正常。 |
 | **关机代理恢复（三层兜底）** | 验证在系统代理、TUN 与组合模式下，**保持开启系统代理不退出程序直接重启/关机**，再次开机登录前/自启运行前注册表 `ProxyEnable` 已恢复，无断网窗口；验证强杀 GUI 后服务自动恢复 `HKEY_USERS\<SID>` 代理。 |
 | **安全、误报与卸载清理** | 验证普通用户无法修改 `%ProgramFiles%\Sing Man\` 与 `%ProgramData%\Sing Man\` 下的程序与内核文件、无法跨远程连接 Named Pipe、服务拒绝任意路径/篡改包；核查安装/卸载全程无 `powershell.exe`/`cmd.exe`/`sc.exe` 子进程并实测 Windows Defender 无误报；验证交互与静默卸载后服务已注销、`%ProgramFiles%\Sing Man` / `%ProgramData%\Sing Man` / `%LOCALAPPDATA%\Sing Man` 与注册表零残留。 |
-| **Linux 回归与发版** | 确认共享 `ui/` 与 `internal/` 变更未破坏 Debian / OpenWrt 构建、WebUI 与 CLI 回归；验证 WebUI 重启后面板转发端口保持固定、无需重新点击面板连接按钮；验证 Windows 导入支持入站覆盖的配置时自动开启「覆盖入站」与「IPv6」且「代理所有端口」保持默认关闭；按 [发布规范](DEVELOPMENT.md#发布) 完成版本、变更日志、签名与可编辑 Release 草稿验收。 |
+| **Linux 回归与发版** | 确认共享 `ui/` 与 `internal/` 变更未破坏 Debian / OpenWrt 构建、WebUI 与 CLI 子命令回归；验证 WebUI 重启后面板转发端口保持固定、无需重新点击面板连接按钮；验证 Linux TUI 在 `cmd/cli/main_test.go` 按键驱动测试及 Debian/OpenWrt SSH 实机终端下（含 `80×24`、中文对齐、备用屏退出恢复、键盘与 SGR 鼠标、表单粘贴、日志查看、异步进度与非 TTY 帮助提示）全部正常；验证 Windows 导入支持入站覆盖的配置时自动开启「覆盖入站」与「IPv6」且「代理所有端口」保持默认关闭；按 [发布规范](DEVELOPMENT.md#发布) 完成版本、变更日志、签名与可编辑 Release 草稿验收。 |

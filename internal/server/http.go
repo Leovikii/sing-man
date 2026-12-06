@@ -112,7 +112,16 @@ func httpDestination(authority string) (host, port string) {
 	if host == "" {
 		return "", ""
 	}
+	if strings.HasPrefix(authority, "[") {
+		address, err := netip.ParseAddr(host)
+		if err != nil || !address.Is6() || address.Zone() != "" {
+			return "", ""
+		}
+	}
 	if _, port, err := net.SplitHostPort(authority); err == nil {
+		if port == "" {
+			return "", ""
+		}
 		return host, port
 	}
 	if host == authority && !strings.Contains(authority, ":") ||

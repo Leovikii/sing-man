@@ -62,7 +62,8 @@ func Connect(ctx context.Context) (*Client, error) {
 			client.Close()
 		}
 		if !errors.Is(err, windows.ERROR_FILE_NOT_FOUND) && !errors.Is(err, windows.ERROR_PIPE_NOT_CONNECTED) &&
-			!errors.Is(err, windows.ERROR_BROKEN_PIPE) && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+			!errors.Is(err, windows.ERROR_BROKEN_PIPE) && !errors.Is(err, windows.ERROR_NO_DATA) &&
+			!errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
 			return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
 		}
 		select {

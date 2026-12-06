@@ -110,18 +110,22 @@ func (m Manager) manageProfile(ctx context.Context, state State, core platform.C
 		if name == "" || utf8.RuneCountInString(name) > 128 {
 			return errors.New("profile name must contain 1 to 128 characters")
 		}
-		address, err := configuration.SubscriptionURL(strings.TrimSpace(input.Address))
-		if err != nil {
-			return err
+		address := strings.TrimSpace(input.Address)
+		if address != "" || index < 0 || current.Address != "" {
+			parsed, err := configuration.SubscriptionURL(address)
+			if err != nil {
+				return err
+			}
+			address = parsed.String()
 		}
 		id := input.RequestID
-		next := profile{Name: name, Address: address.String()}
+		next := profile{Name: name, Address: address}
 		if input.ID != "" {
 			if index < 0 {
 				return errors.New("profile not found")
 			}
 			id, next = current.ID, current
-			next.Name, next.Address = name, address.String()
+			next.Name, next.Address = name, address
 			if next.Address == current.Address {
 				state.Profiles[index] = next
 				return saveState(state)

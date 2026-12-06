@@ -320,6 +320,8 @@ func TestHTTPDestinationUsesDefaultPortOnlyWhenOmitted(t *testing.T) {
 		{"192.0.2.1", "192.0.2.1", "80"},
 		{"[2001:db8::1]", "2001:db8::1", "80"},
 		{"router.test:9092", "router.test", "9092"},
+		{"router.test:", "", ""},
+		{"[192.0.2.1]:80", "", ""},
 		{"192.0.2.1/path", "", ""},
 		{"2001:db8::1", "", ""},
 		{"user@router.test", "", ""},

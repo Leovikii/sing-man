@@ -533,6 +533,9 @@ func (b *Backend) Execute(input Command) (map[string]any, error) {
 				if err == nil {
 					b.mu.Lock()
 					b.coreVersion = response.Status.Version
+					if b.status == "error" {
+						b.status = ""
+					}
 					b.mu.Unlock()
 				}
 			}

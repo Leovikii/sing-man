@@ -37,6 +37,32 @@ func TestStartupDelayUsesObservedBootMode(t *testing.T) {
 	}
 }
 
+func TestStartupDelayDefaultsOnlyWhenEnabling(t *testing.T) {
+	noDelay := false
+	for _, row := range []struct {
+		name                      string
+		saved, native, helper, on bool
+		explicit                  *bool
+		want                      bool
+	}{
+		{"newly enabled", false, false, false, true, nil, true},
+		{"already immediate despite saved delay", true, true, false, true, nil, false},
+		{"already delayed", false, false, true, true, nil, true},
+		{"explicit immediate despite saved delay", true, false, false, true, &noDelay, false},
+		{"turn delay off independently", true, false, true, true, &noDelay, false},
+		{"stays disabled", false, false, false, false, nil, false},
+		{"stays disabled with saved delay", true, false, false, false, nil, true},
+		{"disable immediate startup", true, true, false, false, nil, false},
+		{"disable delayed startup", false, false, true, false, nil, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if got := (State{Delayed: row.saved}).startupDelayForChange(row.native, row.helper, row.on, row.explicit); got != row.want {
+				t.Fatalf("startupDelayForChange = %v, want %v", got, row.want)
+			}
+		})
+	}
+}
+
 func TestCoreDownloadAccelerationPersistence(t *testing.T) {
 	previousDir := StateDir
 	StateDir = t.TempDir()

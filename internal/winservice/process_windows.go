@@ -218,7 +218,7 @@ func (p *process) requestConsoleStop() bool {
 	if ok, _, _ := handler.Call(ignorePrivateConsoleEvent, 1); ok == 0 {
 		return false
 	}
-	// FreeConsole resets the handler table. Keep the handler installed until detach.
+	// Attaching and freeing a console reset the handler table.
 	ok, _, _ := kernel.NewProc("GenerateConsoleCtrlEvent").Call(0, 0)
 	return ok != 0
 }
