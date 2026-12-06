@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.0-alpha.9
+
+- Create the WebUI administrator account on the first visit and optionally remember the device for 30 days.
+- Refresh the WebUI sign-in form after credentials are reset over SSH.
+- Isolate the dashboard from the WebUI and use one-time links for proxied panels.
+- Harden session validation, login throttling, and subscription address checks.
+- Protect Linux upgrades and run kernel removal as a background task.
+- Fix Windows elevation handoff, installer upgrades, tray state, and proxy recovery.
+- Improve update status, settings dialogs, and UWP loopback management.
+- Show live kernel and application download progress, and remove the duplicate kernel download button.
+- Clean up interrupted uninstall state and support OpenWrt startup without a named UCI section.
+
 ## 0.1.0-alpha.8
 
 - Share the Go backend across the CLI and WebUI.

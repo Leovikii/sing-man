@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -11,14 +12,50 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Leovikii/sing-man/internal/dashboard"
 	"github.com/wailsapp/wails/v3/pkg/application"
+	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
+
+func TestDownloadProgressNotifiesWindowsHost(t *testing.T) {
+	for _, target := range []string{"core", "app"} {
+		t.Run(target, func(t *testing.T) {
+			b := Backend{updates: make(map[string]map[string]any)}
+			var reported []int
+			b.refreshTray = func() { reported = append(reported, b.updates[target]["progress"].(int)) }
+			progress := b.downloadReporter(target, "1.2.3", 100)
+			progress.Write(make([]byte, 10))
+			progress.Write(make([]byte, 10))
+			progress.Write(make([]byte, 80))
+			if !slices.Equal(reported, []int{10, 99}) {
+				t.Fatalf("download notifications = %v", reported)
+			}
+			b.setUpdate(target, "updating", "1.2.3", "", 100)
+			if !slices.Equal(reported, []int{10, 99, 100}) {
+				t.Fatalf("notifications with installation stage = %v", reported)
+			}
+		})
+	}
+}
+
+func TestUninstallRecognizesMalformedProxyBackup(t *testing.T) {
+	backend := Backend{dir: t.TempDir()}
+	if err := backend.restoreProxy(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(backend.dir, "proxy.json"), []byte(`{"owned":`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := backend.restoreProxy(); !errors.Is(err, errSavedProxy) {
+		t.Fatalf("restoreProxy returned %v, want corrupt backup indication", err)
+	}
+}
 
 func TestDashboardAddressPersistsAndConfiguredLoopbackConnectsDirectly(t *testing.T) {
 	dir := t.TempDir()
@@ -40,16 +77,51 @@ func TestDashboardAddressPersistsAndConfiguredLoopbackConnectsDirectly(t *testin
 		t.Fatal(err)
 	}
 	defer second.panel.Close()
-	if first.panelHost != second.panelHost || first.panelKey == second.panelKey {
+	if first.panelHost != second.panelHost {
 		t.Fatal("the proxy origin must persist while its connection credential rotates")
 	}
 	configured := dashboard.Endpoint{Address: "127.0.0.1:9090", Path: "/ui/"}
-	if got := second.panelURL(configured); got != "http://127.0.0.1:9090/ui/" {
+	if got := second.panelURL(configured, "core-instance"); got != "http://127.0.0.1:9090/ui/" {
 		t.Fatalf("configured panel uses %q", got)
 	}
 	configured.LogTag = dashboard.ManagedTag
-	if got := second.panelURL(configured); !strings.HasPrefix(got, "http://"+second.panelHost+"/connect/") {
+	if got := second.panelURL(configured, "core-instance"); !strings.HasPrefix(got, "http://"+second.panelHost+"/connect/") || got == second.panelURL(configured, "core-instance") {
 		t.Fatalf("managed panel uses %q", got)
+	}
+}
+
+func TestWindowIPCShowAndExit(t *testing.T) {
+	user, err := sessionUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	attributes, err := windowIPCAttributes(user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	instance := user + "-test-" + newID()
+	shown, exited := make(chan struct{}, 1), make(chan struct{}, 1)
+	stop, err := monitorWindow(instance, attributes, func() { shown <- struct{}{} }, func() { exited <- struct{}{} })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	name, _ := windows.UTF16PtrFromString(`Local\SingMan-` + instance)
+	lock, err := windows.CreateMutex(attributes, false, name)
+	if lock == 0 {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(lock)
+	for _, event := range []struct {
+		name     string
+		response <-chan struct{}
+	}{{"show", shown}, {"exit", exited}} {
+		signalWindow(instance, event.name)
+		select {
+		case <-event.response:
+		case <-time.After(time.Second):
+			t.Fatalf("missing window event %s", event.name)
+		}
 	}
 }
 
@@ -109,6 +181,23 @@ func TestWindowsListenerOwnership(t *testing.T) {
 	if !matchesWindowsListener(data, 24, loopback, 9090, 1234) || matchesWindowsListener(data, 24, loopback, 9090, 5678) ||
 		matchesWindowsListener(data, 24, loopback, 9091, 1234) {
 		t.Fatal("Windows TCP table did not distinguish its owner and port")
+	}
+}
+
+func TestWindowsDualStackListenerOwnership(t *testing.T) {
+	listener, err := net.Listen("tcp", ":0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	address := fmt.Sprintf("127.0.0.1:%d", listener.Addr().(*net.TCPAddr).Port)
+	connection, err := net.DialTimeout("tcp4", address, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	if !ownsWindowsListener(os.Getpid(), address) {
+		t.Fatal("the IPv4 loopback address did not resolve to the dual-stack listener owner")
 	}
 }
 

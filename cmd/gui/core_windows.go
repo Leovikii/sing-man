@@ -33,13 +33,15 @@ var errElevation = errors.New("administrator authorization is required to start 
 var validRequestID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 type coreProcess struct {
-	command  *exec.Cmd
-	job      windows.Handle
-	once     sync.Once
-	exited   chan struct{}
-	logs     []string
-	stopping bool
-	mode     string
+	id        string
+	command   *exec.Cmd
+	job       windows.Handle
+	once      sync.Once
+	exited    chan struct{}
+	logs      []string
+	stopping  bool
+	mode      string
+	candidate coreCandidate
 }
 
 func newID() string {
@@ -58,8 +60,8 @@ func hiddenCommand(ctx context.Context, program string, args ...string) *exec.Cm
 
 func (b *Backend) executable() string { return filepath.Join(b.dir, "core", "sing-box.exe") }
 
-func versionAt(name string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+func versionAt(ctx context.Context, name string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	data, err := hiddenCommand(ctx, name, "version").Output()
 	if err != nil {
@@ -73,7 +75,7 @@ func versionAt(name string) (string, error) {
 	return value, nil
 }
 
-func (b *Backend) readCoreVersion() (string, error) { return versionAt(b.executable()) }
+func (b *Backend) readCoreVersion() (string, error) { return versionAt(b.context, b.executable()) }
 
 func prepareProfile(profile Profile, overrides bool) ([]byte, error) {
 	raw := []byte(profile.Raw)
@@ -164,10 +166,15 @@ func (b *Backend) coreAction(ctx context.Context, action string, interactive boo
 			b.mu.Unlock()
 			return errElevation
 		}
-		if err := launchElevated(); err != nil {
+		if err := b.stopCore(); err != nil {
 			return err
 		}
-		if err := b.stopCore(); err != nil {
+		if err := launchElevated(); err != nil {
+			if current != nil {
+				restore, cancel := context.WithTimeout(b.context, 40*time.Second)
+				defer cancel()
+				err = errors.Join(err, b.startCore(restore, current.candidate))
+			}
 			return err
 		}
 		go b.quit()
@@ -216,6 +223,13 @@ func (b *Backend) startAtLogin() {
 			return
 		}
 		defer b.action.Unlock()
+		b.mu.Lock()
+		_, configured = b.state.active()
+		canStart = b.state.AutoConnect == "always" && configured && b.coreVersion != "" && b.core == nil && b.status != "recoveryFailed"
+		b.mu.Unlock()
+		if !canStart {
+			return
+		}
 	}
 	start, cancelStart := context.WithTimeout(ctx, 40*time.Second)
 	defer cancelStart()
@@ -272,7 +286,7 @@ func (b *Backend) applyState(ctx context.Context, previous, next State, running 
 }
 
 func (b *Backend) restoreCore(profile Profile, overrides bool) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	ctx, cancel := context.WithTimeout(b.context, 40*time.Second)
 	defer cancel()
 	candidate, err := b.checkCore(ctx, profile, overrides, b.executable())
 	if err != nil {
@@ -300,7 +314,7 @@ func (b *Backend) startCore(ctx context.Context, candidate coreCandidate) error 
 		return errElevation
 	}
 	for _, address := range coreTCPListeners(candidate.data) {
-		if owners := windowsListeners(address); len(owners) > 0 {
+		if owners := inspectWindowsListeners(address, true); len(owners) > 0 {
 			return fmt.Errorf("sing-box cannot listen on %s: port is in use by %s", address, listenerProcess(owners[0]))
 		}
 	}
@@ -325,7 +339,7 @@ func (b *Backend) startCore(ctx context.Context, candidate coreCandidate) error 
 	case candidate.proxy != "":
 		mode = "proxy"
 	}
-	process := &coreProcess{command: cmd, job: job, exited: make(chan struct{}), mode: mode}
+	process := &coreProcess{id: newID(), command: cmd, job: job, exited: make(chan struct{}), mode: mode, candidate: candidate}
 	if err := cmd.Start(); err != nil {
 		writer.Close()
 		reader.Close()
@@ -408,12 +422,17 @@ func (b *Backend) stopCore() error {
 	}
 	b.status, b.dashboard, b.endpoint = "", nil, dashboard.Endpoint{}
 	b.mu.Unlock()
+	b.panelProxy.Get("", dashboard.Endpoint{})
 	if process != nil {
 		process.once.Do(func() { windows.CloseHandle(process.job) })
 		select {
 		case <-process.exited:
 		case <-time.After(5 * time.Second):
-			return errors.New("sing-box has not exited")
+			killErr := process.command.Process.Kill()
+			if errors.Is(killErr, os.ErrProcessDone) {
+				killErr = nil
+			}
+			return errors.Join(errors.New("sing-box has not exited"), killErr, b.restoreProxy())
 		}
 	}
 	return b.restoreProxy()
@@ -449,6 +468,9 @@ func coreTCPListeners(data []byte) []string {
 		addresses = append(addresses, net.JoinHostPort(address, strconv.Itoa(int(entry.Port))))
 	}
 	if address := config.Experimental.Clash.Address; address != "" {
+		if strings.HasPrefix(address, ":") {
+			address = "0.0.0.0" + address
+		}
 		addresses = append(addresses, address)
 	}
 	return addresses
@@ -478,10 +500,19 @@ func publicLog(line string) string {
 
 func (b *Backend) collectLogs(process *coreProcess, reader *io.PipeReader) {
 	defer reader.Close()
-	scanner := bufio.NewScanner(reader)
-	scanner.Buffer(make([]byte, 8192), 256<<10)
-	for scanner.Scan() {
-		line := publicLog(scanner.Text())
+	lines := bufio.NewReaderSize(reader, 256<<10)
+	for {
+		data, more, err := lines.ReadLine()
+		if err != nil {
+			return
+		}
+		if more {
+			for more && err == nil {
+				_, more, err = lines.ReadLine()
+			}
+			continue
+		}
+		line := publicLog(string(data))
 		level := "INFO"
 		if strings.Contains(line, "ERROR") || strings.Contains(line, "FATAL") {
 			level = "ERROR"
@@ -496,7 +527,8 @@ func (b *Backend) collectLogs(process *coreProcess, reader *io.PipeReader) {
 			process.logs = process.logs[1:]
 		}
 		process.logs = append(process.logs, fmt.Sprintf("sing-box[%d]: %s", process.command.Process.Pid, line))
-		b.logs = append(b.logs, map[string]any{"time": time.Now().Format(time.RFC3339), "level": level, "message": map[string]string{"text": line}})
+		b.logSequence++
+		b.logs = append(b.logs, map[string]any{"sequence": b.logSequence, "time": time.Now().Format(time.RFC3339), "level": level, "message": map[string]string{"text": line}})
 		b.mu.Unlock()
 	}
 }

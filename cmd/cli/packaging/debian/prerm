@@ -1,8 +1,31 @@
 #!/bin/sh
 set -e
 
-if [ "$1" = remove ] || [ "$1" = deconfigure ]; then
-    if [ -d /run/systemd/system ]; then
-        /usr/bin/sing-man prepare-uninstall
-    fi
-fi
+[ -d /run/systemd/system ] || exit 0
+
+stop_loaded_units() {
+    failed=0
+    for unit in sing-man.service sing-man-worker.service sing-man-core-boot.service sing-man-core.service; do
+        load_state=$(systemctl show --property=LoadState --value "$unit") || {
+            [ "$load_state" = not-found ] || failed=1
+            continue
+        }
+        if [ "$load_state" = loaded ]; then
+            systemctl stop "$unit" || failed=1
+        fi
+    done
+    return "$failed"
+}
+
+case "$1" in
+    remove)
+        if [ -x /usr/bin/sing-man ]; then
+            /usr/bin/sing-man prepare-uninstall
+        else
+            stop_loaded_units
+        fi
+        ;;
+    deconfigure)
+        stop_loaded_units
+        ;;
+esac

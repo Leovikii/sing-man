@@ -1,6 +1,6 @@
 # Sing Man CLI and WebUI
 
-The Alpha 8 CLI targets Debian 13 amd64 and OpenWrt 25.12.6 x86_64. Run administrative commands as root over SSH.
+The Alpha 9 CLI targets Debian 13 amd64 and OpenWrt 25.12.6 x86_64. Run administrative commands as root over SSH.
 
 ## Install
 
@@ -12,9 +12,9 @@ The installation script invokes `sing-man` in an interactive terminal and `sing-
 
 ## WebUI management
 
-The WebUI serves HTTP on `[::]:9091` by default. When initialized with WebUI enabled, Sing Man prints the management URL and the initial random password. To choose a specific address from the start, run `sing-man init --webui=true --bind 192.168.1.1:9091`. [Implementation status](ALPHA_8_PROGRESS.md)
+The WebUI serves HTTP on `[::]:9091` by default. Sing Man prints the management URL when it enables the WebUI. Open the URL on a trusted management network and create the administrator username and password. Until setup succeeds, any client that can reach the WebUI directly can submit the initial credentials. For Alpha 9, uninstall the old version completely before installing and setting up the WebUI again. To choose a specific address, run `sing-man init --webui=true --bind 192.168.1.1:9091`. [Implementation status](ALPHA_9_PROGRESS.md)
 
-The CLI **WebUI management** menu shows the current status, bind address, port and URL. Use it to enable or disable the WebUI, change the address or port separately, or reset the password. A failed active listener change restores the previous bind. Scripted management uses `sing-man init --webui=true` or `--webui=false`, `sing-man listen --bind IP:PORT`, and `sing-man passwd`. Password reset over SSH prompts for a new password with echo disabled and invalidates older sessions. `sing-man passwd` accepts stdin for automation. Use `--password-stdin` to provide a password during initial setup.
+The CLI **WebUI management** menu shows the service and credential status, bind address, port and URL. Use `sing-man passwd --username NAME` to change the account and password, or `sing-man passwd --reset` to restore browser setup. Both invalidate existing sessions. Automation can initialize credentials with `sing-man init --webui=true --username NAME --password-stdin`. A failed active listener change restores the previous bind.
 
 Run `sing-man` to open the main menu. **Program management**, **Kernel management**, **Configuration management** and **WebUI management** open separate menus. Choose **Language** to follow the terminal locale or select Chinese or English. The WebUI reads the saved language preference on its next load.
 
@@ -23,6 +23,8 @@ Run `sing-man` to open the main menu. **Program management**, **Kernel managemen
 Use `sing-man install-core` to install the current eligible sing-box package. Add `--preview` to include preview builds or `--direct` to download directly. Sing Man automatically manages an existing sing-box installation on Debian and OpenWrt. First-time initialization checks for a newer official package and upgrades in place when rollback is available. Use `sing-man config import FILE` to apply a local configuration. With the WebUI enabled, manage HTTPS subscriptions in **Configuration**. [Official sing-box releases](https://github.com/SagerNet/sing-box/releases)
 
 Use `sing-man install-core --upgrade` to update or `sing-man uninstall-core` to remove a managed core and retain its configuration. `sing-man recover-core` recovers an interrupted core or configuration operation.
+
+OpenWrt can control startup and delayed startup for an existing sing-box init script, including installations without a `sing-box.main` UCI section.
 
 | Command | Action |
 | --- | --- |
@@ -39,5 +41,6 @@ For private HTTPS subscriptions, authorize the hostname in `/etc/sing-man/subscr
 
 - Update the application and kernel in **Settings → Application** or in the corresponding CLI menus. Turn on each product's preview setting to include its prereleases. To install a specific newer signed application release over SSH, run `sing-man update app VERSION` and check `sing-man update-status app`.
 - For SSH recovery, run `sing-man recover-app` to check an interrupted update. Reinstall a verified local package with `sh install-sing-man.sh install --file PACKAGE` if needed.
-- Run `sh install-sing-man.sh uninstall` or `sing-man uninstall` to remove Sing Man and clear its settings, WebUI credentials, caches and recovery files. Use the separate kernel management command to remove the system sing-box package. Application updates preserve settings.
+- Run `sh install-sing-man.sh uninstall` or `sing-man uninstall` to remove Sing Man and clear its settings, WebUI credentials, caches and recovery files. An active maintenance operation must release its lock before uninstall can proceed. The system sing-box package has its own removal command.
+- For a clean Alpha 9 install, uninstall Alpha 8 and check for leftover data in `/etc/sing-man`, `/var/lib/sing-man` on Debian, or `/usr/lib/sing-man/state` on OpenWrt. Removing those leftovers clears the previous profiles and WebUI credentials.
 - Before an OpenWrt firmware upgrade, use `sysupgrade -l` to check the saved paths. Reinstall Sing Man after reboot and verify the sing-box package and configuration before starting it.

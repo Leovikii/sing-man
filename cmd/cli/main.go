@@ -44,7 +44,7 @@ func main() {
 }
 
 var commands = [...]struct{ name, arguments, description string }{
-	{"init", " [--webui=true|false] [--bind IP:PORT] [--password-stdin]", "Initialize Sing Man or change WebUI availability"},
+	{"init", " [--webui=true|false] [--bind IP:PORT] [--username NAME --password-stdin]", "Initialize Sing Man or change WebUI availability"},
 	{"core", " start|stop|restart|logs|enable|disable", "Manage the sing-box service"},
 	{"config", " import FILE", "Validate and apply a local sing-box configuration"},
 	{"override", " on|off|ports all|config|log LEVEL", "Manage overrides while the WebUI is enabled"},
@@ -56,8 +56,8 @@ var commands = [...]struct{ name, arguments, description string }{
 	{"disable", "", "Disable startup at boot"},
 	{"health", " [--url]", "Check that the WebUI is ready"},
 	{"version", "", "Show the installed version"},
-	{"setup", " [--bind IP:PORT] [--names NAMES]", "Initialize the WebUI using a password from stdin"},
-	{"passwd", "", "Set a new WebUI password as administrator"},
+	{"setup", " [--bind IP:PORT] [--names NAMES] [--username NAME]", "Initialize the WebUI, optionally reading the password from stdin"},
+	{"passwd", " [--username NAME | --reset]", "Change or reset WebUI credentials"},
 	{"listen", " --bind IP:PORT [--names NAMES]", "Change the WebUI address"},
 	{"update", " app VERSION", "Update Sing Man to a published version"},
 	{"update-status", " app|core", "Show the last update task and result"},
@@ -205,6 +205,9 @@ func run(args []string) error {
 	case "prepare-uninstall":
 		return manager.PrepareUninstall(context.Background())
 	case "uninstall":
+		if os.Geteuid() != 0 {
+			return errors.New("run uninstall as root")
+		}
 		return manager.Uninstall(context.Background())
 	case "recover-app":
 		return manager.RecoverApp(context.Background())
@@ -220,7 +223,8 @@ func run(args []string) error {
 		if len(args) > 2 || (len(args) == 2 && args[1] != "--direct") {
 			return errors.New(usage)
 		}
-		return manager.UninstallCore(context.Background(), len(args) == 2)
+		_, direct := manager.UpdateOptions("core")
+		return manager.UninstallCore(context.Background(), direct || len(args) == 2)
 	case "install-core":
 		if os.Geteuid() != 0 {
 			return errors.New("run install-core as root")
@@ -264,6 +268,7 @@ func run(args []string) error {
 		options.SetOutput(io.Discard)
 		bind := options.String("bind", server.DefaultBind, "")
 		names := options.String("names", "", "")
+		username := options.String("username", "", "")
 		if err := options.Parse(args[1:]); err != nil {
 			return fmt.Errorf("%w\n%s", err, usage)
 		}
@@ -273,11 +278,22 @@ func run(args []string) error {
 		if os.Geteuid() != 0 {
 			return errors.New("run setup as root")
 		}
+		var credentials *server.Credentials
+		if *username != "" {
+			password, err := readPassword()
+			if err != nil {
+				return err
+			}
+			credentials = &server.Credentials{Username: *username, Password: password}
+		}
 		lock, err := manager.Lock()
 		if err != nil {
 			return err
 		}
 		defer lock.Close()
+		if err := manager.CheckMaintenance(); err != nil {
+			return err
+		}
 		account, err := user.Lookup("sing-man")
 		if err != nil {
 			return err
@@ -286,24 +302,36 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
-		password, err := readPassword()
-		if err != nil {
-			return err
-		}
 		var extra []string
 		if *names != "" {
 			extra = strings.Split(*names, ",")
 		}
-		return server.Setup(manager.ConfigDir, *bind, password, extra, gid)
+		return server.Setup(manager.ConfigDir, *bind, credentials, extra, gid)
 	case "passwd":
 		if os.Geteuid() != 0 {
 			return errors.New("run passwd as root")
+		}
+		options := flag.NewFlagSet("passwd", flag.ContinueOnError)
+		options.SetOutput(io.Discard)
+		username := options.String("username", "", "new WebUI administrator username")
+		reset := options.Bool("reset", false, "clear WebUI credentials and allow first-time setup")
+		const passwdUsage = "usage: sing-man passwd [--username NAME | --reset]"
+		if err := options.Parse(args[1:]); err != nil || options.NArg() != 0 {
+			return errors.New(passwdUsage)
+		}
+		usernameProvided := false
+		options.Visit(func(option *flag.Flag) { usernameProvided = usernameProvided || option.Name == "username" })
+		if *reset && usernameProvided {
+			return errors.New(passwdUsage)
+		}
+		if *reset {
+			return resetWebUICredentials()
 		}
 		password, err := readPassword()
 		if err != nil {
 			return err
 		}
-		return resetWebUIPassword(password)
+		return changeWebUICredentials(*username, password)
 	case "listen":
 		options := flag.NewFlagSet("listen", flag.ContinueOnError)
 		options.SetOutput(io.Discard)
@@ -352,6 +380,7 @@ func controlPanel(action string) error {
 			}
 			return err
 		}
+		return startWebUI(context.Background(), action)
 	}
 	return platform.PanelAction(context.Background(), action)
 }
@@ -374,8 +403,17 @@ func readPassword() (string, error) {
 	return strings.TrimSuffix(password, "\n"), nil
 }
 
-func resetWebUIPassword(password string) error {
-	return changeSite(func(site *server.Site) error { return site.ResetPassword(password) }, false)
+func changeWebUICredentials(username, password string) error {
+	return changeSite(func(site *server.Site) error {
+		if username == "" {
+			username = site.Username
+		}
+		return site.SetCredentials(server.Credentials{Username: username, Password: password})
+	}, false)
+}
+
+func resetWebUICredentials() error {
+	return changeSite(func(site *server.Site) error { site.ClearCredentials(); return nil }, false)
 }
 
 func changeListener(bind string, names []string) error {
@@ -516,10 +554,30 @@ func serve() error {
 	if err != nil {
 		return err
 	}
+	if err := site.Validate(); err != nil {
+		return err
+	}
 	web := server.Web{
 		Site: site, Version: version, Platform: platform.Label(), Files: assets.Frontend(),
 		Worker: workerClient(),
 	}
+	host, _, err := net.SplitHostPort(site.Bind)
+	if err != nil {
+		return err
+	}
+	panel, err := net.Listen("tcp", net.JoinHostPort(host, "0"))
+	if err != nil {
+		return err
+	}
+	defer panel.Close()
+	_, web.PanelPort, _ = net.SplitHostPort(panel.Addr().String())
+	panelServer := http.Server{Handler: web.PanelHandler(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 40 * time.Second, MaxHeaderBytes: 32 << 10}
+	defer panelServer.Close()
+	go func() {
+		if err := panelServer.Serve(panel); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Printf("dashboard listener: %v", err)
+		}
+	}()
 	listener := http.Server{
 		Addr: site.Bind, Handler: web.Handler(),
 		ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 40 * time.Second, MaxHeaderBytes: 32 << 10,
@@ -533,10 +591,11 @@ func worker() error {
 			return err
 		}
 	}
-	if err := manager.Recover(context.Background()); err != nil {
-		log.Printf("transaction recovery: %v", err)
+	recoverErr := manager.Recover(context.Background())
+	if recoverErr != nil {
+		log.Printf("transaction recovery: %v", recoverErr)
 	}
-	if _, err := os.Stat(manager.StateDir + "/app.pending"); err == nil {
+	if _, err := os.Stat(manager.StateDir + "/app.pending"); err == nil && !manager.IsBusy(recoverErr) {
 		if executable, err := os.Executable(); err == nil {
 			if platform.Debian() {
 				// Recovery can restart this worker and must run in its own unit.
@@ -577,8 +636,35 @@ func worker() error {
 	if err := json.Unmarshal(data, &app.Defaults); err != nil {
 		return err
 	}
+	routes := http.NewServeMux()
+	routes.Handle("/", app.Handler())
+	routes.HandleFunc("POST /setup-credentials", func(w http.ResponseWriter, r *http.Request) {
+		credentials, ok := server.ReadCredentials(w, r)
+		if !ok {
+			return
+		}
+		lock, err := manager.Lock()
+		if err != nil {
+			http.Error(w, "device busy", http.StatusServiceUnavailable)
+			return
+		}
+		defer lock.Close()
+		if err := manager.CheckMaintenance(); err != nil {
+			http.Error(w, "device busy", http.StatusServiceUnavailable)
+			return
+		}
+		site, err := server.InitializeCredentials(filepath.Join(manager.ConfigDir, "host.json"), credentials)
+		w.Header().Set("Content-Type", "application/json")
+		if errors.Is(err, server.ErrCredentialsExist) {
+			w.WriteHeader(http.StatusConflict)
+		} else if err != nil {
+			http.Error(w, "could not initialize WebUI credentials", http.StatusBadRequest)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(site)
+	})
 	httpd := http.Server{
-		Handler: app.Handler(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 40 * time.Second,
+		Handler: routes, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 40 * time.Second,
 		MaxHeaderBytes: 16 << 10,
 	}
 	return httpd.Serve(listener)

@@ -14,14 +14,15 @@ func TestPrintWebUIAccess(t *testing.T) {
 	site := server.Site{Bind: "[::]:9091", Names: []string{"192.0.2.10"}}
 	translate := func(s string) string { return s }
 	var out bytes.Buffer
-	if err := printWebUIAccess(&out, site, "generated-secret", translate); err != nil {
+	if err := printWebUIAccess(&out, site, translate); err != nil {
 		t.Fatal(err)
 	}
-	if got := out.String(); got != "\nWebUI address: http://192.0.2.10:9091/\nWebUI password: generated-secret\n" {
+	if got := out.String(); got != "\nWebUI address: http://192.0.2.10:9091/\nOpen the WebUI to set your administrator username and password.\n" {
 		t.Fatalf("unexpected initialization output: %q", got)
 	}
 	out.Reset()
-	if err := printWebUIAccess(&out, site, "", translate); err != nil {
+	site.Username = "admin"
+	if err := printWebUIAccess(&out, site, translate); err != nil {
 		t.Fatal(err)
 	}
 	if got := out.String(); !strings.Contains(got, "sing-man passwd") || strings.Contains(got, "WebUI password:") {
@@ -30,7 +31,7 @@ func TestPrintWebUIAccess(t *testing.T) {
 	r, w := io.Pipe()
 	r.Close()
 	defer w.Close()
-	if err := printWebUIAccess(w, site, "generated-secret", translate); err == nil || !strings.Contains(err.Error(), "sing-man passwd") {
+	if err := printWebUIAccess(w, site, translate); err == nil || !strings.Contains(err.Error(), "sing-man passwd") {
 		t.Fatalf("failed output must leave reset guidance: %v", err)
 	}
 }

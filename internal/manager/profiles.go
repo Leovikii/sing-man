@@ -75,6 +75,9 @@ func saveProfileCache(id string, cache profileCache) error {
 		return errors.New("invalid profile ID")
 	}
 	path := profileCachePath(id)
+	if cache.Raw == nil {
+		return restoreFile(path, nil)
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
@@ -82,14 +85,7 @@ func saveProfileCache(id string, cache profileCache) error {
 }
 
 func commitProfileCache(id string, cache profileCache, state State) error {
-	if !profileIDPattern.MatchString(id) {
-		return errors.New("invalid profile ID")
-	}
-	if cache.Raw == nil {
-		if err := restoreFile(profileCachePath(id), nil); err != nil {
-			return err
-		}
-	} else if err := saveProfileCache(id, cache); err != nil {
+	if err := saveProfileCache(id, cache); err != nil {
 		return err
 	}
 	return saveState(state)
@@ -161,7 +157,7 @@ func (m Manager) manageProfile(ctx context.Context, state State, core platform.C
 			if err := safeConfig(core.Config); err != nil {
 				return err
 			}
-			raw, err := downloadConfiguration(ctx, next.Address)
+			raw, err := input.subscription(ctx, next.Address)
 			if err != nil {
 				return fmt.Errorf("could not download the configuration: %w", err)
 			}

@@ -42,8 +42,10 @@ export function ProductDialog({ open, title, onOpenChange, children, footer, wid
       easing: 'cubic-bezier(0,0,0,1)', exitEasing: 'cubic-bezier(1,0,1,1)',
       onMotionFinish: (_, data) => {
         const surface = surfaceRef.current
-        if (data.direction === 'enter' && open && surface && !surface.contains(document.activeElement)) {
-          surface.focus({ preventScroll: true })
+        if (data.direction === 'enter' && open && surface) {
+          const initial = surface.querySelector<HTMLElement>('[data-initial-focus]')
+          if (initial && (document.activeElement === surface || document.activeElement === surface.querySelector('.product-dialog-title-action button'))) initial.focus({ preventScroll: true })
+          else if (!surface.contains(document.activeElement)) surface.focus({ preventScroll: true })
         }
         if (data.direction === 'exit' && !open) {
           const target = restoreFocusRef.current

@@ -46,6 +46,7 @@ export function ConfigurationContent({ loadConfiguration, text, open, profileNam
     setReading(true)
     setReadFailed(false)
     try {
+      if (file.size > 4 * 1024 * 1024) throw new Error()
       setLocal({ filename: file.name, content: await file.text() })
     } catch {
       setReadFailed(true)

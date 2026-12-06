@@ -2,10 +2,15 @@ package server
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -14,13 +19,13 @@ import (
 
 func TestHTTPLoginAtWildcardDestination(t *testing.T) {
 	site := Site{Bind: DefaultBind, Names: []string{"router.test"}}
-	if err := site.ResetPassword("example-password"); err != nil {
+	if err := site.SetCredentials(testCredentials); err != nil {
 		t.Fatal(err)
 	}
 	web := Web{Site: site}
 	for _, ip := range []string{"192.0.2.8", "2001:db8::8"} {
 		origin := "http://" + net.JoinHostPort(ip, "9091")
-		request := httptest.NewRequest(http.MethodPost, origin+"/api/v1/login", strings.NewReader(`{"password":"example-password"}`))
+		request := httptest.NewRequest(http.MethodPost, origin+"/api/v1/login", strings.NewReader(`{"username":"admin","password":"example-password"}`))
 		request.RemoteAddr = net.JoinHostPort(ip, "30200")
 		request = request.WithContext(context.WithValue(request.Context(), http.LocalAddrContextKey, &net.TCPAddr{IP: net.ParseIP(ip), Port: 9091}))
 		request.Header.Set("Content-Type", "application/json")
@@ -35,6 +40,103 @@ func TestHTTPLoginAtWildcardDestination(t *testing.T) {
 }
 
 type workerTransport func(*http.Request) (*http.Response, error)
+
+func TestFirstSetupAndSessionLifecycle(t *testing.T) {
+	const origin = "http://router.test:9091"
+	dir := t.TempDir()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bind := listener.Addr().String()
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := Setup(dir, bind, nil, []string{"router.test"}, os.Getgid()); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "host.json")
+	initial := Site{Names: []string{"router.test"}}
+	initial.ClearCredentials()
+	var initialized Site
+	web := Web{Site: initial, Worker: &http.Client{Transport: workerTransport(func(r *http.Request) (*http.Response, error) {
+		result := httptest.NewRecorder()
+		if r.URL.Path == "/setup-credentials" {
+			credentials, ok := ReadCredentials(result, r)
+			if !ok {
+				t.Fatal("worker did not receive credentials")
+			}
+			var err error
+			initialized, err = InitializeCredentials(file, credentials)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeJSON(result, initialized)
+		} else if r.URL.Query().Has("background") {
+			result.Header().Set("X-Sing-Man-Background", "1")
+		}
+		return result.Result(), nil
+	})}}
+	handler := web.Handler()
+	peer := 0
+	call := func(method, path, source, body string, cookie *http.Cookie, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		peer++
+		r := httptest.NewRequest(method, origin+"/api/v1/"+path, strings.NewReader(body))
+		r.RemoteAddr = fmt.Sprintf("192.0.2.%d:30000", peer)
+		r.Header.Set("Origin", source)
+		r.Header.Set("Content-Type", "application/json")
+		if cookie != nil {
+			r.AddCookie(cookie)
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if w.Code != status {
+			t.Fatalf("%s %s: status %d, want %d, body %s", method, path, w.Code, status, w.Body)
+		}
+		return w
+	}
+	if body := call("GET", "identity", "", "", nil, 200).Body; !strings.Contains(body.String(), `"setupRequired":true`) {
+		t.Fatal(body)
+	}
+	call("GET", "snapshot", "", "", nil, 401)
+	credentials := `{"username":"owner","password":"test password","remember":true}`
+	call("POST", "setup", "http://router.test:9092", credentials, nil, 403)
+	created := call("POST", "setup", origin, credentials, nil, 200)
+	if strings.Contains(created.Body.String(), "sessionKey") || !strings.Contains(created.Body.String(), `"setupRequired":false`) {
+		t.Fatal(created.Body)
+	}
+	cookie := created.Result().Cookies()[0]
+	if !cookie.HttpOnly || cookie.SameSite != http.SameSiteStrictMode || time.Until(cookie.Expires) < rememberedSession-time.Minute {
+		t.Fatalf("unexpected remembered cookie: %s", cookie)
+	}
+	call("POST", "setup", origin, credentials, nil, 409)
+	call("POST", "dashboard?path=/ui/", "", "{}", cookie, 403)
+	call("POST", "dashboard?path=/ui/", "http://router.test:9092", "{}", cookie, 403)
+	call("POST", "login", origin, `{"username":"admin","password":"test password"}`, nil, 401)
+	session := call("POST", "login", origin, `{"username":"owner","password":"test password"}`, nil, 200).Result().Cookies()[0]
+	if !session.Expires.IsZero() || session.MaxAge != 0 {
+		t.Fatalf("unexpected session cookie: %s", session)
+	}
+	old := &http.Cookie{Name: cookieName, Value: initialized.sessionToken(time.Now().Add(rememberedSession-48*time.Hour), true)}
+	for _, request := range [][2]string{{"GET", "snapshot"}, {"POST", "commands?background=1"}} {
+		if cookies := call(request[0], request[1], origin, "{}", old, 200).Result().Cookies(); len(cookies) != 0 {
+			t.Fatal("background request renewed the session")
+		}
+	}
+	if cookies := call("POST", "commands", origin, "{}", old, 200).Result().Cookies(); len(cookies) != 1 || time.Until(cookies[0].Expires) < rememberedSession-time.Minute {
+		t.Fatal("foreground command did not renew the remembered session")
+	}
+	if cookie := call("POST", "logout", origin, "{}", cookie, 200).Result().Cookies()[0]; cookie.MaxAge >= 0 {
+		t.Fatal("logout did not remove the cookie")
+	}
+	initialized.ClearCredentials()
+	reset := httptest.NewRequest("GET", origin+"/api/v1/identity", nil)
+	reset.AddCookie(cookie)
+	if initialized.authorized(reset) || !initialized.NeedsSetup() {
+		t.Fatal("reset preserved the session or left credentials configured")
+	}
+}
 
 func TestLoginSchedulesEachSourceAndBoundsConcurrentWork(t *testing.T) {
 	var web Web
@@ -54,6 +156,24 @@ func TestLoginSchedulesEachSourceAndBoundsConcurrentWork(t *testing.T) {
 		t.Fatal("the source cooldown was not enforced")
 	}
 	web.endLogin()
+	if !web.beginLogin("[2001:db8:1::1]:6000", now) || web.beginLogin("[2001:db8:1::2]:6000", now) {
+		t.Fatal("IPv6 addresses on the same subnet must share a cooldown")
+	}
+	web.endLogin()
+}
+
+func TestLoginTableCapacityAllowsNewSources(t *testing.T) {
+	var web Web
+	now := time.Now()
+	for i := 0; i <= 256; i++ {
+		if !web.beginLogin(fmt.Sprintf("[2001:db8:%x::1]:6000", i), now.Add(time.Duration(i)*time.Millisecond)) {
+			t.Fatalf("new source %d was rejected", i)
+		}
+		web.endLogin()
+	}
+	if len(web.loginAt) != 256 || web.beginLogin("[2001:db8:100::2]:7000", now.Add(time.Second)) {
+		t.Fatal("login source capacity or IPv6 cooldown was not maintained")
+	}
 }
 
 func (send workerTransport) RoundTrip(request *http.Request) (*http.Response, error) {
@@ -61,7 +181,7 @@ func (send workerTransport) RoundTrip(request *http.Request) (*http.Response, er
 }
 
 func TestProfilePreviewForwardsID(t *testing.T) {
-	site := Site{Names: []string{"router.test"}, SessionKey: []byte("test session key")}
+	site := Site{Username: "admin", Names: []string{"router.test"}, SessionKey: []byte(strings.Repeat("x", 32))}
 	web := Web{Site: site, Worker: &http.Client{Transport: workerTransport(func(request *http.Request) (*http.Response, error) {
 		if request.URL.Path != "/configuration" || request.URL.Query().Get("profileId") != "requested-id" {
 			t.Errorf("worker received %s", request.URL)
@@ -79,7 +199,7 @@ func TestProfilePreviewForwardsID(t *testing.T) {
 
 func TestWebManagementBoundary(t *testing.T) {
 	const host = "http://router.test:9091"
-	site := Site{Names: []string{"router.test"}, SessionKey: []byte("test session key")}
+	site := Site{Username: "admin", Names: []string{"router.test"}, SessionKey: []byte(strings.Repeat("x", 32))}
 	web := Web{Site: site, Version: "0.1.0-test.1", Files: fstest.MapFS{"index.html": {Data: []byte("Sing Man")}}}
 	mux := web.Handler()
 	for _, test := range []struct {
@@ -88,7 +208,8 @@ func TestWebManagementBoundary(t *testing.T) {
 	}{
 		{"GET", host + "/api/v1/identity", "", 200},
 		{"GET", host + "/api/v1/snapshot", "", 401},
-		{"GET", host + "/dashboard/", "", 401},
+		{"POST", host + "/api/v1/dashboard?path=/dashboard/", host, 401},
+		{"GET", host + "/api/v1/dashboard?path=/dashboard/", "", 404},
 		{"POST", host + "/api/v1/commands", "http://foreign.test", 403},
 		{"GET", "http://foreign.test/api/v1/identity", "", 421},
 	} {
@@ -110,5 +231,86 @@ func TestWebManagementBoundary(t *testing.T) {
 	expired.AddCookie(&http.Cookie{Name: cookieName, Value: site.token(time.Now().Add(-time.Minute))})
 	if site.authorized(expired) {
 		t.Fatal("expired session accepted")
+	}
+}
+
+func TestDashboardUsesSeparatePanelOriginAndCredentials(t *testing.T) {
+	site := Site{Username: "admin", Names: []string{"router.test"}, SessionKey: []byte(strings.Repeat("x", 32))}
+	web := Web{Site: site, PanelPort: "9092", Files: fstest.MapFS{}, Worker: &http.Client{Transport: workerTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path != "/ui/" || r.Header.Get("Cookie") != "" || r.Header.Get("Authorization") != "" {
+			t.Errorf("unexpected panel upstream request: %s", r.URL.Path)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Set-Cookie": {"ignored=1"}}, Body: io.NopCloser(strings.NewReader("panel"))}, nil
+	})}}
+	management, panel := web.Handler(), web.PanelHandler()
+	request := httptest.NewRequest(http.MethodPost, "http://router.test:9091/api/v1/dashboard?path=/ui/", strings.NewReader("{}"))
+	request.Header.Set("Origin", "http://router.test:9091")
+	request.Header.Set("Content-Type", "application/json")
+	admin := &http.Cookie{Name: cookieName, Value: site.token(time.Now().Add(time.Minute))}
+	request.AddCookie(admin)
+	response := httptest.NewRecorder()
+	management.ServeHTTP(response, request)
+	var connection struct{ URL string }
+	if err := json.NewDecoder(response.Body).Decode(&connection); err != nil {
+		t.Fatal(err)
+	}
+	location, err := url.Parse(connection.URL)
+	if err != nil || response.Code != http.StatusOK || location.Host != "router.test:9092" {
+		t.Fatalf("panel connect did not issue a link to the separate origin: %d %v", response.Code, location)
+	}
+	connect := httptest.NewRequest(http.MethodGet, location.String(), nil)
+	response = httptest.NewRecorder()
+	panel.ServeHTTP(response, connect)
+	cookies := response.Result().Cookies()
+	if response.Code != http.StatusSeeOther || len(cookies) != 1 || cookies[0].Name == admin.Name || !cookies[0].HttpOnly {
+		t.Fatal("panel did not issue a separate HTTP-only cookie")
+	}
+	response = httptest.NewRecorder()
+	panel.ServeHTTP(response, connect)
+	if response.Code != http.StatusNotFound {
+		t.Fatal("panel accepted a reused connection link")
+	}
+	page := httptest.NewRequest(http.MethodGet, "http://router.test:9092/ui/", nil)
+	page.AddCookie(admin)
+	response = httptest.NewRecorder()
+	panel.ServeHTTP(response, page)
+	if response.Code != http.StatusNotFound {
+		t.Fatal("management cookie granted panel access")
+	}
+	page.AddCookie(cookies[0])
+	response = httptest.NewRecorder()
+	panel.ServeHTTP(response, page)
+	if response.Code != http.StatusOK || response.Header().Get("Set-Cookie") != "" {
+		t.Fatal("authenticated panel proxy failed")
+	}
+	response = httptest.NewRecorder()
+	management.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://router.test:9091/ui/", nil))
+	if response.Code != http.StatusNotFound {
+		t.Fatal("dashboard was served on the management origin")
+	}
+}
+
+func TestInvalidSessionKeyAndIPv6Host(t *testing.T) {
+	site := Site{Names: []string{"::1"}}
+	request := httptest.NewRequest(http.MethodGet, "http://[::1]/api/v1/identity", nil)
+	if site.authorized(request) || site.Validate() == nil {
+		t.Fatal("site accepted an invalid session")
+	}
+	if !site.acceptsHost(request.Host) || !site.acceptsHost("[::1]:9091") {
+		t.Fatal("site rejected its IPv6 host")
+	}
+}
+
+func TestLoginRequestBodyLimit(t *testing.T) {
+	web := Web{Site: Site{Names: []string{"router.test"}}}
+	request := httptest.NewRequest(http.MethodPost, "http://router.test/api/v1/login",
+		strings.NewReader(`{"password":"sample"}`+strings.Repeat(" ", MaxRequestBody)))
+	request.ContentLength = -1
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Origin", "http://router.test")
+	reply := httptest.NewRecorder()
+	web.Handler().ServeHTTP(reply, request)
+	if reply.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized login returned %d", reply.Code)
 	}
 }

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { defaultPreferences, type AppearancePreferences, type ColorScheme, type LanguagePreference, type Locale, type PreferenceStore, type ThemeMode } from './types'
 import { useDisplayLanguage } from './LanguageProvider'
 export { defaultPreferences } from './types'
@@ -36,11 +36,15 @@ export function useAppearance(store: PreferenceStore, systemLocale?: Locale, ini
       setPreferences(value)
       setReady(true)
       setError('')
-    }).catch(() => { if (active) setError('Could not load appearance settings') })
+    }).catch(() => {
+      if (!active) return
+      setReady(true)
+      setError('Could not load appearance settings')
+    })
     return () => { active = false }
   }, [store])
 
-  const save = (change: Partial<AppearancePreferences>) => {
+  const save = useCallback((change: Partial<AppearancePreferences>) => {
     if (!ready) return
     const next = { ...desired.current, ...change }
     desired.current = next
@@ -57,11 +61,12 @@ export function useAppearance(store: PreferenceStore, systemLocale?: Locale, ini
         setError('Could not save appearance settings')
       }
     })
-  }
+  }, [ready, store])
+  const onTheme = useCallback((themeMode: ThemeMode) => save({ themeMode }), [save])
+  const onScheme = useCallback((colorScheme: ColorScheme) => save({ colorScheme }), [save])
+  const onLanguage = useCallback((language: LanguagePreference) => save({ language }), [save])
 
   return { theme, scheme, language, locale, systemDark, dark, ready, error,
-    onTheme: (themeMode: ThemeMode) => save({ themeMode }),
-    onScheme: (colorScheme: ColorScheme) => save({ colorScheme }),
-    onLanguage: (language: LanguagePreference) => save({ language }),
+    onTheme, onScheme, onLanguage,
   }
 }

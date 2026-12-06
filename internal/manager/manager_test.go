@@ -20,6 +20,23 @@ import (
 	"github.com/Leovikii/sing-man/internal/dashboard"
 )
 
+func TestStartupDelayUsesObservedBootMode(t *testing.T) {
+	for _, test := range []struct {
+		name                             string
+		stored, nativeBoot, helper, want bool
+	}{
+		{"remember delay while startup is off", true, false, false, true},
+		{"native startup overrides saved delay", true, true, false, false},
+		{"active delay overrides saved immediate startup", false, false, true, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := (State{Delayed: test.stored}).StartupDelay(test.nativeBoot, test.helper); got != test.want {
+				t.Fatalf("StartupDelay = %v, want %v", got, test.want)
+			}
+		})
+	}
+}
+
 func TestCoreDownloadAccelerationPersistence(t *testing.T) {
 	previousDir := StateDir
 	StateDir = t.TempDir()
@@ -50,7 +67,7 @@ func TestSubscriptionScope(t *testing.T) {
 			t.Errorf("accepted %s", raw)
 		}
 	}
-	for _, raw := range []string{"::1", "127.0.0.1", "::ffff:10.0.2.2", "169.254.169.254", "100.64.1.2", "198.18.1.2"} {
+	for _, raw := range []string{"::1", "127.0.0.1", "::ffff:10.0.2.2", "169.254.169.254", "100.64.1.2", "198.18.1.2", "0.1.2.3", "192.0.2.1", "64:ff9b::", "2001:db8::1"} {
 		if configuration.PublicSubscriptionAddress(netip.MustParseAddr(raw)) {
 			t.Errorf("accepted non-public %s", raw)
 		}
@@ -85,6 +102,9 @@ func TestPortTemplate(t *testing.T) {
 	if _, err := configuration.WithoutPortLimits([]byte(strings.Replace(linuxTemplate, `"udp"`, `"tcp"`, 1)), false); err == nil {
 		t.Fatal("accepted an incomplete port gate")
 	}
+	if _, err := configuration.WithoutPortLimits([]byte(strings.ReplaceAll(linuxTemplate, `"DR"`, `"\u0044R"`)), false); err != nil {
+		t.Fatalf("escaped route tag was rejected: %v", err)
+	}
 }
 
 func TestDashboard(t *testing.T) {
@@ -101,6 +121,16 @@ func TestDashboard(t *testing.T) {
 		dashboard.AllowedPath("/dashboard/", http.MethodPost, "/daemon.StartedService/TailscaleLogout") ||
 		dashboard.AllowedPath("/dashboard/", http.MethodGet, "/api/v1/snapshot") {
 		t.Fatal("incorrect dashboard route allowlist")
+	}
+	for _, route := range []string{"/ui/assets/main.js", "/ui/", "/providers"} {
+		request := httptest.NewRequest(http.MethodGet, route, nil)
+		if !dashboard.ValidRequestPath(request.URL) || !dashboard.AllowedPath("/ui/", request.Method, request.URL.Path) {
+			t.Errorf("valid dashboard route rejected: %s", route)
+		}
+	}
+	request := httptest.NewRequest(http.MethodGet, "/ui//assets/main.js", nil)
+	if dashboard.ValidRequestPath(request.URL) || dashboard.AllowedPath("/ui/", request.Method, request.URL.Path) {
+		t.Fatal("noncanonical dashboard route was accepted")
 	}
 	var transformed map[string]json.RawMessage
 	json.Unmarshal(config, &transformed)

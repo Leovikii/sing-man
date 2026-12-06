@@ -1,8 +1,10 @@
 package store
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -29,7 +31,16 @@ func WriteJSON(name string, value any) error {
 }
 
 func Write(name string, data []byte, mode os.FileMode) error {
-	return write(name, data, mode, nil)
+	return write(name, bytes.NewReader(data), mode, nil)
+}
+
+func CopyFile(source, target string, mode os.FileMode) error {
+	file, err := os.Open(source)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	return write(target, file, mode, nil)
 }
 
 func Replace(name string, data []byte) error {
@@ -43,27 +54,39 @@ func Replace(name string, data []byte) error {
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("%s is not a regular file", name)
 	}
-	return write(name, data, info.Mode().Perm(), info.Sys().(*syscall.Stat_t))
+	owner, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return fmt.Errorf("cannot read owner of %s", name)
+	}
+	return write(name, bytes.NewReader(data), info.Mode().Perm(), owner)
 }
 
-func write(name string, data []byte, mode os.FileMode, owner *syscall.Stat_t) error {
+func write(name string, data io.Reader, mode os.FileMode, owner *syscall.Stat_t) error {
 	dir := filepath.Dir(name)
 	file, err := os.CreateTemp(dir, ".sing-man-*")
 	if err != nil {
 		return err
 	}
-	defer os.Remove(file.Name())
+	committed := false
+	defer func() {
+		if !committed {
+			os.Remove(file.Name())
+		}
+	}()
 	defer file.Close()
 
+	if _, err := io.Copy(file, data); err != nil {
+		return err
+	}
+	if err := file.Sync(); err != nil {
+		return err
+	}
 	if owner != nil {
 		if err := file.Chown(int(owner.Uid), int(owner.Gid)); err != nil {
 			return err
 		}
 	}
 	if err := file.Chmod(mode); err != nil {
-		return err
-	}
-	if _, err := file.Write(data); err != nil {
 		return err
 	}
 	if err := file.Sync(); err != nil {
@@ -75,6 +98,7 @@ func write(name string, data []byte, mode os.FileMode, owner *syscall.Stat_t) er
 	if err := os.Rename(file.Name(), name); err != nil {
 		return err
 	}
+	committed = true
 	parent, err := os.Open(dir)
 	if err != nil {
 		return err

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -23,10 +24,10 @@ func TestReleaseChannels(t *testing.T) {
 		{Tag: "v0.1.0"},
 		{Tag: "v0.4.0-alpha.1"},
 	}
-	if got := selectReleaseVersion(releases, false); got != "0.1.0" {
+	if got := selectRelease(releases, false).Tag; got != "v0.1.0" {
 		t.Errorf("stable release = %q", got)
 	}
-	if got := selectReleaseVersion(releases[:4], true); got != "0.2.0-beta.10" {
+	if got := selectRelease(releases[:4], true).Tag; got != "v0.2.0-beta.10" {
 		t.Errorf("preview release = %q", got)
 	}
 }
@@ -90,5 +91,8 @@ func TestFetchAndDownloadWindowsInstaller(t *testing.T) {
 	installer.Base = server.URL + "/bad/"
 	if err := installer.Download(context.Background(), filepath.Join(dir, "bad.exe"), nil); err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
 		t.Fatalf("tampered installer was accepted: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "bad.exe")); !os.IsNotExist(err) {
+		t.Fatalf("unverified download remains on disk: %v", err)
 	}
 }

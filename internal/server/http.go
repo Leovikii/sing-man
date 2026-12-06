@@ -1,8 +1,11 @@
 package server
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"io"
 	"io/fs"
 	"mime"
@@ -14,15 +17,21 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	"github.com/Leovikii/sing-man/internal/dashboard"
 )
 
 type Web struct {
-	Site     Site
-	Version  string
-	Platform string
-	Files    fs.FS
-	Worker   *http.Client
+	Site          Site
+	Version       string
+	Platform      string
+	Files         fs.FS
+	Worker        *http.Client
+	PanelPort     string
+	panelSessions dashboard.Sessions
+	initialized   atomic.Pointer[Site]
 
 	loginMu     sync.Mutex
 	loginAt     map[netip.Addr]time.Time
@@ -33,7 +42,13 @@ func (web *Web) Handler() http.Handler {
 	routes := http.NewServeMux()
 	routes.HandleFunc("GET /api/v1/identity", web.identity)
 	routes.HandleFunc("POST /api/v1/login", web.login)
+	routes.HandleFunc("POST /api/v1/setup", web.setupCredentials)
+	routes.HandleFunc("POST /api/v1/logout", func(w http.ResponseWriter, _ *http.Request) {
+		http.SetCookie(w, &http.Cookie{Name: cookieName, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: -1})
+		writeJSON(w, map[string]bool{"authenticated": false})
+	})
 	routes.HandleFunc("GET /api/v1/health", web.health)
+	routes.HandleFunc("POST /api/v1/dashboard", web.connectDashboard)
 	for _, pattern := range []string{
 		"GET /api/v1/snapshot", "GET /api/v1/preferences", "PUT /api/v1/preferences",
 		"GET /api/v1/configuration", "POST /api/v1/commands",
@@ -42,9 +57,6 @@ func (web *Web) Handler() http.Handler {
 		routes.HandleFunc(pattern, web.forward)
 	}
 	routes.Handle("/api/", http.NotFoundHandler())
-	for _, path := range []string{"/dashboard/", "/ui/", "/version", "/traffic", "/memory", "/logs", "/connections", "/connections/", "/proxies", "/proxies/", "/configs", "/rules", "/providers/"} {
-		routes.HandleFunc(path, web.dashboard)
-	}
 	routes.Handle("/", http.FileServerFS(web.Files))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !web.Site.acceptsHost(r.Host) && !acceptsLocalDestination(r) {
@@ -73,15 +85,11 @@ func (web *Web) Handler() http.Handler {
 					return
 				}
 			}
+			if r.ContentLength > MaxRequestBody {
+				http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+				return
+			}
 			r.Body = http.MaxBytesReader(w, r.Body, MaxRequestBody)
-		}
-		if r.Header.Get("Upgrade") != "" && r.Header.Get("Origin") != "http://"+r.Host {
-			http.Error(w, "origin denied", http.StatusForbidden)
-			return
-		}
-		if strings.HasPrefix(r.URL.Path, "/daemon.StartedService/") {
-			web.dashboard(w, r)
-			return
 		}
 		routes.ServeHTTP(w, r)
 	})
@@ -99,58 +107,204 @@ func acceptsLocalDestination(r *http.Request) bool {
 	return local.IP.Equal(net.ParseIP(host))
 }
 
-func (web *Web) dashboard(w http.ResponseWriter, r *http.Request) {
-	if !web.Site.authorized(r) {
+func (web *Web) connectDashboard(w http.ResponseWriter, r *http.Request) {
+	if !web.currentSite().authorized(r) {
 		http.Error(w, "sign-in required", http.StatusUnauthorized)
 		return
 	}
-	proxy := httputil.ReverseProxy{
-		Director: func(request *http.Request) {
-			request.URL.Scheme = "http"
-			request.URL.Host = "worker"
-			request.Header.Del("Cookie")
-		},
-		Transport: web.Worker.Transport,
+	path := r.URL.Query().Get("path")
+	if web.PanelPort == "" || (path != "/dashboard/" && path != "/ui/") {
+		http.NotFound(w, r)
+		return
 	}
-	proxy.ServeHTTP(w, r)
+	host := requestHostname(r.Host)
+	if host == "" {
+		http.NotFound(w, r)
+		return
+	}
+	location := url.URL{Scheme: "http", Host: net.JoinHostPort(host, web.PanelPort), Path: web.panelSessions.Link(strings.ToLower(host)), RawQuery: url.Values{"path": {path}}.Encode()}
+	writeJSON(w, map[string]string{"url": location.String()})
+}
+
+func requestHostname(authority string) string {
+	parsed, err := url.Parse("http://" + authority)
+	if err != nil || parsed.User != nil || parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return ""
+	}
+	return parsed.Hostname()
+}
+
+func (web *Web) PanelHandler() http.Handler {
+	proxy := httputil.ReverseProxy{
+		Rewrite: func(request *httputil.ProxyRequest) {
+			request.SetURL(&url.URL{Scheme: "http", Host: "worker"})
+			request.Out.Header.Del("Cookie")
+			request.Out.Header.Del("Authorization")
+			request.Out.Header.Del("Origin")
+			request.Out.Header.Del("Referer")
+		},
+		Transport:      web.Worker.Transport,
+		ModifyResponse: dashboard.ScrubResponse,
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			if !requestTooLarge(w, err) {
+				http.Error(w, "dashboard unavailable", http.StatusBadGateway)
+			}
+		},
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host, port, err := net.SplitHostPort(r.Host)
+		if err != nil || port != web.PanelPort || (!web.Site.acceptsHost(r.Host) && !acceptsLocalDestination(r)) || !dashboard.ValidRequestPath(r.URL) {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Security-Policy", "worker-src 'none'; object-src 'none'; base-uri 'self'")
+		scope := strings.ToLower(host)
+		path := r.URL.Query().Get("path")
+		if (path == "/dashboard/" || path == "/ui/") && web.panelSessions.Connect(w, r, scope, path, false) {
+			return
+		}
+		if !web.panelSessions.Authorized(r, scope) || !(dashboard.AllowedPath("/dashboard/", r.Method, r.URL.Path) || dashboard.AllowedPath("/ui/", r.Method, r.URL.Path)) {
+			http.NotFound(w, r)
+			return
+		}
+		if (r.Method != http.MethodGet && r.Method != http.MethodHead || r.Header.Get("Upgrade") != "") &&
+			!strings.EqualFold(r.Header.Get("Origin"), "http://"+r.Host) {
+			http.Error(w, "origin denied", http.StatusForbidden)
+			return
+		}
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			if r.ContentLength > MaxRequestBody {
+				http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+				return
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, MaxRequestBody)
+		}
+		proxy.ServeHTTP(w, r)
+	})
 }
 
 func (web *Web) identity(w http.ResponseWriter, r *http.Request) {
-	web.writeIdentity(w, web.Site.authorized(r))
+	web.writeIdentity(w, web.currentSite().authorized(r))
 }
 
 func (web *Web) writeIdentity(w http.ResponseWriter, authenticated bool) {
-	writeJSON(w, map[string]any{"platform": web.Platform, "version": web.Version, "authenticated": authenticated})
+	writeJSON(w, map[string]any{"platform": web.Platform, "version": web.Version, "authenticated": authenticated, "setupRequired": web.currentSite().NeedsSetup()})
+}
+
+func (web *Web) currentSite() Site {
+	if site := web.initialized.Load(); site != nil {
+		return *site
+	}
+	return web.Site
+}
+
+func ReadCredentials(w http.ResponseWriter, r *http.Request) (Credentials, bool) {
+	var form Credentials
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, MaxRequestBody))
+	err := decoder.Decode(&form)
+	if err == nil {
+		if err = decoder.Decode(new(json.RawMessage)); errors.Is(err, io.EOF) {
+			return form, true
+		}
+	}
+	if !requestTooLarge(w, err) {
+		http.Error(w, "invalid credentials request", http.StatusBadRequest)
+	}
+	return Credentials{}, false
 }
 
 func (web *Web) login(w http.ResponseWriter, r *http.Request) {
-	var form signInForm
-	if err := json.NewDecoder(r.Body).Decode(&form); err != nil {
-		http.Error(w, "invalid sign-in", http.StatusBadRequest)
+	form, valid := ReadCredentials(w, r)
+	if !valid {
 		return
 	}
-	now := time.Now()
-	if !web.beginLogin(r.RemoteAddr, now) {
+	site := web.currentSite()
+	if site.NeedsSetup() {
+		http.Error(w, "set up WebUI credentials first", http.StatusConflict)
+		return
+	}
+	if !web.beginLogin(r.RemoteAddr, time.Now()) {
 		http.Error(w, "try again shortly", http.StatusTooManyRequests)
 		return
 	}
 	defer web.endLogin()
-	hash := passwordHash(form.Password, web.Site.Salt)
-	if subtle.ConstantTimeCompare(hash, web.Site.PasswordHash) != 1 {
+	hash := passwordHash(form.Password, site.Salt)
+	provided, expected := sha256.Sum256([]byte(strings.TrimSpace(form.Username))), sha256.Sum256([]byte(site.Username))
+	if subtle.ConstantTimeCompare(hash, site.PasswordHash)&subtle.ConstantTimeCompare(provided[:], expected[:]) != 1 {
 		http.Error(w, "invalid credentials", http.StatusUnauthorized)
 		return
 	}
-	expiry := now.Add(sessionDuration)
-	http.SetCookie(w, &http.Cookie{
-		Name: cookieName, Value: web.Site.token(expiry), Path: "/", Expires: expiry,
-		HttpOnly: true, SameSite: http.SameSiteStrictMode,
-	})
+	setSessionCookie(w, site, form.Remember)
 	web.writeIdentity(w, true)
 }
 
+func (web *Web) setupCredentials(w http.ResponseWriter, r *http.Request) {
+	if !web.currentSite().NeedsSetup() {
+		http.Error(w, ErrCredentialsExist.Error(), http.StatusConflict)
+		return
+	}
+	form, ok := ReadCredentials(w, r)
+	if !ok {
+		return
+	}
+	if !web.beginLogin(r.RemoteAddr, time.Now()) {
+		http.Error(w, "try again shortly", http.StatusTooManyRequests)
+		return
+	}
+	defer web.endLogin()
+	data, _ := json.Marshal(form)
+	reply, err := web.worker(r, http.MethodPost, "/setup-credentials", bytes.NewReader(data))
+	if err != nil {
+		if requestTooLarge(w, err) {
+			return
+		}
+		http.Error(w, "worker unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	defer reply.Body.Close()
+	if reply.StatusCode != http.StatusOK && reply.StatusCode != http.StatusConflict {
+		w.WriteHeader(reply.StatusCode)
+		return
+	}
+	var site Site
+	if err := json.NewDecoder(io.LimitReader(reply.Body, MaxRequestBody)).Decode(&site); err != nil || site.Validate() != nil || site.NeedsSetup() {
+		http.Error(w, "worker credentials unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	web.initialized.Store(&site)
+	if reply.StatusCode == http.StatusConflict {
+		http.Error(w, ErrCredentialsExist.Error(), http.StatusConflict)
+		return
+	}
+	setSessionCookie(w, site, form.Remember)
+	web.writeIdentity(w, true)
+}
+
+func setSessionCookie(w http.ResponseWriter, site Site, remember bool) {
+	lifetime := sessionDuration
+	if remember {
+		lifetime = rememberedSession
+	}
+	expiry := time.Now().Add(lifetime)
+	cookie := &http.Cookie{Name: cookieName, Value: site.sessionToken(expiry, remember), Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode}
+	if remember {
+		cookie.Expires = expiry
+	}
+	http.SetCookie(w, cookie)
+}
+
 func (web *Web) beginLogin(remote string, now time.Time) bool {
-	peer, _ := netip.ParseAddrPort(remote)
+	peer, err := netip.ParseAddrPort(remote)
+	if err != nil {
+		return false
+	}
 	address := peer.Addr().Unmap()
+	if address.Is6() {
+		address = netip.PrefixFrom(address.WithZone(""), 64).Masked().Addr()
+	}
 	web.loginMu.Lock()
 	defer web.loginMu.Unlock()
 	if web.loginActive >= 2 || now.Before(web.loginAt[address]) {
@@ -163,7 +317,13 @@ func (web *Web) beginLogin(remote string, now time.Time) bool {
 			}
 		}
 		if len(web.loginAt) >= 256 {
-			return false
+			var oldest netip.Addr
+			for source, until := range web.loginAt {
+				if !oldest.IsValid() || until.Before(web.loginAt[oldest]) {
+					oldest = source
+				}
+			}
+			delete(web.loginAt, oldest)
 		}
 	}
 	if web.loginAt == nil {
@@ -215,19 +375,36 @@ func (web *Web) worker(r *http.Request, method, path string, body io.Reader) (*h
 }
 
 func (web *Web) forward(w http.ResponseWriter, r *http.Request) {
-	if !web.Site.authorized(r) {
+	site := web.currentSite()
+	expires, remembered := site.session(r)
+	if expires.IsZero() {
 		http.Error(w, "sign-in required", http.StatusUnauthorized)
 		return
 	}
 	reply, err := web.worker(r, r.Method, strings.TrimPrefix(r.URL.RequestURI(), "/api/v1"), r.Body)
 	if err != nil {
+		if requestTooLarge(w, err) {
+			return
+		}
 		http.Error(w, "worker unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	defer reply.Body.Close()
+	if remembered && r.Method != http.MethodGet && reply.StatusCode < 300 && reply.Header.Get("X-Sing-Man-Background") == "" && time.Until(expires) < rememberedSession-24*time.Hour {
+		setSessionCookie(w, site, true)
+	}
 	w.Header().Set("Content-Type", reply.Header.Get("Content-Type"))
 	w.WriteHeader(reply.StatusCode)
 	io.Copy(w, reply.Body)
+}
+
+func requestTooLarge(w http.ResponseWriter, err error) bool {
+	var limit *http.MaxBytesError
+	if errors.As(err, &limit) {
+		http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+		return true
+	}
+	return false
 }
 
 func writeJSON(w http.ResponseWriter, value any) {

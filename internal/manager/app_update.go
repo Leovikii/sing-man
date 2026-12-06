@@ -55,7 +55,11 @@ func installApp(ctx context.Context, current string, job updateState) (string, e
 		return record.Version, err
 	}
 	candidate := filepath.Join(work, record.Asset)
-	if err := record.Download(ctx, candidate, nil); err != nil {
+	if err := record.Download(ctx, candidate, downloadReporter("app", job.ID, record.Size)); err != nil {
+		return record.Version, err
+	}
+	job.Progress, job.Version = 100, record.Version
+	if err := setUpdate("app", job); err != nil {
 		return record.Version, err
 	}
 	old, err := appPackageVersion(ctx, work, appCache, "previous")
@@ -65,10 +69,6 @@ func installApp(ctx context.Context, current string, job updateState) (string, e
 	next, err := appPackageVersion(ctx, work, candidate, "candidate")
 	if err != nil || next != record.Version {
 		return record.Version, errors.New("new application package version did not match its signed manifest")
-	}
-	job.Progress, job.Version = 100, next
-	if err := setUpdate("app", job); err != nil {
-		return next, err
 	}
 	if err := store.WriteJSON(appPending, appUndo{Version: current, Target: next, Directory: work}); err != nil {
 		return next, err
@@ -86,6 +86,9 @@ func installApp(ctx context.Context, current string, job updateState) (string, e
 
 func appPackageVersion(ctx context.Context, work, packageFile, stage string) (string, error) {
 	directory := filepath.Join(work, stage)
+	if err := os.RemoveAll(directory); err != nil {
+		return "", err
+	}
 	if err := os.MkdirAll(directory, 0o700); err != nil {
 		return "", err
 	}
@@ -195,48 +198,60 @@ func WaitApp(ctx context.Context, desired string) error {
 }
 
 func recoverApp(ctx context.Context) error {
+	_, err := finishAppRecovery(ctx)
+	return err
+}
+
+func finishAppRecovery(ctx context.Context) (bool, error) {
 	undo, err := store.Read[appUndo](appPending)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	cachedVersion, err := appPackageVersion(ctx, undo.Directory, appCache, "recovery")
 	if err != nil {
-		return errors.New("cannot validate rollback package")
+		return false, errors.New("cannot validate rollback package")
 	}
-	if cachedVersion == undo.Target {
+	committed := cachedVersion == undo.Target
+	if committed {
 		if actual, err := binaryAppVersion(ctx, "/usr/bin/sing-man"); err != nil || actual != undo.Target {
-			return errors.New("committed package and installed application disagree")
+			return false, errors.New("committed package and installed application disagree")
 		}
 	} else {
 		if cachedVersion != undo.Version {
-			return errors.New("rollback package does not match the previous application")
+			return false, errors.New("rollback package does not match the previous application")
 		}
 		if err := applyApp(ctx, appCache, undo.Version, true); err != nil {
-			return fmt.Errorf("application rollback failed: %w", err)
+			return false, fmt.Errorf("application rollback failed: %w", err)
 		}
 	}
 	if err := os.Remove(appPending); err != nil {
-		return err
+		return false, err
 	}
-	return os.RemoveAll(undo.Directory)
+	return committed, os.RemoveAll(undo.Directory)
 }
 
 func RecoverApp(ctx context.Context) error {
-	if !fileExists(appPending) {
-		return nil
-	}
 	lock, err := Lock()
 	if err != nil {
 		return err
 	}
 	defer lock.Close()
+	if !fileExists(appPending) {
+		return nil
+	}
+	defer os.Remove(progressPath("app"))
 	job := readUpdate("app")
-	if err := recoverApp(ctx); err != nil {
+	committed, err := finishAppRecovery(ctx)
+	if err != nil {
 		return err
 	}
-	job.State, job.Error = "installError", "interrupted upgrade recovered. Check the installed version"
+	if committed {
+		job.State, job.Error, job.Progress = "success", "", 100
+	} else {
+		job.State, job.Error = "installError", "interrupted upgrade recovered. Check the installed version"
+	}
 	return setUpdate("app", job)
 }

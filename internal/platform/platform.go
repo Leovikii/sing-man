@@ -142,13 +142,13 @@ func ConfigPaths(ctx context.Context) (string, string, error) {
 	if !Debian() {
 		return openwrt.ConfigPaths(ctx)
 	}
-	return debianConfigPaths(ctx)
+	return debianConfigPaths(ctx, debianCoreService(ctx))
 }
 
-func debianConfigPaths(ctx context.Context) (string, string, error) {
+func debianConfigPaths(ctx context.Context, service string) (string, string, error) {
 	const defaultConfig = "/etc/sing-box/config.json"
 	const defaultWorkDir = "/var/lib/sing-box"
-	if debianCoreService(ctx) == FallbackService {
+	if service == FallbackService {
 		return defaultConfig, defaultWorkDir, nil
 	}
 	out, err := Run(ctx, "/usr/bin/systemctl", "show", "--property=ExecStart", "--value", "sing-box.service")
@@ -198,23 +198,72 @@ func Status(ctx context.Context) (int, error) {
 	if !Debian() {
 		return openwrt.Status(ctx)
 	}
-	out, err := Run(ctx, "/usr/bin/systemctl", "show", "--property=MainPID", "--value", debianCoreService(ctx)+".service")
+	return debianStatus(ctx, debianCoreService(ctx))
+}
+
+func debianStatus(ctx context.Context, service string) (int, error) {
+	out, err := Run(ctx, "/usr/bin/systemctl", "show", "--property=MainPID", "--value", service+".service")
 	if err != nil {
 		return 0, err
 	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(out)))
+	return parseCorePID(strings.TrimSpace(string(out)))
+}
+
+func parseCorePID(value string) (int, error) {
+	pid, err := strconv.Atoi(value)
 	if err != nil || pid < 0 {
 		return 0, errors.New("invalid systemd core status")
 	}
 	return pid, nil
+}
+
+func debianCoreState(ctx context.Context) (service, config, workdir string, pid int, err error) {
+	const defaultConfig = "/etc/sing-box/config.json"
+	const defaultWorkDir = "/var/lib/sing-box"
+	service = "sing-box"
+	out, err := Run(ctx, "/usr/bin/systemctl", "show", "--property=LoadState,MainPID,ExecStart", service+".service")
+	fields := make(map[string]string, 3)
+	for _, line := range strings.Split(string(out), "\n") {
+		if field, value, ok := strings.Cut(line, "="); ok {
+			fields[field] = value
+		}
+	}
+	if fields["LoadState"] == "not-found" {
+		service, config, workdir = FallbackService, defaultConfig, defaultWorkDir
+		pid, err = debianStatus(ctx, service)
+		return
+	}
+	if err != nil {
+		return
+	}
+	config, workdir, err = debianPaths(fields["ExecStart"], defaultConfig, defaultWorkDir)
+	if err != nil {
+		return
+	}
+	pid, err = parseCorePID(fields["MainPID"])
+	return
+}
+
+func DashboardTarget(ctx context.Context) (int, string, error) {
+	if Debian() {
+		_, config, _, pid, err := debianCoreState(ctx)
+		return pid, config, err
+	}
+	pid, err := Status(ctx)
+	if err != nil || pid == 0 {
+		return pid, "", err
+	}
+	config, _, err := ConfigPaths(ctx)
+	return pid, config, err
 }
 func Read(ctx context.Context) (core Core, err error) {
 	if !Debian() {
 		return openwrt.Read(ctx)
 	}
 	core.Package = Installed(ctx, "sing-box")
-	core.Fallback = debianCoreService(ctx) == FallbackService
-	core.Config, core.WorkDir, err = debianConfigPaths(ctx)
+	service, config, workdir, pid, err := debianCoreState(ctx)
+	core.Fallback = service == FallbackService
+	core.Config, core.WorkDir = config, workdir
 	if err != nil {
 		return core, err
 	}
@@ -228,12 +277,9 @@ func Read(ctx context.Context) (core Core, err error) {
 	if err != nil {
 		return core, err
 	}
-	core.PID, err = Status(ctx)
-	if err != nil {
-		return core, err
-	}
+	core.PID = pid
 	core.Running = core.PID != 0
-	core.Boot, err = debianEnabled(ctx, debianCoreService(ctx)+".service")
+	core.Boot, err = debianEnabled(ctx, service+".service")
 	return core, err
 }
 func Wait(ctx context.Context, running bool) error {
@@ -274,8 +320,5 @@ func Logs(ctx context.Context) []string {
 	if err != nil {
 		return nil
 	}
-	if len(data) > 48<<10 {
-		data = data[len(data)-(48<<10):]
-	}
-	return strings.Split(strings.TrimSpace(string(data)), "\n")
+	return openwrt.RecentLogLines(data)
 }

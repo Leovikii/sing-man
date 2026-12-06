@@ -13,9 +13,3 @@
 .configuration-form { display: grid; min-width: 0; gap: 12px; }
 .configuration-form input { min-width: 0; }
 .configuration-delete-name { min-width: 0; overflow-wrap: anywhere; }
-.configuration-delete {
-  --colorBrandBackground: var(--colorStatusDangerBackground3);
-  --colorBrandBackgroundHover: var(--colorStatusDangerBackground3Hover);
-  --colorBrandBackgroundPressed: var(--colorStatusDangerBackground3Pressed);
-  --colorNeutralForegroundOnBrand: var(--colorNeutralForegroundStaticInverted);
-}

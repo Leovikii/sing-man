@@ -1,6 +1,7 @@
 package configuration
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
@@ -35,7 +36,7 @@ func PrepareDesktopDashboard(raw []byte) (candidate []byte, address, secret stri
 		return nil, "", "", err
 	}
 	for _, service := range config.Services {
-		if service.Type == "api" && len(service.Dashboard) != 0 {
+		if service.Type == "api" && len(service.Dashboard) != 0 && !bytes.Equal(service.Dashboard, []byte("null")) {
 			return raw, "", "", nil
 		}
 	}

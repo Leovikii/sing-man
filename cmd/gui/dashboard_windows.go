@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/subtle"
 	"errors"
 	"net"
 	"net/http"
@@ -37,22 +36,24 @@ func (b *Backend) startDashboardHost() error {
 		}
 	}
 	b.panelHost = "sing-man-dashboard.localhost:" + selected
-	b.panelKey = newID() + newID()
 	b.panel = &http.Server{Handler: http.HandlerFunc(b.serveDashboard), ReadHeaderTimeout: 3 * time.Second, MaxHeaderBytes: 32 << 10}
 	go b.panel.Serve(listener)
 	return nil
 }
 
-func (b *Backend) panelURL(endpoint dashboard.Endpoint) string {
+func (b *Backend) panelURL(endpoint dashboard.Endpoint, processID string) string {
 	host, _, _ := net.SplitHostPort(endpoint.Address)
 	if endpoint.LogTag != dashboard.ManagedTag && net.ParseIP(host).IsLoopback() {
 		return "http://" + endpoint.Address + endpoint.Path
 	}
-	return "http://" + b.panelHost + "/connect/" + b.panelKey
+	if processID == "" {
+		return "http://" + b.panelHost + endpoint.Path
+	}
+	return "http://" + b.panelHost + b.panelSessions.Link(processID+endpoint.Address+endpoint.Path)
 }
 
 func (b *Backend) serveDashboard(w http.ResponseWriter, r *http.Request) {
-	if r.Host != b.panelHost {
+	if r.Host != b.panelHost || !dashboard.ValidRequestPath(r.URL) {
 		http.NotFound(w, r)
 		return
 	}
@@ -65,25 +66,20 @@ func (b *Backend) serveDashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
-	if r.Method == http.MethodGet && subtle.ConstantTimeCompare([]byte(r.URL.Path), []byte("/connect/"+b.panelKey)) == 1 {
-		http.SetCookie(w, &http.Cookie{Name: "dashboard", Value: b.panelKey, Path: "/", HttpOnly: true, Secure: true, SameSite: http.SameSiteNoneMode, Partitioned: true})
-		http.Redirect(w, r, endpoint.Path, http.StatusSeeOther)
+	scope := process.id + endpoint.Address + endpoint.Path
+	if b.panelSessions.Connect(w, r, scope, endpoint.Path, true) {
 		return
 	}
-	cookie, err := r.Cookie("dashboard")
-	if err != nil || subtle.ConstantTimeCompare([]byte(cookie.Value), []byte(b.panelKey)) != 1 ||
+	if !b.panelSessions.Authorized(r, scope) ||
 		!dashboard.AllowedPath(endpoint.Path, r.Method, r.URL.Path) {
 		http.NotFound(w, r)
 		return
 	}
-	if origin := r.Header.Get("Origin"); origin != "" && origin != "http://"+b.panelHost {
+	if origin := r.Header.Get("Origin"); (origin != "" || r.Method != http.MethodGet && r.Method != http.MethodHead || r.Header.Get("Upgrade") != "") && !strings.EqualFold(origin, "http://"+b.panelHost) {
 		http.NotFound(w, r)
 		return
 	}
-	r.Header.Del("Origin")
-	proxy := dashboard.Proxy(endpoint)
-	defer proxy.Transport.(*http.Transport).CloseIdleConnections()
-	proxy.ServeHTTP(w, r)
+	b.panelProxy.Get(process.id, endpoint).ServeHTTP(w, r)
 }
 
 func (b *Backend) watchDashboard(process *coreProcess, data []byte) {
@@ -118,7 +114,14 @@ func (b *Backend) watchDashboard(process *coreProcess, data []byte) {
 		}
 		result = wait.Progress(pid, time.Now(), result)
 		if result["state"] == "ready" {
-			result["url"] = b.panelURL(selected)
+			result["url"] = b.panelURL(selected, "")
+			result["canOpenInBrowser"] = true
+			if strings.HasPrefix(result["url"].(string), "http://"+b.panelHost+"/") {
+				result["managed"] = true
+			}
+			ticker.Reset(15 * time.Second)
+		} else {
+			ticker.Reset(2 * time.Second)
 		}
 		b.setDashboard(process, selected, result)
 		select {
@@ -141,14 +144,22 @@ func (b *Backend) setDashboard(process *coreProcess, endpoint dashboard.Endpoint
 	}
 }
 
-func (b *Backend) openDashboard() error {
+func (b *Backend) DashboardURL() (string, error) {
 	b.mu.Lock()
 	ready := b.dashboard["state"] == "ready"
 	endpoint := b.endpoint
 	process := b.core
 	b.mu.Unlock()
 	if !ready || process == nil || !ownsWindowsListener(process.command.Process.Pid, endpoint.Address) {
-		return errors.New("dashboard is unavailable")
+		return "", errors.New("dashboard is unavailable")
 	}
-	return shellExecute("open", b.panelURL(endpoint), "", 1)
+	return b.panelURL(endpoint, process.id), nil
+}
+
+func (b *Backend) openDashboard() error {
+	address, err := b.DashboardURL()
+	if err != nil {
+		return err
+	}
+	return shellExecute("open", address, "", 1)
 }

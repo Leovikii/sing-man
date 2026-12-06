@@ -2,6 +2,8 @@ package main
 
 import (
 	"embed"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log"
@@ -42,6 +44,8 @@ func trayModeIcon(mode string) []byte {
 		return trayTUNIcon
 	case "mixed":
 		return trayMixedIcon
+	case "running":
+		return trayIcon
 	default:
 		return trayStoppedIcon
 	}
@@ -73,16 +77,29 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	startElevated := len(os.Args) == 3 && os.Args[1] == "--start-core" && os.Args[2] == user && windows.GetCurrentProcessToken().IsElevated()
-	if len(os.Args) > 1 && os.Args[1] == "--start-core" && !startElevated {
-		log.Fatal("elevated launch requires the same Windows user")
+	startElevated := len(os.Args) > 1 && os.Args[1] == "--start-core"
+	if startElevated {
+		if len(os.Args) != 4 || os.Args[2] != user || !windows.GetCurrentProcessToken().IsElevated() {
+			log.Fatal("elevated launch requires the same Windows user")
+		}
+		id, err := hex.DecodeString(os.Args[3])
+		if err != nil || len(id) != 16 {
+			log.Fatal("invalid elevation handoff")
+		}
+		if err := acceptElevatedHandoff(user, os.Args[3]); err != nil {
+			log.Fatal(err)
+		}
 	}
 	instance := user
 	if port, ok := strings.CutPrefix(browserTestArg, "--remote-debugging-port="); ok {
 		instance += "-qa-" + port
 	}
 	name, _ := windows.UTF16PtrFromString(`Local\SingMan-` + instance)
-	lock, err := windows.CreateMutex(nil, false, name)
+	attributes, err := windowIPCAttributes(user)
+	if err != nil {
+		log.Fatal(err)
+	}
+	lock, err := windows.CreateMutex(attributes, false, name)
 	if lock == 0 {
 		log.Fatal(err)
 	}
@@ -98,6 +115,10 @@ func main() {
 			}
 			backend := Backend{dir: filepath.Join(root, "Sing Man"), proxyKey: internetSettings}
 			if err := backend.restoreProxy(); err != nil {
+				if errors.Is(err, errSavedProxy) {
+					log.Print("Saved proxy settings are invalid. System proxy settings could not be restored.")
+					os.Exit(2) // The installer warns and continues removing application data.
+				}
 				log.Fatal(err)
 			}
 		}
@@ -228,8 +249,8 @@ func main() {
 					backend.trayError = problem
 					backend.mu.Unlock()
 					show()
-					backend.notify()
 				}
+				backend.notify()
 			}()
 		}
 	}
@@ -246,6 +267,9 @@ func main() {
 		mode := ""
 		if running {
 			mode = backend.core.mode
+			if mode == "" {
+				mode = "running"
+			}
 		}
 		language := backend.prefs.Language
 		backend.mu.Unlock()
@@ -289,7 +313,7 @@ func main() {
 	}
 	updateTray()
 	backend.refreshTray = func() { application.InvokeAsync(updateTray) }
-	stopMonitor, err := monitorWindow(instance, show, backend.quit)
+	stopMonitor, err := monitorWindow(instance, attributes, show, backend.quit)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -299,7 +323,7 @@ func main() {
 			show()
 		}
 		if startElevated {
-			go backend.Execute(Command{Kind: "start"})
+			trayAction("start")(nil)
 		} else {
 			go func() {
 				backend.startAtLogin()

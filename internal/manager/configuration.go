@@ -87,6 +87,16 @@ func downloadConfiguration(ctx context.Context, source string) ([]byte, error) {
 	return configuration.DownloadSubscription(ctx, source, roots, allowedHosts)
 }
 
+func (input command) subscription(ctx context.Context, address string) ([]byte, error) {
+	if input.remoteSource == "" {
+		return downloadConfiguration(ctx, address)
+	}
+	if input.remoteSource != address {
+		return nil, errors.New("the subscription changed before the update started")
+	}
+	return input.Raw, nil
+}
+
 func configDigest(data []byte) string {
 	digest := sha256.Sum256(data)
 	return hex.EncodeToString(digest[:])
@@ -173,7 +183,7 @@ func (m Manager) applyConfiguration(ctx context.Context, state State, core platf
 		target.LogLevel = input.Value
 	}
 	if refresh {
-		next.Raw, err = downloadConfiguration(ctx, target.Address)
+		next.Raw, err = input.subscription(ctx, target.Address)
 		if err != nil {
 			return fmt.Errorf("could not download the configuration: %w", err)
 		}
@@ -230,7 +240,10 @@ func prepareConfiguration(ctx context.Context, core platform.Core, raw []byte, a
 	if err != nil {
 		return nil, err
 	}
-	file, err := os.CreateTemp(filepath.Dir(core.Config), ".sing-man-candidate-")
+	if err := os.MkdirAll(StateDir, 0o750); err != nil {
+		return nil, err
+	}
+	file, err := os.CreateTemp(StateDir, ".sing-man-candidate-")
 	if err != nil {
 		return nil, err
 	}
@@ -317,16 +330,22 @@ func applyOverridesLocked(ctx context.Context, enabled, savePreference bool) err
 		}
 		return saveState(next)
 	}
+	core, err := platform.Read(ctx)
+	if err != nil {
+		return err
+	}
+	if core.Version == "" && !core.Package && !fileExists(platform.Binary) {
+		if savePreference {
+			return saveState(next)
+		}
+		return nil
+	}
 	cache, err := loadProfileCache(active.ID)
 	if err != nil {
 		return err
 	}
 	if cache.Raw == nil {
 		return errors.New("original configuration unavailable")
-	}
-	core, err := platform.Read(ctx)
-	if err != nil {
-		return err
 	}
 	old, err := readConfig(core.Config)
 	if err != nil {
@@ -464,9 +483,12 @@ func Recover(ctx context.Context) error {
 	}
 	defer lock.Close()
 	coreErr := recoverCore(ctx)
-	for _, target := range []string{"core", "app"} {
+	for _, target := range []string{"core", "app", "remove-core"} {
 		if target == "app" && fileExists(appPending) {
 			continue
+		}
+		if target != "remove-core" {
+			_ = os.Remove(progressPath(target))
 		}
 		job := readUpdate(target)
 		if job.State == "updating" {

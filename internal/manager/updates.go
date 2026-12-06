@@ -19,6 +19,7 @@ import (
 
 	"github.com/Leovikii/sing-man/internal/apprelease"
 	"github.com/Leovikii/sing-man/internal/corefetch"
+	"github.com/Leovikii/sing-man/internal/downloadprogress"
 	"github.com/Leovikii/sing-man/internal/platform"
 	"github.com/Leovikii/sing-man/internal/store"
 )
@@ -45,7 +46,51 @@ func readUpdate(target string) updateState {
 	if err != nil {
 		return updateState{State: "idle"}
 	}
+	if target == "app" || target == "core" {
+		return mergeDownloadProgress(progressPath(target), update)
+	}
 	return update
+}
+
+type progressRecord struct {
+	ID       string `json:"id"`
+	Progress int    `json:"progress"`
+}
+
+func progressPath(target string) string {
+	return filepath.Join(RunDir, "progress-"+target+".json")
+}
+
+func mergeDownloadProgress(path string, job updateState) updateState {
+	if job.ID != "" && job.State == "updating" && job.Progress < 100 {
+		progress, err := store.Read[progressRecord](path)
+		if err == nil && progress.ID == job.ID && progress.Progress > job.Progress && progress.Progress < 100 {
+			job.Progress = progress.Progress
+		}
+	}
+	return job
+}
+
+func downloadReporter(target, id string, size int64) io.Writer {
+	if err := os.MkdirAll(RunDir, 0o750); err != nil {
+		return nil
+	}
+	path := progressPath(target)
+	return downloadprogress.New(size, time.Second, func(percent int) {
+		_ = writeDownloadProgress(path, progressRecord{ID: id, Progress: percent})
+	})
+}
+
+func writeDownloadProgress(path string, progress progressRecord) error {
+	file, err := os.CreateTemp(filepath.Dir(path), ".progress-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	if err := errors.Join(json.NewEncoder(file).Encode(progress), file.Close()); err != nil {
+		return err
+	}
+	return os.Rename(file.Name(), path)
 }
 
 func setUpdate(target string, update updateState) error {
@@ -67,7 +112,7 @@ func setCoreDirect(direct bool) error {
 
 func CheckMaintenance() error {
 	if fileExists(corePending) || fileExists(configTransaction) || fileExists(appPending) ||
-		readUpdate("app").State == "updating" || readUpdate("core").State == "updating" {
+		readUpdate("app").State == "updating" || readUpdate("core").State == "updating" || readUpdate("remove-core").State == "updating" {
 		return errBusy
 	}
 	return nil
@@ -146,11 +191,19 @@ func (m Manager) checkUpdate(ctx context.Context, target string, background, dir
 	default:
 		return errors.New("unsupported update target")
 	}
+	if err != nil && background {
+		log.Printf("automatic application update check: %v", err)
+		return nil
+	}
+	lock, lockErr := Lock()
+	if lockErr != nil {
+		return lockErr
+	}
+	defer lock.Close()
+	if CheckMaintenance() != nil || readUpdate(target) != previous {
+		return errBusy
+	}
 	if err != nil {
-		if background {
-			log.Printf("automatic application update check: %v", err)
-			return nil
-		}
 		if target == "core" {
 			return setUpdate("core", updateState{State: "checkError", Error: err.Error(), Direct: direct, Preview: preview})
 		}
@@ -166,16 +219,6 @@ func (m Manager) checkUpdate(ctx context.Context, target string, background, dir
 	}
 	if current != "" && apprelease.Compare(version, current) <= 0 {
 		availability = "latest"
-	}
-	if background {
-		lock, err := Lock()
-		if err != nil {
-			return err
-		}
-		defer lock.Close()
-		if CheckMaintenance() != nil || readUpdate(target) != previous {
-			return errBusy
-		}
 	}
 	return setUpdate(target, updateState{State: availability, Version: version, Notes: notes, Preview: previous.Preview, CheckedAt: time.Now().Unix()})
 }
@@ -242,6 +285,9 @@ func startUpdate(target, version, mirror string, preview, direct *bool) error {
 	if !oneOf(target, "app", "core") {
 		return errors.New("unsupported update target")
 	}
+	if readUpdate("remove-core").State == "updating" {
+		return errBusy
+	}
 	for _, other := range []string{"app", "core"} {
 		if other != target && readUpdate(other).State == "updating" {
 			return errBusy
@@ -277,6 +323,10 @@ func startUpdate(target, version, mirror string, preview, direct *bool) error {
 			current = updateState{Direct: nextDirect, Preview: nextPreview}
 		}
 	}
+	return launchUpdate(target, current)
+}
+
+func launchUpdate(target string, current updateState) error {
 	executable, err := os.Executable()
 	if err != nil {
 		return err
@@ -307,28 +357,35 @@ func startUpdate(target, version, mirror string, preview, direct *bool) error {
 }
 
 func RunUpdate(ctx context.Context, target, id, appVersion string) error {
-	if !oneOf(target, "app", "core") {
+	if !oneOf(target, "app", "core", "remove-core") {
 		return errors.New("unsupported update target")
 	}
-	start := time.Now()
 	var lock *os.File
 	var err error
-	for lock == nil {
+	for {
 		lock, err = Lock()
-		if err != nil && (!errors.Is(err, errBusy) || time.Since(start) > 6*time.Second) {
-			job := readUpdate(target)
-			if job.ID == id {
-				job.State, job.Error = "installError", err.Error()
-				setUpdate(target, job)
-			}
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, errBusy) {
 			return err
 		}
-		time.Sleep(100 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
 	}
 	defer lock.Close()
 	job := readUpdate(target)
 	if job.ID != id || job.State != "updating" {
 		return errors.New("unknown update job")
+	}
+	if target != "remove-core" {
+		defer os.Remove(progressPath(target))
+		if job.Progress < 100 {
+			job.Progress = 0
+		}
 	}
 	if target == "core" {
 		core, readErr := platform.Read(ctx)
@@ -336,7 +393,9 @@ func RunUpdate(ctx context.Context, target, id, appVersion string) error {
 		if err == nil {
 			if !canInstallCore(core) {
 				err = errors.New("installed sing-box version could not be verified")
-			} else if job.Version == "" || core.Version == "" {
+			} else if core.Version == "" {
+				job.Version = ""
+			} else if job.Version == "" {
 				var release corefetch.Asset
 				release, err = coreLatest(ctx, job.Direct, job.Preview)
 				job.Version = release.Version
@@ -346,15 +405,19 @@ func RunUpdate(ctx context.Context, target, id, appVersion string) error {
 					job.State = "latest"
 					return setUpdate(target, job)
 				}
-				err = installCorePackage(ctx, job.Version, job.Direct, job.Preview)
+				err = installCorePackage(ctx, job.Version, job.Direct, job.Preview, &job)
 			}
 		}
+	} else if target == "remove-core" {
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+		defer cancel()
+		err = uninstallCoreLocked(ctx, job.Direct)
 	} else {
 		job.Version, err = installApp(ctx, appVersion, job)
 		job.Mirror = ""
 	}
 	if err != nil {
-		job.State, job.Error = "installError", err.Error()
+		job.State, job.Error, job.Progress = "installError", err.Error(), 0
 	} else {
 		job.State, job.Progress = "success", 100
 	}
@@ -363,7 +426,7 @@ func RunUpdate(ctx context.Context, target, id, appVersion string) error {
 
 func (m Manager) job(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	for _, target := range []string{"app", "core"} {
+	for _, target := range []string{"app", "core", "remove-core"} {
 		update := readUpdate(target)
 		if update.ID != "" && update.ID == id {
 			reply(w, update)
@@ -379,16 +442,10 @@ func PrepareUninstall(ctx context.Context) error {
 		return err
 	}
 	defer lock.Close()
-	if err := CheckMaintenance(); err != nil {
-		return err
-	}
-	if err := platform.DisableCoreHelper(ctx, platform.FallbackService); err != nil {
-		return err
-	}
-	if err := restoreNativeCore(ctx); err != nil {
-		return err
-	}
-	return errors.Join(platform.PanelAction(ctx, "stop"), platform.PanelAction(ctx, "disable"), platform.StopCoreBoot(ctx))
+	defer os.Remove(progressPath("app"))
+	defer os.Remove(progressPath("core"))
+	return errors.Join(platform.PanelAction(ctx, "stop"), platform.PanelAction(ctx, "disable"),
+		platform.DisableCoreHelper(ctx, platform.FallbackService), restoreNativeCore(ctx), platform.StopCoreBoot(ctx))
 }
 
 func restoreNativeCore(ctx context.Context) error {
@@ -408,6 +465,15 @@ func restoreNativeCore(ctx context.Context) error {
 		return err
 	}
 	if core.Version == "" {
+		if origin.Path != "" && origin.Path == core.Config && origin.Content == nil {
+			active, err := readConfig(core.Config)
+			if err != nil {
+				return err
+			}
+			if bytes.Equal(active, []byte(defaultCoreConfig)) {
+				return restoreFile(core.Config, nil)
+			}
+		}
 		return nil
 	}
 	var removed bool
@@ -485,6 +551,9 @@ func Uninstall(ctx context.Context) error {
 	if platform.Debian() {
 		err = commandOK(ctx, "/usr/bin/dpkg", "--purge", "sing-man")
 	} else {
+		if err := PrepareUninstall(ctx); err != nil {
+			return err
+		}
 		err = removePackage(ctx, "sing-man")
 	}
 	if err != nil {

@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { browserLanguage } from './language'
 import { translate } from './translations'
 import type { LanguagePreference, Locale } from './types'
@@ -23,7 +23,9 @@ const Context = createContext<Language | null>(null)
 
 export function LanguageProvider({ value, children }: { value: Language; children: ReactNode }) {
   useEffect(() => { document.documentElement.lang = value.locale }, [value.locale])
-  return <Context.Provider value={value}>{children}</Context.Provider>
+  const { language, locale, onLanguage } = value
+  const context = useMemo(() => ({ language, locale, onLanguage }), [language, locale, onLanguage])
+  return <Context.Provider value={context}>{children}</Context.Provider>
 }
 
 export function useLanguage() {

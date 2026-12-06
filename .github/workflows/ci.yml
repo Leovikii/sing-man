@@ -68,9 +68,10 @@ jobs:
           ./cmd/gui/build.ps1
           go test ./cmd/gui ./internal/apprelease ./internal/configuration ./internal/corefetch ./internal/dashboard
           $version = (Get-Content -Raw -LiteralPath VERSION).Trim()
-          ./.github/scripts/check-windows-install.ps1 "output/windows/sing-man-windows-x64-$version-setup.exe"
+          ./.github/scripts/check-windows-install.ps1 "output/windows/sing-man-windows-x64-$version-setup.exe" -TestRegisteredUpgrade
           pnpm test
           pnpm --filter sing-ui build
+          pnpm build:webui
           $tools = Join-Path $env:RUNNER_TEMP 'browser-tests'
           npm.cmd install --prefix $tools --no-audit --no-fund --ignore-scripts --no-package-lock playwright-core@1.65.1
           node cmd/cli/tests/toolbar.cjs (Join-Path $tools 'node_modules/playwright-core')
@@ -90,6 +91,7 @@ jobs:
       - name: Check server code and installers
         run: |
           go test ./...
+          go test -race ./...
           go vet ./...
       - name: Exercise package signing and inspect packages
         run: |

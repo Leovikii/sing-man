@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -139,15 +141,37 @@ func runUWPHelper(args []string) error {
 	if err != nil {
 		return err
 	}
-	if len(args) < 2 || args[0] != user || !windows.GetCurrentProcessToken().IsElevated() {
+	if len(args) != 2 || args[0] != user || !windows.GetCurrentProcessToken().IsElevated() {
 		return errors.New("UWP loopback changes require the same Windows user with elevation")
 	}
-	changes := make([]UWPChange, 0, len(args)-1)
-	for _, action := range args[1:] {
-		if len(action) < 2 || (action[0] != '+' && action[0] != '-') || appContainerSID.FindString(action[1:]) != action[1:] {
-			return errors.New("invalid UWP application")
-		}
-		changes = append(changes, UWPChange{SID: action[1:], Exempt: action[0] == '+'})
+	path := args[1]
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return err
+	}
+	dir := filepath.Join(cache, "Sing Man")
+	name := filepath.Base(path)
+	if !filepath.IsAbs(path) || !strings.EqualFold(filepath.Dir(filepath.Clean(path)), dir) || !strings.HasPrefix(name, "uwp-") || filepath.Ext(name) != ".json" {
+		return errors.New("invalid UWP request file")
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	file, err := root.Open(name)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 1<<20 {
+		return errors.New("invalid UWP request file")
+	}
+	data, err := io.ReadAll(io.LimitReader(file, (1<<20)+1))
+	var changes []UWPChange
+	if err != nil || len(data) > 1<<20 || json.Unmarshal(data, &changes) != nil || len(changes) == 0 {
+		return errors.New("invalid UWP request file")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -194,7 +218,20 @@ func (b *Backend) SetUWPExemptions(changes []UWPChange) error {
 	if err != nil {
 		return err
 	}
-	return runElevatedAndWait(path, "--uwp-exemptions "+user+" "+strings.Join(actions, " "))
+	data, err := json.Marshal(changes)
+	if err != nil || len(data) > 1<<20 {
+		return errors.New("UWP request is too large")
+	}
+	file, err := os.CreateTemp(b.dir, "uwp-*.json")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	_, writeErr := file.Write(data)
+	if err := errors.Join(writeErr, file.Close()); err != nil {
+		return err
+	}
+	return runElevatedAndWait(path, "--uwp-exemptions "+user+" "+windows.EscapeArg(file.Name()))
 }
 
 func runElevatedAndWait(path, args string) error {

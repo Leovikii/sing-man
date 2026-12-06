@@ -35,14 +35,16 @@ func WithoutPortLimits(raw []byte, desktop bool) ([]byte, error) {
 	}
 	directGate, bridgeGate, total := false, false, 0
 	for i, data := range rules {
-		total += portBranchCount(data)
+		total += portBranchCount(data, 0)
 		var gate map[string]json.RawMessage
 		if json.Unmarshal(data, &gate) != nil {
 			continue
 		}
-		action := string(gate["action"])
+		action := jsonString(gate["action"])
+		route := gate["action"] == nil || action == "route"
+		outbound := jsonString(gate["outbound"])
 		switch {
-		case string(gate["outbound"]) == `"DR"` && (action == "" || action == `"route"` || action == `"bypass"`):
+		case outbound == "DR" && (route || action == "bypass"):
 			if stripPortGate(gate) {
 				if directGate {
 					return nil, errors.New("configuration has multiple direct-rule gates")
@@ -50,11 +52,11 @@ func WithoutPortLimits(raw []byte, desktop bool) ([]byte, error) {
 				directGate = true
 				rules[i], _ = json.Marshal(gate)
 			}
-		case bridge && string(gate["outbound"]) == `"BR"` && string(gate["mode"]) == `"and"` &&
-			string(gate["type"]) == `"logical"` && gate["invert"] == nil && (action == "" || action == `"route"`):
+		case bridge && outbound == "BR" && jsonString(gate["mode"]) == "and" &&
+			jsonString(gate["type"]) == "logical" && gate["invert"] == nil && route:
 			var children []map[string]json.RawMessage
 			if bridgeGate || json.Unmarshal(gate["rules"], &children) != nil || len(children) != 2 ||
-				len(children[0]) != 1 || string(children[0]["preferred_by"]) != `"BR"` || !stripPortGate(children[1]) {
+				len(children[0]) != 1 || jsonString(children[0]["preferred_by"]) != "BR" || !stripPortGate(children[1]) {
 				return nil, errors.New("configuration has an unsupported bridge port gate")
 			}
 			bridgeGate = true
@@ -76,7 +78,7 @@ func WithoutPortLimits(raw []byte, desktop bool) ([]byte, error) {
 
 func stripPortGate(gate map[string]json.RawMessage) bool {
 	var children []json.RawMessage
-	if string(gate["mode"]) != `"or"` || string(gate["type"]) != `"logical"` || gate["invert"] != nil ||
+	if jsonString(gate["mode"]) != "or" || jsonString(gate["type"]) != "logical" || gate["invert"] != nil ||
 		json.Unmarshal(gate["rules"], &children) != nil {
 		return false
 	}
@@ -95,9 +97,9 @@ func stripPortGate(gate map[string]json.RawMessage) bool {
 		switch {
 		case string(match["ip_is_private"]) == "true":
 			private = true
-		case string(match["clash_mode"]) == `"direct"`:
+		case jsonString(match["clash_mode"]) == "direct":
 			policy = true
-		case string(match["rule_set"]) == `"geoip-cn"`:
+		case jsonString(match["rule_set"]) == "geoip-cn":
 		default:
 			return false
 		}
@@ -110,7 +112,11 @@ func stripPortGate(gate map[string]json.RawMessage) bool {
 	return true
 }
 
-func portBranchCount(raw json.RawMessage) int {
+func portBranchCount(raw json.RawMessage, depth int) int {
+	if depth > 64 {
+		// Port override only covers shallow, known templates. Reject deeper trees.
+		return 5
+	}
 	if portBranch(raw) != "" {
 		return 1
 	}
@@ -120,14 +126,17 @@ func portBranchCount(raw json.RawMessage) int {
 	}
 	total := 0
 	for _, child := range node.Rules {
-		total += portBranchCount(child)
+		total += portBranchCount(child, depth+1)
+		if total > 4 {
+			break
+		}
 	}
 	return total
 }
 
 func portBranch(raw json.RawMessage) string {
 	var node map[string]json.RawMessage
-	if json.Unmarshal(raw, &node) != nil || len(node) != 3 || string(node["type"]) != `"logical"` || string(node["mode"]) != `"and"` {
+	if json.Unmarshal(raw, &node) != nil || len(node) != 3 || jsonString(node["type"]) != "logical" || jsonString(node["mode"]) != "and" {
 		return ""
 	}
 	var rules []map[string]json.RawMessage

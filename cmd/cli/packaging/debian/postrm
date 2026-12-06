@@ -4,8 +4,18 @@ set -e
 if [ "$1" = remove ] || [ "$1" = purge ]; then
     rm -rf /etc/sing-man /var/lib/sing-man /run/sing-man
     rm -f /var/lock/sm-manager.lock
-    if id sing-man >/dev/null 2>&1; then deluser --system sing-man; fi
-    if getent group sing-man >/dev/null; then delgroup --system sing-man; fi
+    for unit in sing-man sing-man-worker sing-man-core sing-man-core-boot; do
+        rm -f "/etc/systemd/system/multi-user.target.wants/$unit.service"
+    done
+    if command -v deluser >/dev/null && id sing-man >/dev/null 2>&1; then
+        deluser --system sing-man || printf '%s\n' 'Could not remove the sing-man system user.' >&2
+    fi
+    if command -v delgroup >/dev/null && getent group sing-man >/dev/null 2>&1; then
+        delgroup --system sing-man || printf '%s\n' 'Could not remove the sing-man system group.' >&2
+    fi
+    if [ -d /run/systemd/system ]; then
+        systemctl reset-failed sing-man.service sing-man-worker.service sing-man-core.service sing-man-core-boot.service 2>/dev/null || true
+    fi
 fi
 if [ -d /run/systemd/system ]; then
     systemctl daemon-reload

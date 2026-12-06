@@ -28,7 +28,7 @@ check_space() {
 }
 
 github_download() {
-    if download "${relay:+$relay/}$1" "$2" "${3:-180}"; then return 0; fi
+    if download "${relay:+$relay/}$1" "$2" "${3:-180}" "${4:-67108864}"; then return 0; fi
     printf 'Download failed for %s (HTTP %s).\n' "${1##*/}" "${http_status:-000}" >&2
     if [ -n "$relay" ]; then
         printf '%s\n' 'Disable download acceleration to retry directly.' >&2
@@ -68,7 +68,26 @@ if [ "$action" = menu ]; then
 fi
 case "$action" in
     install) ;;
-    uninstall) exec sing-man uninstall ;;
+    uninstall)
+        umask 022
+        if [ -x /usr/bin/sing-man ]; then exec /usr/bin/sing-man uninstall; fi
+        if [ -e /etc/sing-man/core-origin.json ] || [ -L /etc/sing-man/core-origin.json ]; then
+            die 'Restore the Sing Man executable before uninstalling so it can restore the original sing-box configuration.'
+        fi
+        if { [ "$platform" = debian ] && systemctl is-enabled --quiet sing-man-core-boot.service; } ||
+            { [ "$platform" = openwrt ] && [ -x /etc/init.d/sing-man-core-boot ] && /etc/init.d/sing-man-core-boot enabled; }; then
+            die 'Restore the Sing Man executable before uninstalling so it can restore native sing-box startup.'
+        fi
+        if [ "$platform" = debian ]; then
+            dpkg --purge sing-man
+        elif apk info --exists sing-man; then
+            apk del sing-man
+        fi
+        for path in /etc/sing-man "$state" /var/run/sing-man /var/lock/sm-manager.lock; do
+            if [ -e "$path" ] || [ -L "$path" ]; then die "Uninstall did not clear $path."; fi
+        done
+        exit 0
+        ;;
     *) die 'Usage: install-sing-man.sh [install [--direct|--preview]|uninstall]' ;;
 esac
 [ -z "$version" ] || valid_version "$version" || die 'Invalid release version.'
@@ -98,11 +117,11 @@ fi
 if [ "$platform" = openwrt ]; then
     command -v usign >/dev/null || set -- "$@" usign
     command -v flock >/dev/null || set -- "$@" flock
-    [ "$#" -eq 0 ] || { apk update && apk add "$@"; } || die 'Could not prepare installer tools.'
+    [ "$#" -eq 0 ] || (umask 022; apk update && apk add "$@") || die 'Could not prepare installer tools.'
 else
     command -v openssl >/dev/null || set -- "$@" openssl
     command -v flock >/dev/null || set -- "$@" util-linux
-    [ "$#" -eq 0 ] || { apt-get update && DEBIAN_FRONTEND=noninteractive apt-get -y --no-install-recommends install "$@"; } ||
+    [ "$#" -eq 0 ] || (umask 022; apt-get update && DEBIAN_FRONTEND=noninteractive apt-get -y --no-install-recommends install "$@") ||
         die 'Could not prepare installer tools.'
 fi
 
@@ -164,13 +183,26 @@ verify_package "$verified" || die 'Invalid package checksum or size.'
 mkdir -p /var/lock
 exec 9>/var/lock/sm-manager.lock
 flock -n 9 || die 'Another Sing Man operation is in progress.'
+for pending in app.pending core.pending configuration.pending; do
+    [ ! -e "$state/$pending" ] || die 'A Sing Man transaction needs recovery before installation.'
+done
+for target in app core remove-core; do
+    job="$state/update-$target.json"
+    if [ -f "$job" ] && grep -Eq '"state"[[:space:]]*:[[:space:]]*"updating"' "$job"; then
+        die 'A Sing Man update is still in progress.'
+    fi
+done
+restart_webui=''
+if [ -f /etc/sing-man/cli-mode.json ] && grep -Eq '"webUI"[[:space:]]*:[[:space:]]*true' /etc/sing-man/cli-mode.json; then
+    restart_webui=1
+fi
 if [ -f "$saved_key" ]; then
     cmp -s "$tmp/release.pub" "$saved_key" || die 'The installed release key differs.'
 fi
 if [ "$platform" = openwrt ]; then
-    apk add --allow-untrusted --force-reinstall "$verified"
+    (umask 022; apk add --allow-untrusted --force-reinstall "$verified")
 else
-    DEBIAN_FRONTEND=noninteractive apt-get -o Dpkg::Options::=--force-confold -y --no-install-recommends --reinstall install "$verified"
+    (umask 022; DEBIAN_FRONTEND=noninteractive apt-get -o Dpkg::Options::=--force-confold -y --no-install-recommends --reinstall install "$verified")
 fi
 [ "$(sing-man version)" = "Sing Man $release" ] || die 'Installed application version mismatch.'
 mkdir -p "$state"
@@ -184,6 +216,11 @@ cp "$verified" "$cache"
 chmod 0600 "$cache"
 mv "$cache" "$state/app-current.$extension"
 cache=''
+rm -rf -- "$tmp"
 exec 9>&-
 printf 'Installed Sing Man %s\n' "$release"
+umask 022
+if [ -n "$restart_webui" ]; then
+    sing-man restart || die 'Could not restart the WebUI. Run sing-man restart to retry.'
+fi
 if [ -t 0 ]; then sing-man; else sing-man init; fi
