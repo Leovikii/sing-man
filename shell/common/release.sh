@@ -4,7 +4,7 @@ DEFAULT_MIRROR='https://gh-proxy.org'
 die() { printf '%s\n' "$*" >&2; exit 1; }
 download() {
     http_status=$(curl -fsL --proto '=https' --proto-redir '=https' --connect-timeout 8 \
-        --max-time "${3:-180}" -w '%{http_code}' -o "$2" "$1")
+        --max-time "$3" --max-filesize "$4" -w '%{http_code}' -o "$2" "$1")
 }
 
 valid_version() {
@@ -52,8 +52,8 @@ read_manifest() {
 download_manifest() {
     manifest="$tmp/$1.manifest"
     signature="$manifest.sig"
-    github_download "${2:-$base}/$1.manifest" "$manifest" &&
-        github_download "${2:-$base}/$1.manifest.sig" "$signature"
+    github_download "${2:-$base}/$1.manifest" "$manifest" 12 4096 &&
+        github_download "${2:-$base}/$1.manifest.sig" "$signature" 12 4096
 }
 
 verify_package() {

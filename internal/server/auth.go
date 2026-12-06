@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/Leovikii/sing-man/internal/store"
@@ -25,21 +26,49 @@ import (
 const cookieName = "sing-man-session"
 const DefaultBind = "[::]:9091"
 const sessionDuration = 12 * time.Hour
+const rememberedSession = 30 * 24 * time.Hour
 const MaxRequestBody = 32 << 10
 
-type signInForm struct {
+type Credentials struct {
+	Username string `json:"username"`
 	Password string `json:"password"`
+	Remember bool   `json:"remember"`
 }
 
 type Site struct {
 	Bind         string   `json:"bind"`
 	Names        []string `json:"names"`
+	Username     string   `json:"username,omitempty"`
 	Salt         []byte   `json:"salt"`
 	PasswordHash []byte   `json:"passwordHash"`
 	SessionKey   []byte   `json:"sessionKey"`
 }
 
-func Setup(dir, bind, password string, names []string, gid int) error {
+var ErrCredentialsExist = errors.New("WebUI credentials already exist")
+
+// InitializeCredentials is called by the worker while it holds the device lock.
+func InitializeCredentials(file string, credentials Credentials) (Site, error) {
+	site, err := store.Read[Site](file)
+	if err != nil {
+		return Site{}, err
+	}
+	if err := site.Validate(); err != nil {
+		return Site{}, err
+	}
+	if !site.NeedsSetup() {
+		return site, ErrCredentialsExist
+	}
+	if err := site.SetCredentials(credentials); err != nil {
+		return Site{}, err
+	}
+	data, err := json.Marshal(site)
+	if err != nil {
+		return Site{}, err
+	}
+	return site, store.Replace(file, append(data, '\n'))
+}
+
+func Setup(dir, bind string, credentials *Credentials, names []string, gid int) error {
 	if _, err := os.Lstat(filepath.Join(dir, "host.json")); !errors.Is(err, os.ErrNotExist) {
 		if err != nil {
 			return err
@@ -54,8 +83,12 @@ func Setup(dir, bind, password string, names []string, gid int) error {
 		return err
 	}
 	site := Site{Bind: bind, Names: managementNames(host, names, true)}
-	if err := site.ResetPassword(password); err != nil {
-		return err
+	if credentials == nil {
+		site.ClearCredentials()
+	} else {
+		if err := site.SetCredentials(*credentials); err != nil {
+			return err
+		}
 	}
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return err
@@ -190,17 +223,37 @@ func (site *Site) SetListener(bind string, names []string) error {
 	return nil
 }
 
-func (site *Site) ResetPassword(password string) error {
+func validUsername(username string) bool {
+	return username != "" && len(username) <= 64 && utf8.ValidString(username) && strings.IndexFunc(username, func(character rune) bool {
+		return !unicode.IsGraphic(character) || unicode.IsSpace(character)
+	}) < 0
+}
+
+func (site Site) NeedsSetup() bool {
+	return site.Username == "" && len(site.Salt) == 0 && len(site.PasswordHash) == 0
+}
+
+func (site *Site) ClearCredentials() {
+	site.Username, site.Salt, site.PasswordHash = "", nil, nil
+	site.SessionKey = make([]byte, 32)
+	rand.Read(site.SessionKey)
+}
+
+func (site *Site) SetCredentials(credentials Credentials) error {
+	username, password := strings.TrimSpace(credentials.Username), credentials.Password
+	if !validUsername(username) {
+		return errors.New("provide a username of up to 64 bytes without whitespace")
+	}
 	if !utf8.ValidString(password) || utf8.RuneCountInString(password) < 4 {
 		return errors.New("password must contain at least 4 characters")
 	}
-	body, err := json.Marshal(signInForm{Password: password})
+	body, err := json.Marshal(Credentials{Username: username, Password: password, Remember: true})
 	if err != nil || len(body) > MaxRequestBody {
 		return errors.New("password cannot fit in the WebUI sign-in request")
 	}
-	site.Salt, site.SessionKey = make([]byte, 32), make([]byte, 32)
+	site.ClearCredentials()
+	site.Username, site.Salt = username, make([]byte, 32)
 	rand.Read(site.Salt)
-	rand.Read(site.SessionKey)
 	site.PasswordHash = passwordHash(password, site.Salt)
 	return nil
 }
@@ -216,8 +269,21 @@ func passwordHash(password string, salt []byte) []byte {
 func (site Site) acceptsHost(host string) bool {
 	if address, _, err := net.SplitHostPort(host); err == nil {
 		host = address
+	} else if address, ok := strings.CutPrefix(host, "["); ok {
+		if ip, ok := strings.CutSuffix(address, "]"); ok {
+			if parsed, err := netip.ParseAddr(ip); err == nil && parsed.Is6() {
+				host = ip
+			}
+		}
 	}
 	return slicesEqualFold(site.Names, host)
+}
+
+func (site Site) Validate() error {
+	if len(site.SessionKey) < 32 || (!site.NeedsSetup() && (!validUsername(site.Username) || len(site.Salt) != 32 || len(site.PasswordHash) != sha256.Size)) {
+		return errors.New("invalid WebUI credentials; run 'sing-man passwd' over SSH to reset them")
+	}
+	return nil
 }
 
 func slicesEqualFold(names []string, host string) bool {
@@ -230,22 +296,40 @@ func slicesEqualFold(names []string, host string) bool {
 }
 
 func (site Site) token(expires time.Time) string {
+	return site.sessionToken(expires, false)
+}
+
+func (site Site) sessionToken(expires time.Time, remember bool) string {
 	expiry := strconv.FormatInt(expires.Unix(), 10)
+	payload := expiry + "." + strconv.FormatBool(remember)
 	mac := hmac.New(sha256.New, site.SessionKey)
-	mac.Write([]byte(expiry))
-	return expiry + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	mac.Write([]byte(payload))
+	return payload + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
 func (site Site) authorized(r *http.Request) bool {
+	expires, _ := site.session(r)
+	return !expires.IsZero()
+}
+
+func (site Site) session(r *http.Request) (time.Time, bool) {
+	if len(site.SessionKey) < 32 || site.Username == "" {
+		return time.Time{}, false
+	}
 	cookie, err := r.Cookie(cookieName)
 	if err != nil {
-		return false
+		return time.Time{}, false
 	}
-	expiry, _, ok := strings.Cut(cookie.Value, ".")
+	expiry, rest, _ := strings.Cut(cookie.Value, ".")
+	mode, _, ok := strings.Cut(rest, ".")
 	seconds, err := strconv.ParseInt(expiry, 10, 64)
-	if !ok || err != nil {
-		return false
+	if !ok || err != nil || (mode != "true" && mode != "false") {
+		return time.Time{}, false
 	}
 	expires := time.Unix(seconds, 0)
-	return time.Now().Before(expires) && hmac.Equal([]byte(cookie.Value), []byte(site.token(expires)))
+	remember := mode == "true"
+	if !time.Now().Before(expires) || !hmac.Equal([]byte(cookie.Value), []byte(site.sessionToken(expires, remember))) {
+		return time.Time{}, false
+	}
+	return expires, remember
 }

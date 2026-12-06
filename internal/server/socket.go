@@ -14,6 +14,9 @@ type workerListener struct {
 }
 
 func WorkerListener(path string, uid, gid int) (net.Listener, error) {
+	if uid < 0 || gid < 0 {
+		return nil, errors.New("invalid worker socket identity")
+	}
 	if err := os.Chown(filepath.Dir(path), -1, gid); err != nil {
 		return nil, err
 	}

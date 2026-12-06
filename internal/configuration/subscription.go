@@ -17,6 +17,20 @@ import (
 
 const MaxSize = 4 << 20
 
+// Keep special-use, translated, and documentation networks out of public subscriptions.
+var specialSubscriptionNetworks = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("192.0.0.0/24"), netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("192.88.99.0/24"), netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("198.51.100.0/24"), netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("240.0.0.0/4"), netip.MustParsePrefix("::/96"),
+	netip.MustParsePrefix("64:ff9b::/96"), netip.MustParsePrefix("64:ff9b:1::/48"),
+	netip.MustParsePrefix("100::/64"), netip.MustParsePrefix("100:0:0:1::/64"),
+	netip.MustParsePrefix("2001::/23"), netip.MustParsePrefix("2001:db8::/32"),
+	netip.MustParsePrefix("2002::/16"), netip.MustParsePrefix("3fff::/20"),
+	netip.MustParsePrefix("5f00::/16"), netip.MustParsePrefix("fec0::/10"),
+}
+
 func SubscriptionURL(raw string) (*url.URL, error) {
 	address, err := url.Parse(raw)
 	if err != nil || address.Scheme != "https" || address.Hostname() == "" || address.User != nil ||
@@ -28,9 +42,15 @@ func SubscriptionURL(raw string) (*url.URL, error) {
 
 func PublicSubscriptionAddress(address netip.Addr) bool {
 	address = address.Unmap()
-	return address.IsGlobalUnicast() && !address.IsPrivate() &&
-		!netip.MustParsePrefix("100.64.0.0/10").Contains(address) &&
-		!netip.MustParsePrefix("198.18.0.0/15").Contains(address)
+	if !address.IsGlobalUnicast() || address.IsPrivate() || address.Zone() != "" {
+		return false
+	}
+	for _, network := range specialSubscriptionNetworks {
+		if network.Contains(address) {
+			return false
+		}
+	}
+	return true
 }
 
 func DownloadSubscription(ctx context.Context, source string, roots *x509.CertPool, allowedHosts []string) ([]byte, error) {

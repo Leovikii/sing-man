@@ -54,12 +54,61 @@ func launchElevated() error {
 	if err != nil {
 		return err
 	}
-	return shellExecute("runas", executable, "--start-core "+user, 1)
+	id := newID()
+	attributes, err := windowIPCAttributes(user)
+	if err != nil {
+		return err
+	}
+	ready, err := windows.CreateEvent(attributes, 1, 0, windowEvent(user, "elevate-ready-"+id))
+	if ready == 0 {
+		return err
+	}
+	defer windows.CloseHandle(ready)
+	commit, err := windows.CreateEvent(attributes, 1, 0, windowEvent(user, "elevate-commit-"+id))
+	if commit == 0 {
+		return err
+	}
+	defer windows.CloseHandle(commit)
+	if err := shellExecute("runas", executable, "--start-core "+user+" "+id, 1); err != nil {
+		return err
+	}
+	if result, err := windows.WaitForSingleObject(ready, 5000); err != nil || result != windows.WAIT_OBJECT_0 {
+		return errors.New("elevated Sing Man did not confirm startup")
+	}
+	return windows.SetEvent(commit)
+}
+
+func acceptElevatedHandoff(user, id string) error {
+	commit, err := windows.OpenEvent(windows.SYNCHRONIZE, false, windowEvent(user, "elevate-commit-"+id))
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(commit)
+	ready, err := windows.OpenEvent(windows.EVENT_MODIFY_STATE, false, windowEvent(user, "elevate-ready-"+id))
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(ready)
+	if err := windows.SetEvent(ready); err != nil {
+		return err
+	}
+	if result, err := windows.WaitForSingleObject(commit, 5000); err != nil || result != windows.WAIT_OBJECT_0 {
+		return errors.New("the original Sing Man instance did not confirm handoff")
+	}
+	return nil
 }
 
 func windowEvent(user, action string) *uint16 {
 	name, _ := windows.UTF16PtrFromString(`Local\SingMan-` + user + "-" + action)
 	return name
+}
+
+func windowIPCAttributes(user string) (*windows.SecurityAttributes, error) {
+	descriptor, err := windows.SecurityDescriptorFromString("D:P(A;;GA;;;SY)(A;;GA;;;" + user + ")S:(ML;;NW;;;ME)")
+	if err != nil {
+		return nil, err
+	}
+	return &windows.SecurityAttributes{Length: uint32(unsafe.Sizeof(windows.SecurityAttributes{})), SecurityDescriptor: descriptor}, nil
 }
 
 func signalWindow(user, action string) {
@@ -84,41 +133,48 @@ func requestQuit(lock windows.Handle, user string) error {
 	return errors.New("Sing Man is still running")
 }
 
-func monitorWindow(user string, show, quit func()) (func(), error) {
-	showEvent, err := windows.CreateEvent(nil, 0, 0, windowEvent(user, "show"))
+func monitorWindow(user string, attributes *windows.SecurityAttributes, show, quit func()) (func(), error) {
+	showEvent, err := windows.CreateEvent(attributes, 0, 0, windowEvent(user, "show"))
 	if showEvent == 0 {
 		return nil, err
 	}
-	exitEvent, err := windows.CreateEvent(nil, 0, 0, windowEvent(user, "exit"))
+	exitEvent, err := windows.CreateEvent(attributes, 0, 0, windowEvent(user, "exit"))
 	if exitEvent == 0 {
 		windows.CloseHandle(showEvent)
 		return nil, err
 	}
-	done, stopped := make(chan struct{}), make(chan struct{})
+	stopEvent, err := windows.CreateEvent(nil, 1, 0, nil)
+	if stopEvent == 0 {
+		windows.CloseHandle(showEvent)
+		windows.CloseHandle(exitEvent)
+		return nil, err
+	}
+	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
 		defer windows.CloseHandle(showEvent)
 		defer windows.CloseHandle(exitEvent)
 		for {
-			status, err := windows.WaitForMultipleObjects([]windows.Handle{showEvent, exitEvent}, false, 500)
+			status, err := windows.WaitForMultipleObjects([]windows.Handle{stopEvent, showEvent, exitEvent}, false, windows.INFINITE)
 			if err != nil {
 				return
 			}
 			switch status {
-			case windows.WAIT_OBJECT_0:
-				go show()
 			case windows.WAIT_OBJECT_0 + 1:
+				go show()
+			case windows.WAIT_OBJECT_0 + 2:
 				go quit()
 				return
-			}
-			select {
-			case <-done:
-				return
 			default:
+				return
 			}
 		}
 	}()
-	return func() { close(done); <-stopped }, nil
+	return func() {
+		windows.SetEvent(stopEvent)
+		<-stopped
+		windows.CloseHandle(stopEvent)
+	}, nil
 }
 
 func shellExecute(verb, file, args string, show int32) error {
@@ -185,25 +241,44 @@ func (b *Backend) SetWindowTheme(mode string, dark bool) error {
 	}
 	backdrop := int32(2) // DWMSBT_MAINWINDOW
 	result, _, _ = dwmAttribute.Call(uintptr(hwnd), 38, uintptr(unsafe.Pointer(&backdrop)), unsafe.Sizeof(backdrop))
-	if result != 0 {
+	if result != 0 && uint32(result) != 0x80070057 {
 		return fmt.Errorf("native Mica is unavailable: 0x%x", uint32(result))
 	}
 	return nil
 }
 
 func ownsWindowsListener(pid int, listen string) bool {
-	owners := windowsListeners(listen)
+	owners := inspectWindowsListeners(listen, true)
 	return pid > 0 && len(owners) == 1 && owners[0] == uint32(pid)
 }
 
 func windowsListeners(listen string) []uint32 {
+	return inspectWindowsListeners(listen, false)
+}
+
+func inspectWindowsListeners(listen string, includeDualStack bool) []uint32 {
 	host, port, err := net.SplitHostPort(listen)
+	if host == "" {
+		host = "0.0.0.0"
+	}
 	address, ipErr := netip.ParseAddr(host)
 	number, portErr := strconv.ParseUint(port, 10, 16)
 	if err != nil || ipErr != nil || portErr != nil || number == 0 {
 		return nil
 	}
 	address = address.Unmap()
+	owners := windowsListenersForAddress(address, uint16(number), false)
+	if includeDualStack && len(owners) == 0 {
+		if address.Is4() {
+			owners = windowsListenersForAddress(netip.IPv6Unspecified(), uint16(number), true)
+		} else if address.IsUnspecified() {
+			owners = windowsListenersForAddress(netip.IPv4Unspecified(), uint16(number), false)
+		}
+	}
+	return owners
+}
+
+func windowsListenersForAddress(address netip.Addr, port uint16, wildcardOnly bool) []uint32 {
 	family, rowSize := uintptr(windows.AF_INET), 24
 	if address.Is6() {
 		family, rowSize = windows.AF_INET6, 56
@@ -219,7 +294,7 @@ func windowsListeners(listen string) []uint32 {
 		if result != 0 {
 			return nil
 		}
-		return windowsListenerOwners(data, rowSize, address, uint16(number))
+		return listenerOwners(data, rowSize, address, port, wildcardOnly)
 	}
 	return nil
 }
@@ -230,6 +305,10 @@ func matchesWindowsListener(data []byte, rowSize int, address netip.Addr, port u
 }
 
 func windowsListenerOwners(data []byte, rowSize int, address netip.Addr, port uint16) []uint32 {
+	return listenerOwners(data, rowSize, address, port, false)
+}
+
+func listenerOwners(data []byte, rowSize int, address netip.Addr, port uint16, wildcardOnly bool) []uint32 {
 	if len(data) < 4 {
 		return nil
 	}
@@ -245,7 +324,7 @@ func windowsListenerOwners(data []byte, rowSize int, address netip.Addr, port ui
 		if rowSize == 56 {
 			ip, portOffset, stateOffset = netip.AddrFrom16([16]byte(row[:16])), 20, 48
 		}
-		if binary.BigEndian.Uint16(row[portOffset:]) != port || binary.LittleEndian.Uint32(row[stateOffset:]) != 2 ||
+		if binary.BigEndian.Uint16(row[portOffset:]) != port || binary.LittleEndian.Uint32(row[stateOffset:]) != 2 || wildcardOnly && !ip.IsUnspecified() ||
 			(!address.IsUnspecified() && !ip.IsUnspecified() && ip != address) {
 			continue
 		}
@@ -321,6 +400,8 @@ func (b *Backend) enableProxy(ctx context.Context, process *coreProcess, server 
 	return nil
 }
 
+var errSavedProxy = errors.New("could not read saved system proxy settings")
+
 func (b *Backend) restoreProxy() error {
 	path := filepath.Join(b.dir, "proxy.json")
 	data, err := os.ReadFile(path)
@@ -332,7 +413,7 @@ func (b *Backend) restoreProxy() error {
 	}
 	var previous proxyState
 	if err := json.Unmarshal(data, &previous); err != nil || previous.Owned == "" {
-		return errors.New("could not read saved system proxy settings")
+		return errSavedProxy
 	}
 	key, err := registry.OpenKey(registry.CURRENT_USER, b.proxyKey, registry.QUERY_VALUE|registry.SET_VALUE)
 	if err != nil {

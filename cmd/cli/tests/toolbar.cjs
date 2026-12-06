@@ -4,7 +4,236 @@ const http = require('node:http')
 const path = require('node:path')
 const { chromium } = require(path.resolve(process.argv[2]))
 
+async function checkFirstSetup(browser, origin) {
+  const page = await browser.newPage({ locale: 'en-US', reducedMotion: 'reduce' })
+  await page.goto(origin)
+  const name = page.getByRole('textbox', { name: 'Administrator username' })
+  const password = page.getByLabel('Admin password', { exact: true })
+  const confirmation = page.getByLabel('Confirm password', { exact: true })
+  const create = page.getByRole('button', { name: 'Create account' })
+  await create.waitFor()
+  assert.equal(await name.getAttribute('autocomplete'), 'username')
+  assert.equal(await password.getAttribute('autocomplete'), 'new-password')
+  await checkFavicon(page)
+  await name.fill('qa-owner')
+  await password.fill('qa test password')
+  await confirmation.fill('different')
+  assert.equal(await create.isDisabled(), true)
+  await confirmation.fill('qa test password')
+  await create.click()
+  const settings = page.getByRole('button', { name: 'Settings', exact: true })
+  await settings.waitFor()
+  const session = (await page.context().cookies()).find(cookie => cookie.name === 'sing-man-session')
+  assert.ok(session.httpOnly && session.sameSite === 'Strict' && session.expires > Date.now() / 1000 + 29 * 86400)
+  assert.equal(await page.locator('.app-shell').evaluate(el => getComputedStyle(el).animationName), 'none')
+  await settings.click()
+  await page.getByRole('tab', { name: 'Application' }).click()
+  await page.getByRole('button', { name: 'Sign out' }).click()
+  await page.getByRole('button', { name: 'Sign in', exact: true }).waitFor()
+  assert.equal(await password.getAttribute('autocomplete'), 'current-password')
+  assert.equal((await page.context().cookies()).some(cookie => cookie.name === 'sing-man-session'), false)
+  console.log('PASS first browser setup, favicon, remembered session, reduced motion and sign out')
+  await page.close()
+}
+
+async function checkSetupErrors(browser) {
+  const page = await browser.newPage({ locale: 'en-US' })
+  const root = path.resolve('cmd/cli/assets/dist')
+  let setupRequired = true, posts = 0, identityReads = 0
+  await page.route('http://sing-man.test/**', async route => {
+    const pathname = new URL(route.request().url()).pathname
+    if (pathname === '/api/v1/identity') {
+      identityReads++
+      return route.fulfill({ json: { authenticated: false, setupRequired, platform: 'Debian', version: '0.1.0-test.1' } })
+    }
+    if (pathname === '/api/v1/setup') {
+      posts++
+      if (posts === 3) setupRequired = false
+      return route.fulfill({ status: [400, 429, 409][posts - 1] })
+    }
+    if (pathname === '/api/v1/login') {
+      setupRequired = true
+      return route.fulfill({ status: 409 })
+    }
+    return route.fulfill({ path: path.join(root, pathname === '/' ? 'index.html' : pathname.slice(1)) })
+  })
+  await page.goto('http://sing-man.test/')
+  const username = page.getByRole('textbox', { name: 'Administrator username' })
+  const password = page.getByLabel('Admin password', { exact: true })
+  const confirmation = page.getByLabel('Confirm password', { exact: true })
+  await username.fill('owner')
+  await password.fill('abc')
+  await page.getByText('Use at least 4 characters').waitFor()
+  await password.fill('correct password')
+  await confirmation.fill('correct password')
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await confirmation.press('Enter')
+    const error = page.getByText('Could not set up credentials. Check the username and password.')
+    await error.waitFor()
+    assert.equal(await confirmation.evaluate(input => input === document.activeElement), true)
+    assert.equal(await password.inputValue(), 'correct password')
+    assert.equal(identityReads, 1)
+    await confirmation.fill('different')
+    await error.waitFor({ state: 'hidden' })
+    await confirmation.fill('correct password')
+  }
+  await confirmation.press('Enter')
+  await page.getByRole('button', { name: 'Sign in', exact: true }).waitFor()
+  assert.equal(await password.inputValue(), '')
+  assert.equal(await confirmation.count(), 0)
+  assert.equal(identityReads, 2)
+  await password.fill('previous password')
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+  await page.getByRole('button', { name: 'Create account', exact: true }).waitFor()
+  assert.equal(await password.inputValue(), '')
+  assert.equal(await confirmation.count(), 1)
+  assert.equal(identityReads, 3)
+  await page.close()
+  console.log('PASS setup keeps focus on errors and setup/login switch in both directions after a conflict')
+}
+
+async function checkVersionRows(browser) {
+  const states = {
+    idle: ['Check for updates', 'Check for updates'],
+    checking: ['Checking…', 'Checking…'],
+    latest: ['Latest', 'Latest'],
+    available: ['View update 9.9.9', 'Update to 9.9.9'],
+    updating: ['Application download', 'Kernel download'],
+    success: ['Updated', 'Updated'],
+    checkError: ['Retry check', 'Retry check'],
+    installError: ['Retry update', 'Retry update'],
+  }
+  const root = path.resolve('cmd/cli/assets/dist')
+  for (const [state, labels] of Object.entries(states)) {
+    const page = await browser.newPage({ viewport: { width: 1040, height: 720 }, locale: 'en-US' })
+    const update = { state, version: '9.9.9', progress: 36, notes: '[Fixture release notes](https://example.test/notes)' }
+    const snapshot = {
+      status: 'stopped', coreVersion: '1.14.7', appVersion: '0.1.0-test.1',
+      profiles: [], logs: [], settings: {}, canManageProfiles: true, canRemoveCore: true, dashboard: { state: 'disabled' },
+      updates: { app: update, core: update },
+    }
+    let grants = 0
+    if (state === 'idle') {
+      snapshot.status = 'running'
+      snapshot.dashboard = { state: 'ready', url: '/ui/', managed: true }
+      await page.route('http://sing-man-panel.test/**', route => route.fulfill({ contentType: 'text/html', body: '<h1>Panel fixture</h1>' }))
+    }
+    let checks = 0
+    await page.route('http://sing-man.test/**', async route => {
+      const pathname = new URL(route.request().url()).pathname
+      const replies = {
+        '/api/v1/identity': { authenticated: true, platform: 'Debian', version: snapshot.appVersion },
+        '/api/v1/snapshot': snapshot,
+        '/api/v1/preferences': { themeMode: 'system', colorScheme: 'blue', language: 'en' },
+      }
+      if (pathname === '/api/v1/commands') {
+        const command = route.request().postDataJSON()
+        if (command.background) return route.fulfill({ json: { refresh: false } })
+        return route.fulfill({ json: { ...snapshot, notice: { intent: 'success', message: { text: `Fixture notification ${++checks}` } } } })
+      }
+      if (pathname === '/api/v1/dashboard') {
+        assert.equal(route.request().method(), 'POST')
+        assert.equal(new URL(route.request().url()).searchParams.get('path'), '/ui/')
+        grants++
+        return route.fulfill({ json: { url: 'http://sing-man-panel.test/ui/' } })
+      }
+      if (pathname in replies) return route.fulfill({ json: replies[pathname] })
+      return route.fulfill({ path: path.join(root, pathname === '/' ? 'index.html' : pathname.slice(1)) })
+    })
+    await page.goto('http://sing-man.test/')
+    if (state === 'idle') {
+      await checkFavicon(page)
+      const panel = page.locator('iframe[title="sing-box Dashboard"]')
+      await panel.contentFrame().getByText('Panel fixture').waitFor()
+      const original = await panel.elementHandle()
+      await page.locator('.app-provider').evaluate(provider => { provider.dataset.nativeMica = 'windows' })
+      await page.getByRole('button', { name: 'Settings', exact: true }).click()
+      await page.getByRole('tab', { name: 'Logs', exact: true }).click()
+      assert.equal(await page.locator('.service-settings-layer').evaluate(el => getComputedStyle(el).backgroundColor), 'rgba(0, 0, 0, 0)')
+      assert.equal(await page.locator('.service-dashboard').evaluate(el => getComputedStyle(el).visibility), 'hidden')
+      const exit = await page.getByRole('button', { name: 'Back to dashboard', exact: true }).evaluate(button => new Promise(resolve => {
+        const content = document.querySelector('.app-content')
+        const settings = content.querySelector('.service-settings-layer')
+        const dashboard = content.querySelector('.service-dashboard')
+        const visibility = []
+        const observer = new MutationObserver(() => {
+          if (settings.isConnected) {
+            if (settings.inert) visibility.push(getComputedStyle(dashboard).visibility)
+          } else {
+            observer.disconnect()
+            resolve({ during: visibility, after: getComputedStyle(dashboard).visibility })
+          }
+        })
+        observer.observe(content, { attributes: true, childList: true, subtree: true })
+        button.click()
+      }))
+      assert.ok(exit.during.length > 0, 'the settings layer stays mounted during its exit')
+      assert.ok(exit.during.every(value => value === 'hidden'), 'the dashboard stays hidden during the exit')
+      assert.equal(exit.after, 'visible')
+      assert.equal(await panel.evaluate((element, before) => element === before, original), true)
+      assert.equal(grants, 1)
+      console.log('PASS dashboard connects by POST and the iframe survives settings navigation')
+    }
+    if (state === 'available') {
+      const later = page.getByRole('button', { name: 'Later', exact: true })
+      const releaseNotes = page.getByRole('link', { name: 'Fixture release notes', exact: true })
+      await releaseNotes.waitFor()
+      assert.equal(await releaseNotes.getAttribute('target'), '_blank')
+      assert.equal(await releaseNotes.getAttribute('rel'), 'noopener noreferrer')
+      await later.click()
+    }
+    await page.getByRole('button', { name: 'Settings', exact: true }).click()
+    await page.getByRole('tab', { name: 'Application', exact: true }).click()
+    const rows = page.locator('.version-row')
+    await rows.first().waitFor()
+    assert.equal(await rows.count(), 2, state)
+    for (let i = 0; i < 2; i++) {
+      const row = rows.nth(i)
+      assert.equal(await row.locator('.version-details > span:not(.version-announcement):not([hidden])').count(), 0, state)
+      const label = state === 'updating' ? await row.getByRole('progressbar').getAttribute('aria-label') : await row.getByRole('button', { name: labels[i], exact: true }).textContent()
+      assert.equal(label, labels[i], state)
+    }
+    if (state === 'idle') {
+      await page.getByRole('button', { name: 'Check for updates', exact: true }).first().click()
+      const first = page.getByText('Fixture notification 1', { exact: true })
+      await first.waitFor()
+      await first.waitFor({ state: 'hidden', timeout: 6000 })
+      await page.getByRole('button', { name: 'Check for updates', exact: true }).first().click()
+      await page.getByText('Fixture notification 2', { exact: true }).waitFor()
+      console.log('PASS a second notification after the first dismissed itself')
+      const uninstall = page.getByRole('button', { name: 'Uninstall sing-box', exact: true })
+      await uninstall.click()
+      const dialog = page.getByRole('dialog', { name: 'Uninstall sing-box?' })
+      const cancel = dialog.getByRole('button', { name: 'Cancel', exact: true })
+      const control = await cancel.elementHandle()
+      await page.waitForFunction(element => document.activeElement === element, control)
+      await cancel.click()
+      await dialog.waitFor({ state: 'hidden' })
+      const trigger = await uninstall.elementHandle()
+      await page.waitForFunction(element => document.activeElement === element, trigger)
+      console.log('PASS destructive dialog starts on Cancel and restores trigger focus')
+    }
+    await page.close()
+  }
+  console.log('PASS program and kernel version rows across all eight update states')
+}
+
+async function checkFavicon(page) {
+  const [status, body] = await page.locator('link[rel="icon"]').evaluate(async link => {
+    const reply = await fetch(link.href)
+    return [reply.status, await reply.text()]
+  })
+  assert.equal(status, 200)
+  assert.match(body, /<svg\b/)
+}
+
 async function main() {
+  if (process.argv[3]) {
+    const browser = await chromium.launch({ channel: process.platform === 'win32' ? 'msedge' : 'chromium', headless: true })
+    try { await checkFirstSetup(browser, process.argv[3]) }
+    finally { await browser.close() }
+    return
+  }
   const dist = path.resolve('ui/dist')
   const server = http.createServer(async (req, res) => {
     try {
@@ -17,9 +246,10 @@ async function main() {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   let browser
   try {
-    browser = await chromium.launch({ channel: 'msedge', headless: true })
+    browser = await chromium.launch({ channel: process.platform === 'win32' ? 'msedge' : 'chromium', headless: true })
     const page = await browser.newPage({ viewport: { width: 1040, height: 720 }, locale: 'en-US' })
     await page.goto(`http://127.0.0.1:${server.address().port}/`)
+    await checkFavicon(page)
     const panel = page.getByRole('button', { name: 'Control panel', exact: true })
     await panel.click()
     const dialog = page.getByRole('dialog', { name: 'Control panel' })
@@ -48,6 +278,16 @@ async function main() {
     await page.getByRole('button', { name: 'Settings', exact: true }).waitFor()
     console.log('PASS standalone toolbar controls at 1040 and 320 px, overflow at 164 px, and keyboard focus return')
     await page.close()
+    const desktop = await browser.newPage()
+    const guiDist = path.resolve('cmd/gui/frontend/dist')
+    await desktop.route('http://sing-man-gui.test/**', route => {
+      const pathname = new URL(route.request().url()).pathname
+      if (route.request().resourceType() === 'script') return route.abort()
+      return route.fulfill({ path: path.join(guiDist, pathname === '/' ? 'index.html' : pathname.slice(1)) })
+    })
+    await desktop.goto('http://sing-man-gui.test/')
+    await checkFavicon(desktop)
+    await desktop.close()
 
     for (const labels of [
       { locale: 'en-US', settings: 'Settings', override: 'Config override', ports: 'Proxy all ports' },
@@ -90,6 +330,8 @@ async function main() {
       await settingsPage.close()
     }
     console.log('PASS configuration override layout, 320–1040 px, English and Chinese, text scaling and keyboard focus')
+    await checkSetupErrors(browser)
+    await checkVersionRows(browser)
   } finally {
     await browser?.close()
     server.close()

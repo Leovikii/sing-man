@@ -1,10 +1,12 @@
 # 开发规范
 
-`ui/` 维护共享界面及契约。Alpha 8 的目录、构建和验收迁移按下节执行。现有入口及命令见下方的 Alpha 7 实现基线。 [前端设计](UI_DESIGN.md)
+`ui/` 维护共享界面及契约。Alpha 9 沿用 Alpha 8 建立的 Windows GUI、Linux CLI/WebUI 及发布流程。 [前端设计](UI_DESIGN.md)
 
-**当前计划**　[Alpha 8 开发方案](ALPHA_8_PLAN.md) · [Alpha 8 开发进度台账](ALPHA_8_PROGRESS.md)
+**当前计划**　[Alpha 9 开发方案](ALPHA_9_PLAN.md) · [Alpha 9 开发进度台账](ALPHA_9_PROGRESS.md)
 
-## Alpha 8 开发要求
+Alpha 9 的发布验收覆盖干净首装和旧版本完整卸载后重装。Linux 卸载 Alpha 8 后检查并清理遗留的 Sing Man 配置和状态，再安装 Alpha 9 并在 WebUI 设置管理员账号和密码。 [服务端卸载](SERVER.md#update-recover-and-uninstall)
+
+## Alpha 8 开发基线
 
 - 根 Go 模块共用六个后端模块，包含应用软件管理与更新。`cmd/cli` 承载 Debian/OpenWrt 的 CLI 与 WebUI，`cmd/gui` 承载 Windows Wails。共享能力、默认值及动作的变更同步更新 `ui/` 契约、宿主适配器和测试。先完成后端和仓库重构，通过 Debian 与 OpenWrt 的 CLI 验收后再评估 Windows GUI 的具体实现。
 - Debian/OpenWrt 的 CLI 和 WebUI 共用 Go 配置覆盖，只提供端口范围与日志级别，由 WebUI 持久启用状态与模块总开关共同控制。任一开关关闭时，Linux 内核直接读取用户原配置。Windows GUI 由配置覆盖总开关控制可选覆盖，官方 Dashboard 补齐独立生效。Go 依据平台与当前档案原文判定可用项，宿主据此展示，并同步契约和测试。所有自动变更只写入独立的运行配置。订阅请求及重定向使用 `User-Agent: sing-box`。 [配置覆盖方案](ALPHA_8_PLAN.md#配置覆盖)
@@ -39,7 +41,7 @@ Windows 宿主通过原生窗口应用桌面外观。DWM 确认可用时启用 M
 
 优先使用用户已配置的原生 `/dashboard/`，其次使用 Clash `/ui/`。GUI 默认启用官方 Dashboard 补齐，独立于 WebUI 状态与配置覆盖总开关，界面无需单独开关。原配置缺少两种面板且未显式禁用面板时，Go 只在 GUI 的运行配置中追加原生 `api` 服务，绑定 `127.0.0.1` 的可用随机端口并生成随机密钥，启用官方 `/dashboard/`，由 sing-box 下载面板资源。保留原有服务、TLS、配置文件和订阅原文。已有面板配置无法使用时，沿用面板错误状态。独立运行候选通过 `sing-box check` 后交给内核。 [Alpha 7 桌面实现](https://github.com/Leovikii/sing-man/blob/v0.1.0-alpha.7/desktop/src-tauri/src/native_api.rs) · [上游配置](https://sing-box.sagernet.org/configuration/service/api/#dashboard)
 
-确认监听套接字属于当前核心，分别探测页面及 API，显示等待、下载、失败和就绪。设置切换保留 iframe，内核会话变化时重载。Windows 直连归属已核验的用户回环面板。自动补齐的面板及需要代理的已配置面板使用稳定的独立回环来源，通过会话及监听归属校验后，为允许的资源与 API 请求注入认证。代理端口跨应用启动保留，发生端口冲突时重选，连接凭据按本次运行生成。Debian 和 OpenWrt 的 WebUI 通过已登录的会话代理用户配置中显式监听 `127.0.0.1` 的 HTTP 面板。代理限制资源路径、方法及实时连接，WebUI 自身的监听由单独的设置管理。核心停机时配置、日志和维护仍可用。 [上游配置](https://sing-box.sagernet.org/configuration/service/api/#dashboard)
+确认监听套接字属于当前核心，分别探测页面及 API，显示等待、下载、失败和就绪。设置切换保留 iframe，内核会话变化时重载。Windows 直连归属已核验的用户回环面板。其余 Windows 面板使用独立回环来源，代理端口跨应用启动保留，冲突时重选。Debian 和 OpenWrt 的 WebUI 为面板使用同一监听地址上的独立端口，允许在管理网络上访问该端口。管理入口以一次性链接换取独立面板 Cookie，代理在校验监听归属后向内核注入认证。管理 Cookie 和认证头不会转发给内核。Linux 面板上游仍须显式监听 `127.0.0.1`。代理限制资源路径、方法和实时连接。 [上游配置](https://sing-box.sagernet.org/configuration/service/api/#dashboard)
 
 ### 不限端口覆盖
 
@@ -51,7 +53,7 @@ Windows 宿主通过原生窗口应用桌面外观。DWM 确认可用时启用 M
 
 ### Windows
 
-Windows 使用 Wails 宿主。Windows 测试在物理机执行，需人工操作或特定实机环境的验收由用户执行。安装包验收覆盖全新安装、原位替换、数据保留和卸载。实机复验托盘退出、内核进程回收、UAC、系统代理恢复和内嵌面板。设置 `SING_MAN_TEST_CORE` 为已验证的本地 sing-box 可执行文件，可在原生 Go 测试中运行真实内核。
+Windows 使用 Wails 宿主。原生测试覆盖托盘退出、内核进程回收、UAC、系统代理恢复和内嵌面板。设置 `SING_MAN_TEST_CORE` 为已验证的本地 sing-box 可执行文件，可在 Go 测试中运行真实内核。Alpha 9 安装验收可用 `-ReinstallFrom` 传入 Alpha 8 安装包，在干净 Windows 测试账号中验证旧版数据清除和重装。
 
 ```powershell
 pnpm install --frozen-lockfile
@@ -64,7 +66,7 @@ $version = (Get-Content -Raw VERSION).Trim()
 
 #### 安装包
 
-双击 Windows 安装包后立即按每用户默认路径 `%LOCALAPPDATA%\Programs\Sing Man` 安装并显示进度。安装完成后启动 Sing Man 并关闭安装窗口。验收成功流程无需点击、目录固定、原位升级及数据保留。
+双击 Windows 安装包后立即按每用户默认路径 `%LOCALAPPDATA%\Programs\Sing Man` 安装并显示进度。安装完成后启动 Sing Man 并关闭安装窗口。Alpha 9 验收默认目录干净首装及旧版本完整卸载后重装。当前版本的更新功能单独验证登记目录和数据保留。
 
 Windows 安装包不得捆绑 WebView2 运行库或引导程序。NSIS 复用系统已有 WebView2，缺失时从 Microsoft 下载安装并检查注册结果。下载或安装失败时显示联网要求并允许重试。验收已有运行库的断网安装，以及无运行库的联网首装。卸载前等待程序退出以清理内核和代理。交互与静默卸载均完整清除应用数据。原位升级保持现有设置。更新上游 NSIS 模板时保留 MIT / Apache-2.0 许可与版权头。 [Alpha 7 模板](https://github.com/Leovikii/sing-man/blob/v0.1.0-alpha.7/desktop/src-tauri/nsis/installer.nsi) · [上游](https://github.com/tauri-apps/tauri/blob/tauri-bundler-v2.9.4/crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi)
 
@@ -83,7 +85,7 @@ go test ./...
 go vet ./...
 ```
 
-容器检查包和 CLI，虚拟机或设备验证原生服务、升级回滚、管理网访问及固件升级。把测试密码经标准输入交给 `cmd/cli/tests/integration/smoke.sh <http-origin> <expected-version> [OpenWrt|Debian]`，验证登录、健康和管理 API。用独立测试密钥验证有效签名和篡改拒绝。 [签名](#签名)
+容器检查包和 CLI，虚拟机或设备验证原生服务、卸载重装、管理网访问及固件升级。把测试密码经标准输入交给 `cmd/cli/tests/integration/smoke.sh <http-origin> <expected-version> [OpenWrt|Debian] [username]`，验证首次设密或登录、健康和管理 API。用独立测试密钥验证有效签名和篡改拒绝。 [签名](#签名)
 
 ## 服务端
 
@@ -102,10 +104,10 @@ Go 服务端独立完成内核运维。Alpha 8 的脚本仅管理 Sing Man 的�
 ### 配置与设备状态
 
 - `/etc/sing-man/` 保存管理配置和档案原文。事务及回退包存于 OpenWrt 的 `/usr/lib/sing-man/state/` 或 Debian 的 `/var/lib/sing-man/`，socket 与临时调度信息放运行目录。写入检查路径归属，用同文件系统临时文件、`fsync` 和原子改名。
-- SSH 初始化可指定监听地址和端口，默认 HTTP 地址为 `[::]:9091`。「WebUI 管理」菜单支持查状态、启停、分别修改地址或端口，以及重置密码。修改监听经健康检查后提交，失败时恢复旧设置。交互重置密码不回显，自动化从标准输入读取，保存加盐哈希，重置后旧会话失效。 [SSH 用法](SERVER.md#webui-management)
+- SSH 初始化可指定监听地址和端口，默认 HTTP 地址为 `[::]:9091`。首次打开 WebUI 时创建管理员账号和密码。CLI 菜单可修改账号密码或恢复首次设密，两个操作都会让旧会话失效。也可用 `--username NAME --password-stdin` 自动初始化。修改监听经健康检查后提交，失败时恢复旧设置。 [SSH 用法](SERVER.md#webui-management)
 - OpenWrt 使用固件自带的 `jsonfilter` 选择稳定版和预发行，采用系统 `sort` 按版本号排序。联网安装仍用 `curl` 约束 HTTPS 跳转、连接超时和下载超时。仅在缺少验签、并发锁或下载工具时由安装器补齐对应依赖。 [安装器](../shell/installer/main.sh)
 - Linux 自动识别现有 sing-box 软件包、标准路径下的二进制和原生服务。首次 CLI 初始化检查当前更新通道，复用 Go 更新组件原位覆盖安装严格更新的官方包。安装失败从已验证的原包或独立二进制备份回退。无原生服务的独立二进制使用 Sing Man 随包提供的服务。OpenWrt 沿用 UCI 的 `conffile` 和 `workdir`，由 `ubus` 确认状态，日志使用有限容量的 `logread`。查询失败报告状态不可用。
-- 自启与运行状态分别读取，更改自启保留运行状态。OpenWrt 原生启动链接与延迟任务互斥，到期持锁复核，手动停止取消本次延迟任务。卸载应用时恢复原生自启方式。
+- 自启与运行状态分别读取，更改自启保留运行状态。OpenWrt 既有 init 脚本缺少 `sing-box.main` 时，由该脚本控制自启及启停。原生启动链接与延迟任务互斥，关掉自启可保留延迟偏好，卸载应用时恢复原生自启方式。
 - 按档案原文生成候选，通过 `sing-box check` 后持锁复核配置摘要，再原子替换。运行时等新版就绪后提交，失败恢复配置和运行状态。删除当前已生效档案前须停机。
 
 ### 安装、更新与恢复
@@ -113,13 +115,13 @@ Go 服务端独立完成内核运维。Alpha 8 的脚本仅管理 Sing Man 的�
 - 应用包安装前验签。清单绑定产品、版本、平台、架构、文件名、大小和 SHA-256。服务端用原生包管理器安装已校验的内核包及其依赖。 [签名](#签名) · [内核下载与更新](#内核下载与更新)
 - 独立进程持锁更新。预检依赖、磁盘、版本、旧包和配置，写入事务记录后才变更设备。WebUI 刷新后按任务 ID 续读。确认目标版本和核心或管理进程就绪后提交，失败从本地包及配置回退。恢复受阻时保留材料及 SSH 入口。
 - OpenWrt 固件保留清单覆盖配置及凭据。刷机前用 `sysupgrade -l` 检查，刷机后重装包并核对内核来源，确认配置有效后恢复运行。 [设备维护](SERVER.md#update-recover-and-uninstall)
-- Debian 和 OpenWrt 共用 Go 卸载准备，平台包钩子在移除时清理 Sing Man 的配置、凭据、服务、恢复与运行数据。系统 sing-box 按独立的内核生命周期管理。验证原位升级保留应用设置，以及完全卸载后重新进入首装初始化。 [服务端卸载](SERVER.md#update-recover-and-uninstall)
+- Debian 和 OpenWrt 共用 Go 卸载准备，平台包钩子在移除时清理 Sing Man 的配置、凭据、服务、恢复与运行数据。系统 sing-box 按独立的内核生命周期管理。Alpha 9 验收完全卸载后重装并重新设置 WebUI 凭据。 [服务端卸载](SERVER.md#update-recover-and-uninstall)
 
 ## 内核下载与更新
 
 - Windows、Debian 和 OpenWrt 后端调用同一个组件完成 sing-box 的版本发现、附件选择、下载和校验。图形界面、CLI 和 WebUI 安装器的首装和更新都经宿主后端进入该组件。平台适配器负责软件包安装、服务控制和本地恢复。
 - 使用 SagerNet 官方 GitHub Release。默认选择最新稳定版，用户开启内核预览后纳入预发行。按平台和架构匹配官方附件，检查文件名、大小及 GitHub 公布的 SHA-256，校验通过后才交给平台安装。禁止固定首装版本和执行上游安装脚本。
-- Alpha 7 默认直连，允许选择 HTTP CONNECT 或 SOCKS5 代理，也可指定 HTTPS 下载中转。Alpha 8 的实现和验收使用新的二元开关。 [Alpha 8 下载加速](#alpha-8-下载加速)
+- Alpha 8 的实现使用默认开启的二元开关。Alpha 9 的信任链变更见 A9-S1，实施通过后同步更新本节的下载约定。 [Alpha 8 下载加速](#alpha-8-下载加速) · [Alpha 9 信任链方案](ALPHA_9_PLAN.md#1-内核下载信任链与安装包校验)
 - 验收稳定与预览、直连与代理、代理失败、错误架构及摘要不符。Linux 用默认软件包的全新虚拟机验证首装和更新。
 
 ## 脚本开发

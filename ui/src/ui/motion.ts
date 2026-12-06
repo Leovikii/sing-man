@@ -15,8 +15,13 @@ export const BottomSheetMotion = createPresenceComponent({
       { transform: 'translateY(100%)', opacity: 0 },
     ],
     duration: 167,
-    easing: entrance,
+    easing: exit,
   },
+})
+
+export const SettingsMotion = createPresenceComponent({
+  enter: { keyframes: [{ transform: 'translateY(16px)', opacity: 0 }, { transform: 'translateY(0)', opacity: 1 }], duration: 250, easing: entrance },
+  exit: { keyframes: [{ transform: 'translateY(0)', opacity: 1 }, { transform: 'translateY(8px)', opacity: 0 }], duration: 167, easing: exit },
 })
 
 // Official presence owns mounting and reduced motion. Height includes the gap so

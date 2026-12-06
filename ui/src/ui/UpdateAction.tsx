@@ -56,12 +56,12 @@ export function AppUpdateDialog({ open, onOpenChange, version, nextVersion, note
   const changelog = useMemo(() => notes?.trim() ? renderChangelog(notes) : '', [notes])
   return <ProductDialog open={open} onOpenChange={onOpenChange} title={t('Update Sing Man')} closeLabel={t('Close')}
     footer={<div className="update-dialog-actions">
-      <Button appearance="primary" disabled={disabled} onClick={onUpdate}>{t('Update now')}</Button>
       <Button appearance="secondary" onClick={() => onOpenChange(false)}>{t('Later')}</Button>
+      <Button appearance="primary" disabled={disabled} onClick={onUpdate}>{t('Update now')}</Button>
     </div>}>
     <p>{version} → {nextVersion}</p>
     <p>{t('Sing Man will restart after the update.')}</p>
-    {changelog ? <div key={nextVersion} className="update-release-notes" tabIndex={0}>
+    {changelog ? <div key={nextVersion} className="update-release-notes" role="region" aria-label={t('Release notes')} tabIndex={0}>
       <div className="markdown-body" dangerouslySetInnerHTML={{ __html: changelog }} onClick={event => {
         const link = (event.target as Element).closest('a')
         if (!link) return
@@ -99,24 +99,26 @@ export function VersionRow({ label, version, update, unavailableReason, actions 
   const latest = state === 'latest' && !missingKernel
   const working = checking || (state === 'success' && (update?.restartOnSuccess ?? program))
   const failure = state === 'checkError' || state === 'installError'
+  const updated = state === 'success' && !working
   const status = working ? t(checking ? 'Checking…' : 'Restarting…')
     : failure ? t(state === 'checkError' ? 'Update check failed' : missingKernel ? 'Download failed' : 'Update failed')
       : available ? t('Update available')
         : state === 'success' ? t('Updated')
-          : latest ? t('Latest') : unavailableReason ?? ''
-  const actionLabel = working || latest ? status : failure ? t(state === 'checkError' ? 'Retry check' : missingKernel ? 'Retry download' : 'Retry update')
+          : latest ? t('Latest') : ''
+  const actionLabel = working || latest || updated ? status : failure ? t(state === 'checkError' ? 'Retry check' : missingKernel ? 'Retry download' : 'Retry update')
     : remoteVersion ? t(missingKernel ? 'Download {version}' : program ? 'View update {version}' : 'Update to {version}').replace('{version}', () => remoteVersion)
       : missingKernel ? t('Download') : available ? t(program ? 'View update' : 'Update') : t('Check for updates')
   const action = state === 'installError' ? update?.onRetry
     : state !== 'checkError' && (available || missingKernel) ? update?.onUpdate : update?.onCheck
-  const checkButton = checking || latest || (!missingKernel && !available && !working && !failure)
-  const checkAgain = latest ? t('Check again') : undefined
+  const checkButton = working || latest || (!missingKernel && !available && !failure)
+  const checkAgain = latest || updated ? t('Check again') : undefined
   return <div className="setting-row version-row">
     <div className="version-details" id={statusId}>
       <div className="version-summary"><span className="setting-label">{label}</span><span>{version ?? '—'}</span></div>
-      <span className={!status || working || latest || remoteVersion || failure ? 'version-announcement' : undefined} role={failure ? undefined : 'status'}>
+      <span className="version-announcement" role={failure ? undefined : 'status'}>
         {status}{remoteVersion && ` · ${remoteVersion}`}
       </span>
+      {unavailableReason && !update && <span>{unavailableReason}</span>}
       {checkAgain && <span id={`${statusId}-check`} hidden>{checkAgain}</span>}
     </div>
     {(update || actions) && <div className="version-action">

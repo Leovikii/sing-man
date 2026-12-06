@@ -4,10 +4,17 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"net/netip"
 	"strconv"
 )
 
 type inbound map[string]json.RawMessage
+
+func jsonString(raw json.RawMessage) string {
+	var value string
+	_ = json.Unmarshal(raw, &value)
+	return value
+}
 
 func desktopInboundTypes(raw []byte) (map[string]json.RawMessage, []inbound, int, int, error) {
 	var top map[string]json.RawMessage
@@ -17,13 +24,13 @@ func desktopInboundTypes(raw []byte) (map[string]json.RawMessage, []inbound, int
 	}
 	proxy, tun := -1, -1
 	for i, in := range inbounds {
-		switch string(in["type"]) {
-		case `"mixed"`, `"http"`:
+		switch jsonString(in["type"]) {
+		case "mixed", "http":
 			if proxy >= 0 {
 				return nil, nil, -1, -1, errors.New("configuration has multiple proxy inbounds")
 			}
 			proxy = i
-		case `"tun"`:
+		case "tun":
 			if tun >= 0 {
 				return nil, nil, -1, -1, errors.New("configuration has multiple TUN inbounds")
 			}
@@ -121,30 +128,34 @@ func WindowsCoreConfig(raw []byte) (candidate []byte, elevate bool, proxy string
 		return nil, false, "", errors.New("invalid inbound or outbound list")
 	}
 	for _, outbound := range outbounds {
-		elevate = elevate || string(outbound["type"]) == `"bridge"`
+		elevate = elevate || jsonString(outbound["type"]) == "bridge"
 	}
 	for _, in := range inbounds {
-		elevate = elevate || string(in["type"]) == `"tun"`
+		kind := jsonString(in["type"])
+		elevate = elevate || kind == "tun"
 		if string(in["set_system_proxy"]) != "true" {
 			continue
 		}
 		var port uint16
 		var listen string
-		kind := string(in["type"])
-		if proxy != "" || (kind != `"mixed"` && kind != `"http"`) || json.Unmarshal(in["listen_port"], &port) != nil || port == 0 {
+		if proxy != "" || (kind != "mixed" && kind != "http") || json.Unmarshal(in["listen_port"], &port) != nil || port == 0 {
 			return nil, false, "", errors.New("system proxy requires one HTTP or mixed inbound with a valid port")
 		}
 		if in["listen"] != nil && json.Unmarshal(in["listen"], &listen) != nil {
 			return nil, false, "", errors.New("invalid system proxy listener")
 		}
-		switch listen {
-		case "", "0.0.0.0":
+		if listen == "" {
 			listen = "127.0.0.1"
-		case "::":
-			listen = "::1"
 		}
-		if net.ParseIP(listen) == nil {
+		ip, err := netip.ParseAddr(listen)
+		if err != nil || ip.Zone() != "" {
 			return nil, false, "", errors.New("system proxy listener must be an IP address")
+		}
+		if ip.IsUnspecified() {
+			listen = "::1"
+			if ip.Is4() {
+				listen = "127.0.0.1"
+			}
 		}
 		proxy = net.JoinHostPort(listen, strconv.Itoa(int(port)))
 		delete(in, "set_system_proxy")

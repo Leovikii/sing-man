@@ -25,6 +25,7 @@ import (
 
 var preferencesFile = filepath.Join(manager.ConfigDir, "preferences.json")
 var errMenuSelection = errors.New("menu selection complete")
+var errMenuUninstalled = errors.New("Sing Man was uninstalled")
 var menuChinese = func() map[string]string {
 	var glossary map[string]string
 	if err := json.Unmarshal(shared.ManagementChinese, &glossary); err != nil {
@@ -109,7 +110,7 @@ func (c console) menu(title, back string, items func() []menuItem) error {
 			if errors.Is(err, errMenuSelection) {
 				return nil
 			}
-			if errors.Is(err, io.EOF) {
+			if errors.Is(err, io.EOF) || errors.Is(err, errMenuUninstalled) {
 				return err
 			}
 			fmt.Fprintln(os.Stderr, err)
@@ -175,7 +176,7 @@ func (c console) mainMenu() error {
 			{currentValue("Language", language), c.languageMenu},
 		}
 	})
-	if errors.Is(err, io.EOF) {
+	if errors.Is(err, io.EOF) || errors.Is(err, errMenuUninstalled) {
 		return nil
 	}
 	return err
@@ -260,7 +261,12 @@ func (c console) programMenu() error {
 			{"Install update", c.confirm(updateMenuAction("installUpdate", "app"))},
 			{"Update status", cliAction("update-status", "app")},
 			{currentValue("Include Sing Man prereleases", toggleValue(preview, nil)), c.chooseSetting("Include Sing Man prereleases", preview, manager.Command{Kind: "setUpdatePreview", Target: "app"})},
-			{"Uninstall Sing Man", c.confirm(cliAction("uninstall"))},
+			{"Uninstall Sing Man", c.confirm(func() error {
+				if err := run([]string{"uninstall"}); err != nil {
+					return err
+				}
+				return errMenuUninstalled
+			})},
 		}
 	})
 }
@@ -270,6 +276,15 @@ func (c console) kernelMenu() error {
 		preview, direct := manager.UpdateOptions("core")
 		state, err := manager.LocalState()
 		boot := state.Boot != nil && *state.Boot
+		delay := state.Delayed
+		core, coreErr := platform.Read(context.Background())
+		if coreErr == nil && core.Version != "" {
+			delayed, delayErr := platform.CoreBootDelayed(context.Background())
+			coreErr = delayErr
+			boot = core.Boot || delayed
+			delay = state.StartupDelay(core.Boot, delayed)
+		}
+		err = errors.Join(err, coreErr)
 		return []menuItem{
 			{"Install sing-box", updateMenuAction("installUpdate", "core")},
 			{"Start", cliAction("core", "start")}, {"Stop", cliAction("core", "stop")}, {"Restart", cliAction("core", "restart")},
@@ -278,7 +293,7 @@ func (c console) kernelMenu() error {
 			{"Install update", c.confirm(updateMenuAction("installUpdate", "core"))},
 			{"Uninstall sing-box", c.confirm(cliCommand(manager.Command{Kind: "removeCore"}))},
 			{currentValue("Run at startup", toggleValue(boot, err)), c.chooseSetting("Run at startup", boot, manager.Command{Kind: "saveSettings", Value: "boot"})},
-			{currentValue("Startup delay", toggleValue(state.Delayed, err)), c.chooseSetting("Startup delay", state.Delayed, manager.Command{Kind: "saveSettings", Value: "delay"})},
+			{currentValue("Startup delay", toggleValue(delay, err)), c.chooseSetting("Startup delay", delay, manager.Command{Kind: "saveSettings", Value: "delay"})},
 			{currentValue("Download acceleration", toggleValue(!direct, nil)), c.chooseSetting("Download acceleration", !direct, manager.Command{Kind: "setCoreDirect"})},
 			{currentValue("Include sing-box prereleases", toggleValue(preview, nil)), c.chooseSetting("Include sing-box prereleases", preview, manager.Command{Kind: "setUpdatePreview", Target: "core"})},
 			{"Update status", cliAction("update-status", "core")},
@@ -436,6 +451,11 @@ func (c console) webUIMenu() error {
 		if err != nil {
 			host, port = "Could not read status", "Could not read status"
 		}
+		site, _ := store.Read[server.Site](filepath.Join(manager.ConfigDir, "host.json"))
+		credentialStatus := site.Username
+		if credentialStatus == "" {
+			credentialStatus = menuTranslation()("First-time setup required")
+		}
 		return []menuItem{
 			{currentValue("Service status", toggleValue(healthy, serviceErr)), func() error {
 				fmt.Println(currentWebUIBind())
@@ -453,14 +473,19 @@ func (c console) webUIMenu() error {
 			{"Enable WebUI", cliAction("init", "--webui=true")}, {"Disable WebUI", cliAction("init", "--webui=false")},
 			{currentValue("Listen address", host), func() error { return c.editListener(true) }},
 			{currentValue("Listen port", port), func() error { return c.editListener(false) }},
-			{"Reset WebUI password", func() error {
+			{currentValue("Change WebUI credentials", credentialStatus), func() error {
+				username, err := c.text(menuTranslation()("Administrator username (Enter to keep current): "))
+				if err != nil {
+					return err
+				}
 				terminal, _ := unix.IoctlGetTermios(int(os.Stdin.Fd()), unix.TCGETS)
 				password, err := promptPassword(c.input, terminal)
 				if err != nil {
 					return err
 				}
-				return resetWebUIPassword(password)
+				return changeWebUICredentials(strings.TrimSpace(username), password)
 			}},
+			{"Reset WebUI credentials", c.confirm(resetWebUICredentials)},
 		}
 	})
 }

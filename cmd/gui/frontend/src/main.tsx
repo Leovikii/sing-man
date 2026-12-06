@@ -29,6 +29,7 @@ const client: FrontendHost = {
   read: signal => checked(signal, () => call('Snapshot')),
   execute: (command, signal) => checked(signal, () => call('Execute', command)),
   takeUpdateRollback: () => call('TakeUpdateRollback'),
+  connectDashboard: () => call('DashboardURL'),
   readConfiguration: (id, signal) => checked(signal, () => call('Configuration', id ?? '')),
   loopbackExemptions: {
     read: () => call('UWPApps'),
@@ -37,11 +38,9 @@ const client: FrontendHost = {
   subscribe: invalidate => {
     const stop = runtime.Events.On('sing-man:snapshot', invalidate)
     const timer = window.setInterval(() => { if (!document.hidden) invalidate() }, 3000)
-    document.addEventListener('visibilitychange', invalidate)
     return () => {
       stop()
       window.clearInterval(timer)
-      document.removeEventListener('visibilitychange', invalidate)
     }
   },
   windowControls: {

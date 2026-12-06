@@ -79,7 +79,7 @@ func PanelAction(ctx context.Context, action string) error {
 		return fmt.Errorf("unsupported panel action %q", action)
 	}
 	if Debian() {
-		if action == "stop" || action == "restart" {
+		if action == "stop" || action == "restart" || action == "disable" {
 			_, err := Run(ctx, "/usr/bin/systemctl", action, panelUnit+".service", workerUnit+".service")
 			return err
 		}
@@ -95,21 +95,26 @@ func PanelAction(ctx context.Context, action string) error {
 	if action == "stop" || action == "disable" {
 		units = [2]string{panelUnit, workerUnit}
 	}
+	var result error
 	for _, unit := range units {
 		if action == "start" || action == "stop" {
 			pid, registered, err := openwrt.ServiceState(ctx, unit)
-			if err != nil {
+			if err != nil && action == "start" {
 				return err
 			}
-			if (action == "start" && pid != 0) || (action == "stop" && !registered) {
+			if err == nil && ((action == "start" && pid != 0) || (action == "stop" && !registered)) {
 				continue
 			}
 		}
 		if err := Service(ctx, unit, action); err != nil {
-			return fmt.Errorf("%s %s: %w", action, unit, err)
+			err = fmt.Errorf("%s %s: %w", action, unit, err)
+			if action != "stop" && action != "disable" {
+				return err
+			}
+			result = errors.Join(result, err)
 		}
 	}
-	return nil
+	return result
 }
 
 func StopCoreBoot(ctx context.Context) error {
@@ -120,15 +125,11 @@ func DisableCoreHelper(ctx context.Context, unit string) error {
 	running := true
 	if !Debian() {
 		_, registered, err := openwrt.ServiceState(ctx, unit)
-		if err != nil {
-			return err
-		}
-		running = registered
+		running = err != nil || registered
 	}
+	var stopErr error
 	if running {
-		if err := Service(ctx, unit, "stop"); err != nil {
-			return err
-		}
+		stopErr = Service(ctx, unit, "stop")
 	}
-	return Service(ctx, unit, "disable")
+	return errors.Join(stopErr, Service(ctx, unit, "disable"))
 }

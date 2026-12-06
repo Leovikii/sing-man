@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -104,8 +105,12 @@ func releaseClient(extra []byte) (*http.Client, error) {
 		return nil, errors.New("invalid local release CA")
 	}
 	return &http.Client{
-		Timeout:   70 * time.Second,
-		Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}},
+		Transport: &http.Transport{
+			TLSClientConfig:       &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
+			DialContext:           (&net.Dialer{Timeout: 8 * time.Second}).DialContext,
+			TLSHandshakeTimeout:   8 * time.Second,
+			ResponseHeaderTimeout: 15 * time.Second,
+		},
 		CheckRedirect: func(request *http.Request, via []*http.Request) error {
 			if request.URL.Scheme != "https" || len(via) >= 6 {
 				return errors.New("release redirect rejected")
@@ -168,37 +173,40 @@ type releaseCandidate struct {
 	Tag        string `json:"tag_name"`
 	Draft      bool   `json:"draft"`
 	Prerelease bool   `json:"prerelease"`
+	Body       string `json:"body"`
 }
 
-func selectReleaseVersion(releases []releaseCandidate, preview bool) string {
-	best := ""
+func selectRelease(releases []releaseCandidate, preview bool) releaseCandidate {
+	var best releaseCandidate
 	for _, item := range releases {
 		version, ok := strings.CutPrefix(item.Tag, "v")
 		if !ok || !ValidVersion(version) || item.Draft || (!preview && (item.Prerelease || strings.Contains(version, "-"))) {
 			continue
 		}
-		if best == "" || Compare(version, best) > 0 {
-			best = version
+		if best.Tag == "" || Compare(version, strings.TrimPrefix(best.Tag, "v")) > 0 {
+			best = item
 		}
 	}
 	return best
 }
 
-func releaseBase(ctx context.Context, client *http.Client, expected, mirror string, source *string, preview bool) (string, error) {
+func releaseBase(ctx context.Context, client *http.Client, expected, mirror string, source *string, preview bool) (string, string, error) {
+	if mirror != "" && !validUpdateMirror(mirror) {
+		return "", "", errors.New("invalid release mirror")
+	}
 	if source != nil && mirror == "" {
 		if !validUpdateMirror(*source) {
-			return "", errors.New("invalid release source")
+			return "", "", errors.New("invalid release source")
 		}
-		return strings.TrimRight(*source, "/") + "/", nil
+		return strings.TrimRight(*source, "/") + "/", "", nil
+	}
+	prefix := ""
+	if mirror != "" {
+		prefix = strings.TrimRight(mirror, "/") + "/"
 	}
 	if expected != "" {
-		base := releaseRepository + "v" + expected + "/"
-		if mirror != "" {
-			base = strings.TrimRight(mirror, "/") + "/" + base
-		}
-		return base, nil
+		return prefix + releaseRepository + "v" + expected + "/", "", nil
 	}
-
 	endpoint := releaseAPI + "/latest"
 	if preview {
 		endpoint = releaseAPI + "?per_page=20"
@@ -207,7 +215,7 @@ func releaseBase(ctx context.Context, client *http.Client, expected, mirror stri
 	lookup, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	if err := releaseRead(lookup, client, endpoint, 2<<20, &data); err != nil {
-		return "", err
+		return "", "", err
 	}
 	var releases []releaseCandidate
 	var err error
@@ -218,16 +226,18 @@ func releaseBase(ctx context.Context, client *http.Client, expected, mirror stri
 		err = json.Unmarshal([]byte(data.String()), &releases[0])
 	}
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	best := selectReleaseVersion(releases, preview)
-	if best == "" {
-		return "", errors.New("no Sing Man release is available")
+	best := selectRelease(releases, preview)
+	if best.Tag == "" {
+		return "", "", errors.New("no Sing Man release is available")
 	}
-	return releaseRepository + "v" + best + "/", nil
+	return prefix + releaseRepository + best.Tag + "/", strings.TrimSpace(best.Body), nil
 }
 
 func Fetch(ctx context.Context, target Target, current, expected, mirror, directory string) (Release, error) {
+	ctx, cancel := context.WithTimeout(ctx, 70*time.Second)
+	defer cancel()
 	if !archRE.MatchString(target.Arch) || target.BaseAsset == "" || target.Extension == "" {
 		return Release{}, errors.New("unknown package target")
 	}
@@ -239,7 +249,7 @@ func Fetch(ctx context.Context, target Target, current, expected, mirror, direct
 		return Release{}, err
 	}
 	defer client.CloseIdleConnections()
-	base, err := releaseBase(ctx, client, expected, mirror, target.Source, target.Preview)
+	base, notes, err := releaseBase(ctx, client, expected, mirror, target.Source, target.Preview)
 	if err != nil {
 		return Release{}, err
 	}
@@ -273,45 +283,40 @@ func Fetch(ctx context.Context, target Target, current, expected, mirror, direct
 	if err != nil {
 		return Release{}, err
 	}
-	record := Release{Manifest: manifest, Base: base, client: client}
+	record := Release{Manifest: manifest, Base: base, Notes: notes, client: client}
 	if (expected != "" && record.Version != expected) || (tag != "" && tag != "v"+record.Version) {
 		return Release{}, errors.New("unexpected signed release version")
-	}
-	if expected == "" && tag != "" {
-		var notes strings.Builder
-		if releaseRead(ctx, client, releaseAPI+"/tags/"+tag, 2<<20, &notes) == nil {
-			var details struct {
-				releaseCandidate
-				Body string `json:"body"`
-			}
-			if json.Unmarshal([]byte(notes.String()), &details) == nil && details.Tag == tag && !details.Draft {
-				record.Notes = strings.TrimSpace(details.Body)
-			}
-		}
 	}
 	return record, nil
 }
 
-func (record Release) Download(ctx context.Context, name string, progress io.Writer) error {
+func (record Release) Download(ctx context.Context, name string, progress io.Writer) (err error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
 	defer record.client.CloseIdleConnections()
-	if err := releaseDownload(ctx, record.client, record.Base+record.Asset, name, record.Size, progress); err != nil {
-		return err
-	}
-	info, err := os.Stat(name)
-	if err != nil || info.Size() != record.Size {
-		return errors.New("package size mismatch")
-	}
-	file, err := os.Open(name)
+	file, err := os.OpenFile(name, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
-	defer file.Close()
+	defer func() {
+		err = errors.Join(err, file.Close())
+		if err != nil {
+			err = errors.Join(err, os.Remove(name))
+		}
+	}()
 	digest := sha256.New()
-	if _, err := io.Copy(digest, file); err != nil {
+	output := io.MultiWriter(file, digest)
+	if progress != nil {
+		output = io.MultiWriter(output, progress)
+	}
+	if err := releaseRead(ctx, record.client, record.Base+record.Asset, record.Size, output); err != nil {
 		return err
+	}
+	if size, err := file.Seek(0, io.SeekCurrent); err != nil || size != record.Size {
+		return errors.New("package size mismatch")
 	}
 	if hex.EncodeToString(digest.Sum(nil)) != record.SHA256 {
 		return errors.New("package checksum mismatch")
 	}
-	return nil
+	return file.Sync()
 }

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -88,24 +89,32 @@ func selectDashboard(core platform.Core) (dashboard.Endpoint, string) {
 }
 
 func (m Manager) proxyDashboard(w http.ResponseWriter, r *http.Request) {
-	pid, err := platform.Status(r.Context())
-	if err != nil || pid == 0 {
+	if !dashboard.ValidRequestPath(r.URL) {
 		http.NotFound(w, r)
 		return
 	}
-	config, _, err := platform.ConfigPaths(r.Context())
-	if err != nil {
+	pid, config, err := platform.DashboardTarget(r.Context())
+	if err != nil || pid == 0 {
+		m.panelProxy.Get("", dashboard.Endpoint{})
 		http.NotFound(w, r)
 		return
 	}
 	endpoint, state := selectDashboard(platform.Core{Config: config, PID: pid})
 	if state != "ready" || !dashboard.AllowedPath(endpoint.Path, r.Method, r.URL.Path) {
+		if state != "ready" {
+			m.panelProxy.Get("", dashboard.Endpoint{})
+		}
 		http.NotFound(w, r)
 		return
 	}
-	proxy := dashboard.Proxy(endpoint)
-	defer proxy.Transport.(*http.Transport).CloseIdleConnections()
-	proxy.ServeHTTP(w, r)
+	// Start time distinguishes a reused PID from the previously checked process.
+	info, err := os.ReadFile(platform.ProcPath(pid, "stat"))
+	fields := strings.Fields(string(info[strings.LastIndexByte(string(info), ')')+1:]))
+	if err != nil || len(fields) <= 19 {
+		http.NotFound(w, r)
+		return
+	}
+	m.panelProxy.Get(strconv.Itoa(pid)+":"+fields[19], endpoint).ServeHTTP(w, r)
 }
 
 func dashboardStatus(wait *dashboard.Wait, ctx context.Context, core platform.Core, logs []string) map[string]any {
@@ -123,5 +132,10 @@ func dashboardStatus(wait *dashboard.Wait, ctx context.Context, core platform.Co
 	transport := &http.Transport{}
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport, Timeout: 500 * time.Millisecond, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	return wait.Progress(core.PID, now, dashboard.Probe(ctx, client, endpoint, core.PID, logs))
+	result := dashboard.Probe(ctx, client, endpoint, core.PID, logs)
+	if result["state"] == "ready" {
+		result["managed"] = true
+		result["canOpenInBrowser"] = true
+	}
+	return wait.Progress(core.PID, now, result)
 }

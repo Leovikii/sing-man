@@ -2,14 +2,14 @@ import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, typ
 import {
   Dialog, DialogBody, DialogContent, DialogSurface, DialogTitle, DialogTrigger,
   Menu, MenuItem, MenuList, MenuPopover, MenuTrigger, MessageBar, MessageBarBody, Popover, PopoverSurface, PopoverTrigger,
-  Radio, RadioGroup, Spinner, Switch, Tab, TabList, Toast, ToastBody, Toaster, ToastTitle, Tooltip, useEventCallback, useToastController,
+  Radio, RadioGroup, Spinner, Switch, Tab, TabList, Toast, ToastBody, Toaster, ToastTitle, useEventCallback, useToastController,
 } from '@fluentui/react-components'
-import { Button } from './Button'
+import { Button, IconButton } from './Button'
 import { ArrowClockwise16Regular, ArrowLeft16Regular, Dismiss16Regular, DocumentSettings16Regular, MoreHorizontal16Regular, Settings16Regular } from '@fluentui/react-icons'
 import './service-shell.css'
 import { SettingsSwitch } from './SettingsLayout'
 import { useLanguage } from './LanguageProvider'
-import { BottomSheetMotion } from './motion'
+import { BottomSheetMotion, SettingsMotion } from './motion'
 import { ProfileActions, ProfileAddButton, ProfilePicker, type ConfigurationAction, type ProfileAction, type ProfileUpdate } from './ProfileConfiguration'
 import { WindowTitleBar } from './WindowTitleBar'
 import { useVisualViewport } from './useVisualViewport'
@@ -36,15 +36,22 @@ export function ServiceWindow({ controls, caption, dashboard, tab, onTab, settin
   announceProfileUpdate?: boolean
   children?: ReactNode
 }) {
+  const lastTab = useRef<SettingsTab>('profiles')
+  useLayoutEffect(() => { if (tab) lastTab.current = tab }, [tab])
+  const visibleTab = tab ?? lastTab.current
   return <div className="app-shell">
     <WindowTitleBar><ServiceControls {...controls} onSettings={onTab} />{caption}</WindowTitleBar>
     <ProfileUpdateAnnouncement state={announceProfileUpdate ? controls.profileUpdate.state : 'idle'} running={controls.running}
       announceFailure={tab !== 'profiles' && notification?.intent !== 'error'} />
     <main className="app-content" aria-label="Sing Man">
       {dashboard}
-      {tab && <SettingsWorkspace view={tab} onTab={onTab} onBack={() => onTab(null)} notice={settingsNotice}>
-        {settingsContent(tab)}
-      </SettingsWorkspace>}
+      <SettingsMotion visible={tab !== null} unmountOnExit>
+        <div className="service-settings-layer" inert={!tab} aria-hidden={!tab || undefined}>
+          <SettingsWorkspace view={visibleTab} onTab={onTab} onBack={() => onTab(null)} notice={settingsNotice}>
+            {settingsContent(visibleTab)}
+          </SettingsWorkspace>
+        </div>
+      </SettingsMotion>
     </main>
     <ServiceNotification notification={notification} />
     {children}
@@ -65,7 +72,8 @@ function ServiceNotification({ notification }: { notification?: { message: strin
   const id = useRef<string | null>(null)
   const sequence = useRef(0)
   const { dispatchToast, updateToast, dismissToast } = useToastController(toasterId)
-  const { message, intent, timeout, onDismiss } = notification ?? {}
+  const { message, intent, timeout } = notification ?? {}
+  const onDismiss = useEventCallback(() => notification?.onDismiss())
   useEffect(() => {
     if (!message || !intent) {
       if (id.current) dismissToast(id.current)
@@ -81,7 +89,7 @@ function ServiceNotification({ notification }: { notification?: { message: strin
       <ToastBody className="app-toast-body" tabIndex={0} aria-label={intent === 'error' ? t('Error details') : undefined}>{t(message)}</ToastBody>
     </Toast>
     const options = { intent, timeout: timeout ?? (intent === 'error' ? -1 : 3000),
-      onStatusChange: timeout === undefined ? undefined : (_, data) => {
+      onStatusChange: (_, data) => {
         if (data.status === 'dismissed' && data.toastId === id.current) {
           id.current = null
           onDismiss?.()
@@ -171,6 +179,8 @@ export function ServiceControls({ running, busy, powerBusy = busy, pendingMode, 
   const [narrow, setNarrow] = useState(() => window.matchMedia('(max-width: 640px)').matches)
   const [toolLayout, setToolLayout] = useState<'full' | 'no-status' | 'menu'>('full')
   const compact = toolLayout === 'menu'
+  const compactLayout = useRef(compact)
+  useLayoutEffect(() => { compactLayout.current = compact }, [compact])
   const tools = useRef<HTMLDivElement>(null)
   const powerSwitch = useRef<HTMLDivElement>(null)
   const powerStatus = useRef<HTMLSpanElement>(null)
@@ -211,7 +221,7 @@ export function ServiceControls({ running, busy, powerBusy = busy, pendingMode, 
         + parseFloat(style.paddingInlineStart) + parseFloat(style.paddingInlineEnd)
       const full = bare + label.getBoundingClientRect().width + parseFloat(getComputedStyle(powerRow).columnGap)
       const next = available >= full ? 'full' : available >= bare ? 'no-status' : 'menu'
-      if ((next === 'menu') !== compact) {
+      if ((next === 'menu') !== compactLayout.current) {
         if (document.activeElement === gear.current) restoreToolFocus.current = 'panel'
         if (document.activeElement === settingsButton.current) restoreToolFocus.current = 'settings'
       }
@@ -221,7 +231,7 @@ export function ServiceControls({ running, busy, powerBusy = busy, pendingMode, 
     const observer = new ResizeObserver(measure)
     for (const element of [group, title, label, power, command]) observer.observe(element)
     return () => observer.disconnect()
-  }, [compact, status])
+  }, [])
   useLayoutEffect(() => {
     if (!restoreToolFocus.current) return
     const target = !compact && restoreToolFocus.current === 'settings' ? settingsButton.current : gear.current
@@ -300,17 +310,17 @@ export function ServiceControls({ running, busy, powerBusy = busy, pendingMode, 
   }, [quickChangePending, running])
   const shownRunning = quickChangePending ? runningBeforeChange.current : running
   const trigger = (
-    <Button ref={gear} appearance="subtle" className="ui-icon-button service-tool" icon={<DocumentSettings16Regular />} aria-label={t('Control panel')}
-      aria-expanded={visible} title={t('Control panel')} />
+    <IconButton ref={gear} appearance="subtle" className="service-tool" icon={<DocumentSettings16Regular />} label={t('Control panel')}
+      aria-expanded={visible} />
   )
   const updateDescription = updateAvailable ? titleId + '-update' : undefined
   const updateDot = updateAvailable && <span className="service-update-dot" aria-hidden="true" />
-  const settings = <Button ref={settingsButton} appearance="subtle" className="ui-icon-button service-tool" icon={<Settings16Regular />} aria-label={t('Settings')}
-    aria-describedby={updateDescription} title={t('Settings')} onClick={openSettings}>{updateDot}</Button>
+  const settings = <IconButton ref={settingsButton} appearance="subtle" className="service-tool" icon={<Settings16Regular />} label={t('Settings')}
+    aria-describedby={updateDescription} onClick={openSettings}>{updateDot}</IconButton>
   const more = <Menu>
     <MenuTrigger disableButtonEnhancement>
-      <Button ref={gear} appearance="subtle" className="ui-icon-button service-tool" icon={<MoreHorizontal16Regular />}
-        aria-label={t('More actions')} aria-describedby={updateDescription} title={t('More actions')}>{updateDot}</Button>
+      <IconButton ref={gear} appearance="subtle" className="service-tool" icon={<MoreHorizontal16Regular />}
+        label={t('More actions')} aria-describedby={updateDescription}>{updateDot}</IconButton>
     </MenuTrigger>
     <MenuPopover><MenuList>
       <MenuItem icon={<DocumentSettings16Regular />} onClick={event => {
@@ -363,9 +373,7 @@ export function ServiceControls({ running, busy, powerBusy = busy, pendingMode, 
       <Switch aria-label={t("sing-box service")} aria-describedby={statusId} checked={shownRunning} disabled={powerBusy} onClick={onToggle} />
       <span ref={powerStatus} id={statusId} title={status} className="service-power-status">{status}</span>
     </div>
-    <Tooltip content={t("Restart")} relationship="label">
-      <Button ref={restart} appearance="subtle" className="ui-icon-button" icon={<ArrowClockwise16Regular />} disabled={!shownRunning || busy} onClick={onRestart} aria-label={t("Restart")} />
-    </Tooltip>
+    <IconButton ref={restart} appearance="subtle" icon={<ArrowClockwise16Regular />} disabled={!shownRunning || busy} onClick={onRestart} label={t("Restart")} />
     {updateAvailable && <span hidden id={titleId + '-update'}>{t('Update available')}</span>}
     {narrow ? (
       <Dialog open={visible} onOpenChange={(_, data) => {
@@ -430,7 +438,7 @@ const dashboardErrors = {
   unconfigured: 'The running configuration has no supported dashboard.',
 }
 
-export function ServiceDashboard({ panel, active, status, action, notice, preservePanel = false, onRetry, onRetryDownload, onOpen, onOpenLogs, description }: {
+export function ServiceDashboard({ panel, active, status, action, notice, preservePanel = false, onRetry, onRetryDownload, onOpen, onOpenLogs, description, connect }: {
   panel: DashboardStatus
   active: boolean
   status: ServiceStatus
@@ -439,7 +447,8 @@ export function ServiceDashboard({ panel, active, status, action, notice, preser
   preservePanel?: boolean
   onRetry?(): void
   onRetryDownload?(): void
-  onOpen?(): void
+  onOpen?(url?: string): void
+  connect?(path: string): Promise<string>
   onOpenLogs(): void
   description?: string
 }) {
@@ -461,10 +470,12 @@ export function ServiceDashboard({ panel, active, status, action, notice, preser
       ? dashboardErrors[panel.reason]
       : dashboardMessages[panel.state]
     return <DashboardPanel active={active} url={retained?.url ?? null} session={retained?.session} loading={loading} notice={notice}
+      connect={retained?.managed ? connect : undefined}
+      onOpen={retained?.canOpenInBrowser && onOpen ? () => onOpen(retained.url) : undefined}
       message={t(message)}
       action={(retry || canOpen) && <div className="service-settings-actions">
         {retry && <Button appearance="primary" onClick={retry}>{t(retryDownload ? 'Restart and retry' : 'Check again')}</Button>}
-        {canOpen && <Button appearance={retry ? 'secondary' : 'primary'} onClick={onOpen}>{t('Open in browser')}</Button>}
+        {canOpen && <Button appearance={retry ? 'secondary' : 'primary'} onClick={() => onOpen?.()}>{t('Open in browser')}</Button>}
       </div>} />
   }
   const content = serviceStatusContent(status)
@@ -475,7 +486,7 @@ export function ServiceDashboard({ panel, active, status, action, notice, preser
       ? <div className="service-dashboard-error-actions">{action}{logs}</div> : logs || action} />
 }
 
-export function DashboardPanel({ url, session, active, loading, message, description, action, notice }: {
+export function DashboardPanel({ url, session, active, loading, message, description, action, notice, onOpen, connect }: {
   url: string | null
   session?: number
   active: boolean
@@ -484,26 +495,47 @@ export function DashboardPanel({ url, session, active, loading, message, descrip
   description?: string
   action?: ReactNode
   notice?: ReactNode
+  onOpen?(): void
+  connect?(path: string): Promise<string>
 }) {
   const { t } = useLanguage()
   const visited = useRef(false)
   useLayoutEffect(() => { if (active && url) visited.current = true }, [active, url])
-  return <section className="service-dashboard" hidden={!active} aria-label={t("sing-box dashboard")}>
+  return <section className="service-dashboard" inert={!active} aria-hidden={!active || undefined} aria-label={t("sing-box dashboard")}>
     {notice && <div className="service-dashboard-chrome">
       <div className="service-inline-status">{notice}</div>
     </div>}
-    {url && (active || visited.current) ? <DashboardFrame key={`${url}:${session ?? ''}`} url={url} />
+    {url && (active || visited.current) ? <DashboardFrame key={`${url}:${session ?? ''}`} url={url} onOpen={onOpen} connect={connect} />
       : <DashboardPlaceholder loading={loading} message={message} description={description} action={action} />}
   </section>
 }
 
-function DashboardFrame({ url }: { url: string }) {
+function DashboardFrame({ url, onOpen, connect }: { url: string; onOpen?(): void; connect?(path: string): Promise<string> }) {
   const { t } = useLanguage()
-  const [loaded, setLoaded] = useState(false)
+  const [state, setState] = useState<'loading' | 'loaded' | 'failed'>('loading')
+  const [attempt, setAttempt] = useState(0)
+  const [connection, setConnection] = useState<string>()
+  useEffect(() => {
+    if (!connect) return
+    let active = true
+    void connect(url).then(value => { if (active) setConnection(value) }, () => { if (active) setState('failed') })
+    return () => { active = false }
+  }, [attempt, connect, url])
+  const source = connect ? connection : url
+  useEffect(() => {
+    if (state !== 'loading') return
+    const timer = window.setTimeout(() => setState('failed'), 15000)
+    return () => window.clearTimeout(timer)
+  }, [state, attempt])
   return <div className="service-dashboard-frame">
-    <iframe title={t("sing-box Dashboard")} src={url} aria-hidden={loaded ? undefined : true} onLoad={() => setLoaded(true)}
-      sandbox="allow-scripts allow-same-origin allow-forms allow-downloads" referrerPolicy="no-referrer" />
-    {!loaded && <DashboardPlaceholder loading message={t("Loading dashboard…")} />}
+    {state !== 'failed' && source && <iframe key={attempt} title={t("sing-box Dashboard")} src={source} aria-hidden={state !== 'loaded' || undefined}
+      onLoad={() => setState('loaded')} onError={() => setState('failed')}
+      sandbox="allow-scripts allow-same-origin allow-forms allow-downloads" referrerPolicy="no-referrer" />}
+    {state === 'loading' && <DashboardPlaceholder loading message={t("Loading dashboard…")} />}
+    {state === 'failed' && <DashboardPlaceholder loading={false} message={t('Could not reach dashboard')} action={<div className="service-settings-actions">
+      <Button appearance="primary" onClick={() => { setConnection(undefined); setAttempt(value => value + 1); setState('loading') }}>{t('Retry')}</Button>
+      {onOpen && <Button onClick={onOpen}>{t('Open in browser')}</Button>}
+    </div>} />}
   </div>
 }
 
@@ -546,6 +578,15 @@ export function SettingsWorkspace({ view: tab, onTab, onBack, notice, children }
   const { t } = useLanguage()
   const panelId = useId()
   const panel = useRef<HTMLDivElement>(null)
+  const tabs: SettingsTab[] = ['profiles', 'app', 'logs']
+  const transition = useRef({ tab, direction: 0 })
+  const logScroll = useRef(0)
+  const direction = tab === transition.current.tab ? transition.current.direction : tabs.indexOf(tab) - tabs.indexOf(transition.current.tab)
+  useLayoutEffect(() => {
+    if (transition.current.tab === tab) return
+    transition.current = { tab, direction }
+    if (panel.current) panel.current.scrollTop = tab === 'logs' ? logScroll.current : 0
+  }, [tab, direction])
   useLayoutEffect(() => {
     if (document.activeElement?.getAttribute('role') !== 'tab') panel.current?.focus({ preventScroll: true })
   }, [])
@@ -562,6 +603,9 @@ export function SettingsWorkspace({ view: tab, onTab, onBack, notice, children }
     </div>
     {notice && <div className="service-inline-status">{notice}</div>}
     <div ref={panel} tabIndex={-1} id={panelId} className="service-settings-content" role="tabpanel"
-      aria-labelledby={panelId + '-' + tab}>{children}</div>
+      onScroll={event => { if (tab === 'logs') logScroll.current = event.currentTarget.scrollTop }}
+      aria-labelledby={panelId + '-' + tab}>
+      <div key={tab} className={direction < 0 ? 'service-page-back' : direction > 0 ? 'service-page-forward' : undefined}>{children}</div>
+    </div>
   </section>
 }

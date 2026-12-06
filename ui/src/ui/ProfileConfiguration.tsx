@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ComponentProps, type CSSProperties, type FormEvent, type MouseEventHandler, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useImperativeHandle, useMemo, useRef, useState, type ComponentProps, type CSSProperties, type FormEvent, type MouseEventHandler, type ReactNode, type Ref } from 'react'
 import {
   Field, Input, Menu, MenuItem, MenuList, MenuPopover, MenuTrigger, MessageBar, MessageBarBody,
   Overflow, OverflowItem, Spinner, useEventCallback, useOverflowMenu, useOverflowVisibility,
@@ -43,27 +43,16 @@ function formatRecentUpdate(locale: string, time: number, dateOnly: boolean, now
   return new Intl.DateTimeFormat(locale, { year, month: 'numeric', day: 'numeric' }).format(time)
 }
 
-export type ProfileUpdate = { state: 'idle' | 'updating' | 'success' | 'failed'; timeLabel: string; updated: string; available?: boolean; error?: string; onUpdate(): Promise<void> }
+export type ProfileUpdate = { state: 'idle' | 'updating' | 'success' | 'failed'; date: number; dateOnly: boolean; updated: string; available?: boolean; error?: string; onUpdate(): Promise<void> }
 
 export function useProfileUpdate(profile: string, updatedAt: string | null | undefined, update: () => Promise<boolean>): ProfileUpdate {
-  const { locale, t } = useLanguage()
+  const { locale } = useLanguage()
   const [feedback, setFeedback] = useState<{ profile: string; state: 'updating' | 'success' | 'failed' }>()
-  const [now, setNow] = useState(Date.now)
   const inFlight = useRef(false)
   const { time, dateOnly } = configurationTimestamp(updatedAt ?? '')
-  const dates = useMemo(() => ({
-    timeLabel: formatRecentUpdate(locale, time, dateOnly, now, t('Just now')),
-    updated: Number.isFinite(time)
+  const updated = useMemo(() => Number.isFinite(time)
       ? new Intl.DateTimeFormat(locale, { dateStyle: 'short', timeStyle: dateOnly ? undefined : 'short' }).format(time)
-      : updatedAt ?? '',
-  }), [locale, time, dateOnly, now, t, updatedAt])
-
-  useEffect(() => {
-    if (!Number.isFinite(time) || dateOnly) return
-    setNow(Date.now())
-    const timer = window.setInterval(() => setNow(Date.now()), 30_000)
-    return () => window.clearInterval(timer)
-  }, [time, dateOnly])
+      : updatedAt ?? '', [locale, time, dateOnly, updatedAt])
 
   useEffect(() => {
     if (feedback?.state !== 'success') return
@@ -86,7 +75,7 @@ export function useProfileUpdate(profile: string, updatedAt: string | null | und
   return {
     state: feedback?.profile === profile ? feedback.state : 'idle',
     available: Boolean(profile),
-    ...dates,
+    date: time, dateOnly, updated,
     onUpdate,
   }
 }
@@ -102,7 +91,24 @@ function ProfileUpdateButton({ update, busy, available }: {
   busy: boolean
   available: boolean
 }) {
-  const { t } = useLanguage()
+  const { t, locale } = useLanguage()
+  const [now, setNow] = useState(Date.now)
+  const { date, dateOnly } = update
+  useEffect(() => {
+    if (!Number.isFinite(date) || dateOnly) return
+    let timer: number | undefined
+    const schedule = () => {
+      window.clearInterval(timer)
+      if (!document.hidden) {
+        setNow(Date.now())
+        timer = window.setInterval(() => setNow(Date.now()), 30_000)
+      }
+    }
+    schedule()
+    document.addEventListener('visibilitychange', schedule)
+    return () => { window.clearInterval(timer); document.removeEventListener('visibilitychange', schedule) }
+  }, [date, dateOnly])
+  const timeLabel = formatRecentUpdate(locale, date, dateOnly, now, t('Just now'))
   const label = t(update.state === 'failed' ? 'Retry configuration update' : 'Update profile')
   const updating = update.state === 'updating'
   const success = update.state === 'success'
@@ -113,7 +119,7 @@ function ProfileUpdateButton({ update, busy, available }: {
     aria-label={label} aria-description={update.updated ? `${t('Last updated')} ${update.updated}` : undefined}
     aria-busy={updating || undefined} disabled={!available || (busy && !updating)} disabledFocusable={updating}
     onClick={() => { if (available && !busy && !updating) void update.onUpdate() }}>
-    <span className="profile-action-label">{updating ? t('Updating...') : success ? t('Just now') : update.state === 'failed' ? label : update.timeLabel || label}</span>
+    <span className="profile-action-label">{updating ? t('Updating...') : success ? t('Just now') : update.state === 'failed' ? label : timeLabel || label}</span>
   </Button>
 }
 
@@ -139,7 +145,7 @@ function ProfileOverflowMenu({ actions, disabled, deleteReason, onOpen }: {
   return <div ref={ref} className="profile-command">
     <Menu hasIcons>
       <MenuTrigger disableButtonEnhancement>
-        <Button ref={trigger} className="ui-icon-button" icon={<MoreHorizontal16Regular aria-hidden="true" />} aria-label={more} title={more} />
+        <IconButton ref={trigger} icon={<MoreHorizontal16Regular aria-hidden="true" />} label={more} />
       </MenuTrigger>
       <MenuPopover><MenuList>{actions.filter(action => itemVisibility[action] === false).map(action => {
         const { label, icon: Icon } = profileActions[action]
@@ -261,7 +267,7 @@ export function useConfigurationDialog(profile: HostProfile | undefined, updated
   return { request, open, close }
 }
 
-export function ConfigurationDialog({ request, profileId, running, read, onCommand, onClose, acceptsLocal }: {
+export function ConfigurationDialog({ request, profileId, running, read, onCommand, onClose, acceptsLocal, onWindowClose, ref }: {
   request: ConfigurationRequest
   profileId: string
   running: boolean
@@ -269,6 +275,8 @@ export function ConfigurationDialog({ request, profileId, running, read, onComma
   onCommand?: (command: ProfileCommand) => Promise<void>
   onClose(): void
   acceptsLocal?: boolean
+  onWindowClose?(): void
+  ref?: Ref<{ closeWindow(): void }>
 }) {
   const { t, locale } = useLanguage()
   const { action, profile, open, trigger } = request
@@ -279,8 +287,12 @@ export function ConfigurationDialog({ request, profileId, running, read, onComma
   const [address, setAddress] = useState(initialAddress)
   const [local, setLocal] = useState<{ filename: string; content: string }>()
   const file = useRef<HTMLInputElement>(null)
+  const nameInput = useRef<HTMLInputElement>(null)
+  const addressInput = useRef<HTMLInputElement>(null)
   const [error, setError] = useState('')
+  const [fieldError, setFieldError] = useState<{ field: 'name' | 'address'; message: string }>()
   const [confirmDiscard, setConfirmDiscard] = useState(false)
+  const closingWindow = useRef(false)
   const [busy, setBusy] = useState(false)
   const writing = useRef(false)
   const keepEditing = useRef<HTMLButtonElement>(null)
@@ -290,13 +302,23 @@ export function ConfigurationDialog({ request, profileId, running, read, onComma
   const dirty = name !== initialName || address !== initialAddress || Boolean(local)
   const deleteTarget = !running && profile?.id === profileId ? profile : undefined
   useEffect(() => { if (confirmDiscard) keepEditing.current?.focus() }, [confirmDiscard])
-  const resume = () => { setConfirmDiscard(false); focusedField.current?.focus({ preventScroll: true }) }
+  const resume = () => { closingWindow.current = false; setConfirmDiscard(false); focusedField.current?.focus({ preventScroll: true }) }
   const load = useCallback((signal: AbortSignal) => read(profile?.id ?? null, signal), [read, profile?.id])
   const close = () => {
     if (writing.current) return
     if (editing && dirty) setConfirmDiscard(true)
     else onClose()
   }
+  const discard = () => {
+    onClose()
+    if (closingWindow.current) onWindowClose?.()
+  }
+  useImperativeHandle(ref, () => ({ closeWindow: () => {
+    if (writing.current) return
+    closingWindow.current = true
+    if (editing && dirty) setConfirmDiscard(true)
+    else discard()
+  } }))
   const perform = async (work: () => Promise<void>) => {
     if (writing.current) return
     writing.current = true
@@ -312,13 +334,16 @@ export function ConfigurationDialog({ request, profileId, running, read, onComma
     const nextName = name.trim()
     const nextAddress = address.trim()
     if (!nextName || [...nextName].length > 128) {
-      setError(nextName ? 'Profile name must be at most 128 characters' : 'Enter a profile name')
+      setFieldError({ field: 'name', message: nextName ? 'Profile name must be at most 128 characters' : 'Enter a profile name' })
+      nameInput.current?.focus()
       return
     }
     if (!configAddress(nextAddress) && !(acceptsLocal && !nextAddress && (local || profile?.local))) {
-      setError('Enter an HTTPS address')
+      setFieldError({ field: 'address', message: 'Enter an HTTPS address' })
+      addressInput.current?.focus()
       return
     }
+    setFieldError(undefined)
     if (onCommand && (action === 'add' || profile)) {
       if (action === 'add' && !requestId.current) {
         const bytes = crypto.getRandomValues(new Uint8Array(16))
@@ -342,11 +367,11 @@ export function ConfigurationDialog({ request, profileId, running, read, onComma
     title={(action === 'preview' || action === 'edit') && profile ? `${profile.name} · ${title}` : title}
     footer={action === 'preview' ? undefined : confirmDiscard ? <>
       <Button ref={keepEditing} onClick={resume}>{t('Keep editing')}</Button>
-      <Button appearance="primary" onClick={onClose}>{t('Discard changes')}</Button>
+      <Button appearance="primary" onClick={discard}>{t('Discard changes')}</Button>
     </> : <>
-      <Button disabled={busy} onClick={close}>{t('Cancel')}</Button>
+      <Button data-initial-focus={action === 'delete' ? true : undefined} disabled={busy} onClick={close}>{t('Cancel')}</Button>
       {action === 'delete'
-        ? <Button appearance="primary" className="configuration-delete" disabled={busy || !deleteTarget || !onCommand} icon={busy ? <Spinner size="tiny" /> : undefined}
+        ? <Button appearance="primary" className="ui-destructive-button" disabled={busy || !deleteTarget || !onCommand} icon={busy ? <Spinner size="tiny" /> : undefined}
           onClick={() => { if (deleteTarget && onCommand) void perform(() => onCommand({ kind: 'removeProfile', id: deleteTarget.id })) }}>{t('Delete')}</Button>
         : <Button type="submit" form={form} appearance="primary" disabled={busy || !dirty} icon={busy ? <Spinner size="tiny" /> : undefined}>{t('Save')}</Button>}
     </>}>
@@ -354,9 +379,14 @@ export function ConfigurationDialog({ request, profileId, running, read, onComma
     {confirmDiscard && <MessageBar intent="warning"><MessageBarBody>{t('Unsaved changes')}</MessageBarBody></MessageBar>}
     {action === 'preview' && <ConfigurationContent open={open} loadConfiguration={load} profileName={profile?.name} updated={request.updated} text={uiText[locale]} />}
     {editing && <form id={form} className="configuration-form" onFocus={event => { focusedField.current = event.target }} onSubmit={save} noValidate>
-      <Field label={t('Name')} required><Input disabled={busy} readOnly={confirmDiscard} value={name} onChange={(_, data) => { setName(data.value); setError('') }} /></Field>
-      <Field label={t('Subscription URL')} required={!acceptsLocal}><Input type="url" disabled={busy} readOnly={confirmDiscard}
-        value={address} onChange={(_, data) => { setAddress(data.value); setLocal(undefined); setError('') }} /></Field>
+      <Field label={t('Name')} required validationMessage={fieldError?.field === 'name' ? t(fieldError.message) : undefined}>
+        <Input ref={nameInput} disabled={busy} readOnly={confirmDiscard} value={name}
+          onChange={(_, data) => { setName(data.value); setFieldError(undefined); setError('') }} />
+      </Field>
+      <Field label={t('Subscription URL')} required={!acceptsLocal} validationMessage={fieldError?.field === 'address' ? t(fieldError.message) : undefined}>
+        <Input ref={addressInput} type="url" disabled={busy} readOnly={confirmDiscard}
+          value={address} onChange={(_, data) => { setAddress(data.value); setLocal(undefined); setFieldError(undefined); setError('') }} />
+      </Field>
       {acceptsLocal && <>
         <input ref={file} type="file" accept=".json,application/json" hidden onChange={async event => {
           const chosen = event.target.files?.[0]
@@ -368,6 +398,7 @@ export function ConfigurationDialog({ request, profileId, running, read, onComma
             const parsed: unknown = JSON.parse(content)
             if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error()
             setLocal({ filename: chosen.name, content })
+            setFieldError(undefined)
             setName(current => current || chosen.name.replace(/\.json$/i, ''))
             setAddress('')
             setError('')

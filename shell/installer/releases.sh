@@ -57,7 +57,7 @@ select_native_preview() {
 select_version() {
     endpoint="$RELEASE_API/latest"
     [ "$channel" = stable ] || endpoint="$RELEASE_API?per_page=20"
-    github_download "$endpoint" "$tmp/releases.json" 12 || return "$?"
+    github_download "$endpoint" "$tmp/releases.json" 12 2097152 || return "$?"
     [ -s "$tmp/releases.json" ] || return 1
     if [ "$platform" = openwrt ] && command -v jsonfilter >/dev/null; then
         if [ "$channel" = stable ]; then

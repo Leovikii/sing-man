@@ -4,7 +4,7 @@ import type { UpdateState } from './UpdateAction'
 
 export type HostMessage = { key: UiMessage } | { text: string }
 export interface HostProfile { id: string; name: string; address?: string; local?: boolean }
-export interface HostLog { time: string; level: 'INFO' | 'WARN' | 'ERROR'; message: HostMessage }
+export interface HostLog { sequence?: number; time: string; level: 'INFO' | 'WARN' | 'ERROR'; message: HostMessage }
 export interface HostNotice { message: HostMessage; intent: 'success' | 'error' }
 export interface LoopbackApp { sid: string; name: string; packageName: string; exempt: boolean }
 export interface LoopbackChange { sid: string; exempt: boolean }
@@ -28,7 +28,7 @@ export interface HostUpdate {
 
 export interface ModeControl { label: string; options: readonly Mode[]; requiresInboundOverride?: boolean }
 
-export type DashboardStatus = { state: 'ready'; url: string; session?: number; managed?: boolean; address?: string }
+export type DashboardStatus = { state: 'ready'; url: string; session?: number; managed?: boolean; address?: string; canOpenInBrowser?: boolean }
   | { state: 'loading' | 'downloading' }
   | { state: 'disabled' }
   | { state: 'browserOnly' }
@@ -52,6 +52,7 @@ export interface HostSnapshot {
   dashboard: DashboardStatus
   canManageProfiles: boolean
   canRemoveCore?: boolean
+  coreRemovalPending?: boolean
   ipv6Override?: boolean
   externalConfigurationEdit?: boolean
   modeControl?: ModeControl
@@ -90,6 +91,9 @@ export interface FrontendHost {
   readConfiguration(profileId: string | null, signal: AbortSignal): Promise<ConfigurationPreview | null>
   subscribe?(invalidate: () => void): () => void
   takeUpdateRollback?(): Promise<boolean>
+  connectDashboard?(path: string): Promise<string>
+  signOut?(): Promise<void>
+  openDashboard?(url: string): void
   loopbackExemptions?: {
     read(): Promise<LoopbackApp[]>
     save(changes: LoopbackChange[]): Promise<void>

@@ -1,6 +1,6 @@
 import { HostError, type AppearancePreferences, type FrontendHost, type HostSnapshot } from 'sing-ui'
 
-type Identity = { platform: string; version: string; authenticated: boolean }
+type Identity = { platform: string; version: string; authenticated: boolean; setupRequired: boolean }
 
 export async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const reply = await fetch(`/api/v1/${path}`, {
@@ -8,7 +8,8 @@ export async function request<T>(path: string, options?: RequestInit): Promise<T
     headers: options?.body ? { 'Content-Type': 'application/json' } : undefined,
     signal: options?.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(90000)]) : AbortSignal.timeout(90000),
   })
-  if (reply.status === 401 && path !== 'login') {
+  if (reply.status === 409 && (path === 'setup' || path === 'login')) return request<T>('identity', { signal: options?.signal })
+  if (reply.status === 401 && path !== 'login' && path !== 'setup' && path !== 'identity') {
     window.dispatchEvent(new Event('sing-man-sign-out'))
     throw new HostError('operationFailed')
   }
@@ -16,10 +17,15 @@ export async function request<T>(path: string, options?: RequestInit): Promise<T
   return reply.json() as Promise<T>
 }
 
-export const getIdentity = () => request<Identity>('identity')
+export const getIdentity = (signal?: AbortSignal) => request<Identity>('identity', { signal })
 
-export async function login(password: string) {
-  return request<Identity>('login', { method: 'POST', body: JSON.stringify({ password }) })
+export function authenticate(path: 'login' | 'setup', username: string, password: string, remember: boolean) {
+  return request<Identity>(path, { method: 'POST', body: JSON.stringify({ username, password, remember }) })
+}
+
+async function connectDashboard(path: string) {
+  const { url } = await request<{ url: string }>(`dashboard?path=${encodeURIComponent(path)}`, { method: 'POST', body: '{}' })
+  return url
 }
 
 export function makeHost(identity: Identity): FrontendHost {
@@ -33,7 +39,7 @@ export function makeHost(identity: Identity): FrontendHost {
     dashboardWaitSince !== undefined && Date.now() - dashboardWaitSince < 30000 ? 3000 : 15000
   const track = (snapshot: HostSnapshot) => {
     const previousDelay = pollDelay()
-    awaitingUpdate = Object.values(snapshot.updates ?? {}).some(update => update.state === 'updating')
+    awaitingUpdate = Boolean(snapshot.coreRemovalPending) || Object.values(snapshot.updates ?? {}).some(update => update.state === 'updating')
     const awaitingDashboard = snapshot.status === 'running' &&
       (snapshot.dashboard.state === 'loading' || snapshot.dashboard.state === 'downloading')
     dashboardWaitSince = awaitingDashboard ? dashboardWaitSince ?? Date.now() : undefined
@@ -43,6 +49,17 @@ export function makeHost(identity: Identity): FrontendHost {
   return {
     platform: identity.platform,
     appVersion: identity.version,
+    connectDashboard,
+    signOut: async () => {
+      await request('logout', { method: 'POST', body: '{}' })
+      window.dispatchEvent(new Event('sing-man-sign-out'))
+    },
+    openDashboard: path => {
+      const tab = window.open('about:blank', '_blank')
+      if (!tab) return
+      tab.opener = null
+      void connectDashboard(path).then(url => tab.location.replace(url), () => tab.close())
+    },
     preferences: {
       read: () => request<AppearancePreferences>('preferences'),
       save: async value => { await request('preferences', { method: 'PUT', body: JSON.stringify(value) }) },
@@ -69,8 +86,18 @@ export function makeHost(identity: Identity): FrontendHost {
     },
     execute: async (command, signal) => {
       try {
-        const snapshot = await request<HostSnapshot>('commands', { method: 'POST', body: JSON.stringify(command), signal })
-        return signal.aborted ? snapshot : track(snapshot)
+        const result = await request<HostSnapshot | { jobId: string }>('commands', { method: 'POST', body: JSON.stringify(command), signal })
+        if (!('jobId' in result)) return signal.aborted ? result : track(result)
+        while (!signal.aborted) {
+          const job = await request<{ state: string; error?: string }>(`jobs/${encodeURIComponent(result.jobId)}`, { signal })
+          if (job.state !== 'updating') {
+            const snapshot = await request<HostSnapshot>('snapshot', { signal })
+            if (job.error) snapshot.notice = { intent: 'error', message: { text: job.error } }
+            return track(snapshot)
+          }
+          await new Promise(resolve => window.setTimeout(resolve, 1000))
+        }
+        throw signal.reason
       } catch (error) {
         if (command.kind === 'update' && error instanceof DOMException && error.name === 'TimeoutError') {
           throw new HostError('configurationUpdateUnconfirmed')

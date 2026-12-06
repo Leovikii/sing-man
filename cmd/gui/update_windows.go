@@ -47,14 +47,14 @@ func (p *downloadProgress) Write(data []byte) (int, error) {
 	return len(data), nil
 }
 
-func (b *Backend) update(ctx context.Context, input Command) error {
+func (b *Backend) saveUpdateOptions(input Command) (State, string, error) {
 	b.mu.Lock()
 	next := b.state
-	currentCore, running := b.coreVersion, b.core != nil
+	currentCore := b.coreVersion
 	b.mu.Unlock()
 	if input.Kind == "setUpdatePreview" {
 		if input.CorePreview == nil || input.Target != "app" && input.Target != "core" {
-			return errors.New("invalid preview channel")
+			return next, currentCore, errors.New("invalid preview channel")
 		}
 		if input.Target == "app" {
 			next.AppPreview = *input.CorePreview
@@ -62,13 +62,13 @@ func (b *Backend) update(ctx context.Context, input Command) error {
 			next.Preview = *input.CorePreview
 		}
 		if err := b.save("settings.json", next); err != nil {
-			return err
+			return next, currentCore, err
 		}
 		b.mu.Lock()
 		b.state = next
 		b.mu.Unlock()
 		b.setUpdate(input.Target, "idle", "", "", 0)
-		return nil
+		return next, currentCore, nil
 	}
 	if input.CoreDirect != nil {
 		next.Direct = *input.CoreDirect
@@ -78,15 +78,16 @@ func (b *Backend) update(ctx context.Context, input Command) error {
 	}
 	if input.Kind == "setCoreDirect" || input.Target == "core" && (input.CoreDirect != nil || input.CorePreview != nil) {
 		if err := b.save("settings.json", next); err != nil {
-			return err
+			return next, currentCore, err
 		}
 		b.mu.Lock()
 		b.state = next
 		b.mu.Unlock()
 	}
-	if input.Kind == "setCoreDirect" {
-		return nil
-	}
+	return next, currentCore, nil
+}
+
+func (b *Backend) update(ctx context.Context, input Command, next State, currentCore string) error {
 	install := input.Kind == "installUpdate"
 	work, err := os.MkdirTemp(b.dir, "update-")
 	if err != nil {
@@ -132,10 +133,18 @@ func (b *Backend) update(ctx context.Context, input Command) error {
 	if err := extractWindowsCore(archive, stage); err != nil {
 		return err
 	}
-	if installed, err := versionAt(filepath.Join(stage, "sing-box.exe")); err != nil || installed != asset.Version {
+	if installed, err := versionAt(ctx, filepath.Join(stage, "sing-box.exe")); err != nil || installed != asset.Version {
 		return errors.New("staged sing-box does not match the selected release")
 	}
-	if err := b.activateCore(ctx, next, stage, asset.Version, currentCore, running); err != nil {
+	b.action.Lock()
+	defer b.action.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	b.mu.Lock()
+	next, running := b.state, b.core != nil
+	b.mu.Unlock()
+	if err := b.activateCore(ctx, next, stage, asset.Version, running); err != nil {
 		return err
 	}
 	b.setUpdate("core", "success", asset.Version, "", 100)
@@ -189,7 +198,7 @@ func extractCoreFile(entry *zip.File, dest string) error {
 	return errors.Join(copyErr, file.Close())
 }
 
-func (b *Backend) activateCore(ctx context.Context, state State, stage, version, previous string, running bool) error {
+func (b *Backend) activateCore(ctx context.Context, state State, stage, version string, running bool) error {
 	var candidate coreCandidate
 	var err error
 	profile, configured := state.active()
@@ -199,28 +208,43 @@ func (b *Backend) activateCore(ctx context.Context, state State, stage, version,
 			return err
 		}
 	}
+	current := filepath.Dir(b.executable())
+	_, currentErr := os.Stat(current)
+	if currentErr != nil && !os.IsNotExist(currentErr) {
+		return currentErr
+	}
+	backupDir, err := os.MkdirTemp(b.dir, "core-rollback-")
+	if err != nil {
+		return err
+	}
+	backup := filepath.Join(backupDir, "core")
+	keepBackup := false
+	defer func() {
+		if !keepBackup {
+			os.RemoveAll(backupDir)
+		}
+	}()
 	if err := b.stopCore(); err != nil {
 		return err
 	}
-	current := filepath.Dir(b.executable())
-	backup := filepath.Join(b.dir, "core-rollback")
-	if previous != "" {
-		if err := os.Rename(current, backup); err != nil {
+	if currentErr == nil {
+		if err := renameCore(current, backup); err != nil {
 			if running {
 				return errors.Join(err, b.restoreCore(profile, state.Overrides))
 			}
 			return err
 		}
 	}
-	err = os.Rename(stage, current)
+	err = renameCore(stage, current)
 	if err == nil && running {
 		if err = b.startCore(ctx, candidate); err != nil {
-			err = errors.Join(err, b.stopCore(), os.Rename(current, stage))
+			err = errors.Join(err, b.stopCore(), renameCore(current, stage))
 		}
 	}
 	if err != nil {
-		if previous != "" {
-			if rollback := os.Rename(backup, current); rollback != nil {
+		if currentErr == nil {
+			if rollback := renameCore(backup, current); rollback != nil {
+				keepBackup = true
 				return errors.Join(err, rollback)
 			}
 			if running {
@@ -229,13 +253,20 @@ func (b *Backend) activateCore(ctx context.Context, state State, stage, version,
 		}
 		return err
 	}
-	if previous != "" {
-		os.RemoveAll(backup)
-	}
 	b.mu.Lock()
 	b.coreVersion = version
 	b.mu.Unlock()
 	return nil
+}
+
+func renameCore(from, to string) error {
+	for attempt := 0; ; attempt++ {
+		err := os.Rename(from, to)
+		if attempt == 4 || !(errors.Is(err, windows.ERROR_SHARING_VIOLATION) || errors.Is(err, windows.ERROR_LOCK_VIOLATION) || errors.Is(err, windows.ERROR_ACCESS_DENIED)) {
+			return err
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }
 
 func fetchWindowsRelease(ctx context.Context, work string, preview bool) (apprelease.Release, error) {
@@ -246,6 +277,10 @@ func fetchWindowsRelease(ctx context.Context, work string, preview bool) (apprel
 }
 
 func (b *Backend) checkAppInBackground() {
+	if !b.download.TryLock() {
+		return
+	}
+	defer b.download.Unlock()
 	b.mu.Lock()
 	preview := b.state.AppPreview
 	eligible := b.updates["app"]["state"] == "idle"
@@ -301,6 +336,11 @@ func (b *Backend) updateApp(ctx context.Context, work string, install, preview b
 		return false, err
 	}
 	b.setUpdate("app", "updating", release.Version, "", 100)
+	b.action.Lock()
+	defer b.action.Unlock()
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	if err := b.stopCore(); err != nil {
 		return false, err
 	}
@@ -324,12 +364,16 @@ func (b *Backend) removeCore() error {
 	}
 	current := filepath.Dir(b.executable())
 	removed := filepath.Join(b.dir, "removed-core-"+newID())
-	if err := os.Rename(current, removed); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := renameCore(current, removed); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	b.mu.Lock()
 	b.coreVersion = ""
 	b.mu.Unlock()
 	b.setUpdate("core", "idle", "", "", 0)
-	return os.RemoveAll(removed)
+	configErr := os.Remove(filepath.Join(b.dir, "running.json"))
+	if errors.Is(configErr, os.ErrNotExist) {
+		configErr = nil
+	}
+	return errors.Join(os.RemoveAll(removed), configErr)
 }

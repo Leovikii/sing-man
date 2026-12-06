@@ -46,14 +46,49 @@ LangString CleanupFailed ${LANG_ENGLISH} "Could not remove $LOCALAPPDATA\${REGIS
 LangString CleanupFailed ${LANG_SIMPCHINESE} "无法清理 $LOCALAPPDATA\${REGISTRATION_NAME}。请关闭正在使用该目录的程序后重试。"
 LangString UninstallFailed ${LANG_ENGLISH} "Could not complete the uninstall. Exit Sing Man and retry."
 LangString UninstallFailed ${LANG_SIMPCHINESE} "无法完成卸载。请退出 Sing Man 后重试。"
+LangString ProxyRestoreFailed ${LANG_ENGLISH} "The saved proxy settings are invalid. Check your Windows proxy settings after uninstalling."
+LangString ProxyRestoreFailed ${LANG_SIMPCHINESE} "保存的代理设置已损坏。卸载后请检查 Windows 代理设置。"
 
 Function .onInit
-  StrCpy $INSTDIR "$LOCALAPPDATA\Programs\${REGISTRATION_NAME}"
+  System::Call 'kernel32::GetUserDefaultUILanguage() i .r0'
+  IntOp $0 $0 & 0x3ff
+  StrCmp $0 4 0 +2
+  StrCpy $LANGUAGE ${LANG_SIMPCHINESE}
   ${GetParameters} $0
   ClearErrors
   ${GetOptions} $0 "/UPDATE" $1
-  IfErrors +2
+  IfErrors standard_install
   StrCpy $Updating "1"
+  SetRegView 64
+  ReadRegStr $1 HKCU "${UNINSTALL_KEY}" "InstallLocation"
+  StrCmp $1 "" invalid_upgrade
+  ClearErrors
+  GetFullPathName $1 "$1"
+  IfErrors invalid_upgrade
+  StrCmp $1 "" invalid_upgrade
+  ClearErrors
+  GetFullPathName $INSTDIR "$INSTDIR"
+  IfErrors invalid_upgrade
+  StrCmp $INSTDIR "" invalid_upgrade
+  StrCpy $2 $1 1 -1
+  StrCmp $2 "\" 0 +2
+  StrCpy $1 $1 -1
+  StrCpy $2 $INSTDIR 1 -1
+  StrCmp $2 "\" 0 +2
+  StrCpy $INSTDIR $INSTDIR -1
+  StrCmp $INSTDIR $1 0 invalid_upgrade
+  IfFileExists "$INSTDIR\sing-man.exe" done
+  IfFileExists "$INSTDIR\sing-man.exe.old" done
+invalid_upgrade:
+  MessageBox MB_OK|MB_ICONSTOP "$(FailedUpdate)" /SD IDOK
+  SetErrorLevel 1
+  Abort
+standard_install:
+  StrCpy $INSTDIR "$LOCALAPPDATA\Programs\${REGISTRATION_NAME}"
+done:
+FunctionEnd
+
+Function un.onInit
   System::Call 'kernel32::GetUserDefaultUILanguage() i .r0'
   IntOp $0 $0 & 0x3ff
   StrCmp $0 4 0 +2
@@ -86,7 +121,7 @@ Function EnsureWebView
   Pop $1
 retry:
   DetailPrint "WebView2"
-  nsExec::ExecToLog `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "Invoke-WebRequest -UseBasicParsing -TimeoutSec 90 -Uri 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $$env:SING_MAN_WEBVIEW_INSTALLER; if (-not $$?) { exit 1 }; $$sig = Get-AuthenticodeSignature -LiteralPath $$env:SING_MAN_WEBVIEW_INSTALLER; if ($$sig.Status -ne 'Valid' -or $$sig.SignerCertificate.Subject -notmatch '(^|, )O=Microsoft Corporation(,|$$)') { exit 1 }"`
+  nsExec::ExecToLog `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -UseBasicParsing -TimeoutSec 90 -Uri 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $$env:SING_MAN_WEBVIEW_INSTALLER; if (-not $$?) { exit 1 }; $$sig = Get-AuthenticodeSignature -LiteralPath $$env:SING_MAN_WEBVIEW_INSTALLER; if ($$sig.Status -ne 'Valid' -or $$sig.SignerCertificate.Subject -notmatch '(^|, )O=Microsoft Corporation(,|$$)') { exit 1 }"`
   Pop $1
   StrCmp $1 0 0 failed
   ExecWait '"$PLUGINSDIR\MicrosoftEdgeWebview2Setup.exe" /silent /install' $1
@@ -206,29 +241,47 @@ FunctionEnd
 Section "Uninstall"
   SetRegView 64
   SetShellVarContext current
-  IfFileExists "$INSTDIR\sing-man.exe" 0 cleanup
+  StrCpy $1 "$INSTDIR\sing-man.exe"
+  StrCpy $3 "$INSTDIR\sing-man.exe.old"
+  IfFileExists "$1" prepare
+  StrCpy $1 "$INSTDIR\sing-man.exe.old"
+  StrCpy $3 "$INSTDIR\sing-man.exe"
+  IfFileExists "$1" prepare cleanup
+prepare:
   ClearErrors
-  ExecWait '"$INSTDIR\sing-man.exe" --prepare-uninstall' $0
+  ExecWait '"$1" --prepare-uninstall' $0
   IfErrors failed
-  StrCmp $0 0 0 failed
+  StrCmp $0 0 cleanup
+  StrCmp $0 2 0 failed
+  DetailPrint "$(ProxyRestoreFailed)"
+  MessageBox MB_OK|MB_ICONEXCLAMATION "$(ProxyRestoreFailed)" /SD IDOK
 cleanup:
+  StrCpy $2 20
+cleanup_retry:
   IfFileExists "$LOCALAPPDATA\${REGISTRATION_NAME}\*.*" 0 remove
   ClearErrors
   RMDir /r "$LOCALAPPDATA\${REGISTRATION_NAME}"
   IfErrors 0 remove
+  IntOp $2 $2 - 1
+  IntCmp $2 0 cleanup_failed cleanup_failed
+  Sleep 250
+  Goto cleanup_retry
+cleanup_failed:
   MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(CleanupFailed)" /SD IDCANCEL IDRETRY cleanup
   Goto failed
 remove:
   StrCpy $2 20
 remove_binary:
-  Delete "$INSTDIR\sing-man.exe"
-  IfFileExists "$INSTDIR\sing-man.exe" 0 remove_support
+  Delete "$1"
+  Delete "$3"
+  IfFileExists "$1" binary_busy
+  IfFileExists "$3" binary_busy remove_support
+binary_busy:
   IntOp $2 $2 - 1
   IntCmp $2 0 failed failed
   Sleep 200
   Goto remove_binary
 remove_support:
-  Delete "$INSTDIR\sing-man.exe.old"
   Delete "$INSTDIR\sing-man.exe.new"
   Delete "$INSTDIR\sing-man-update-failed"
   IfFileExists "$INSTDIR\sing-man.exe.old" failed
@@ -237,6 +290,7 @@ remove_support:
   Delete "$SMPROGRAMS\${REGISTRATION_NAME}.lnk"
   IfFileExists "$SMPROGRAMS\${REGISTRATION_NAME}.lnk" failed
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${REGISTRATION_NAME}"
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "${REGISTRATION_NAME}"
   Delete "$INSTDIR\Uninstall.exe"
   IfFileExists "$INSTDIR\Uninstall.exe" failed
   DeleteRegKey HKCU "${UNINSTALL_KEY}"

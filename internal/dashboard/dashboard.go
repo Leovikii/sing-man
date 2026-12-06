@@ -11,7 +11,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"net/netip"
 	"net/url"
+	"path"
 	"strconv"
 	"strings"
 	"sync"
@@ -39,13 +41,18 @@ func DesktopEndpoints(configuration []byte) ([]Endpoint, bool) {
 			return Endpoint{}, false
 		}
 		switch host {
-		case "", "0.0.0.0", "localhost":
+		case "", "localhost":
 			host = "127.0.0.1"
-		case "::":
-			host = "::1"
 		}
-		if net.ParseIP(host) == nil {
+		ip, err := netip.ParseAddr(host)
+		if err != nil || ip.Zone() != "" {
 			return Endpoint{}, false
+		}
+		if ip.IsUnspecified() {
+			host = "::1"
+			if ip.Is4() {
+				host = "127.0.0.1"
+			}
 		}
 		return Endpoint{Address: net.JoinHostPort(host, port), Path: path, Token: token}, true
 	})
@@ -76,7 +83,7 @@ func endpoints(configuration []byte, parse func(string, string, string) (Endpoin
 	var result []Endpoint
 	disabled := false
 	for index, service := range config.Services {
-		if service.Type != "api" || len(service.Dashboard) == 0 {
+		if service.Type != "api" || len(service.Dashboard) == 0 || bytes.Equal(service.Dashboard, []byte("null")) {
 			continue
 		}
 		var fields struct {
@@ -132,7 +139,30 @@ var nativeMethods = map[string]bool{
 	"SubscribeTailscaleStatus": true,
 }
 
+func ValidRequestPath(address *url.URL) bool {
+	escaped := strings.ToLower(address.EscapedPath())
+	for _, sequence := range []string{"%2e", "%2f", "%5c", "%25"} {
+		if strings.Contains(escaped, sequence) {
+			return false
+		}
+	}
+	return validPath(address.Path)
+}
+
+func validPath(value string) bool {
+	if value == "//" {
+		return false
+	}
+	if !strings.HasPrefix(value, "/") || strings.ContainsAny(value, "\\\x00") {
+		return false
+	}
+	return value == "/" || path.Clean(value) == strings.TrimSuffix(value, "/")
+}
+
 func AllowedPath(panel, method, path string) bool {
+	if (panel != "/dashboard/" && panel != "/ui/") || !validPath(path) {
+		return false
+	}
 	if strings.HasPrefix(path, panel) {
 		return method == "GET" || method == "HEAD"
 	}
@@ -160,6 +190,8 @@ func Proxy(endpoint Endpoint) *httputil.ReverseProxy {
 			request.SetURL(upstream)
 			request.Out.Header.Del("Cookie")
 			request.Out.Header.Del("Authorization")
+			request.Out.Header.Del("Origin")
+			request.Out.Header.Del("Referer")
 			if endpoint.Token != "" {
 				request.Out.Header.Set("Authorization", "Bearer "+endpoint.Token)
 			}
@@ -168,12 +200,45 @@ func Proxy(endpoint Endpoint) *httputil.ReverseProxy {
 			DialContext:           (&net.Dialer{Timeout: 3 * time.Second}).DialContext,
 			ResponseHeaderTimeout: 6 * time.Second,
 		},
-		ModifyResponse: func(response *http.Response) error {
-			response.Header.Del("Set-Cookie")
-			response.Header.Del("Access-Control-Allow-Origin")
-			return nil
-		},
+		ModifyResponse: ScrubResponse,
 	}
+}
+
+// ProxyPool reuses connections only for the current verified endpoint and owner.
+type ProxyPool struct {
+	mu       sync.Mutex
+	owner    string
+	endpoint Endpoint
+	proxy    *httputil.ReverseProxy
+}
+
+func (p *ProxyPool) Get(owner string, endpoint Endpoint) *httputil.ReverseProxy {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.owner != owner || p.endpoint != endpoint {
+		if p.proxy != nil {
+			p.proxy.Transport.(*http.Transport).CloseIdleConnections()
+			p.proxy = nil
+		}
+		p.owner, p.endpoint = owner, endpoint
+	}
+	if owner != "" && p.proxy == nil {
+		p.proxy = Proxy(endpoint)
+	}
+	return p.proxy
+}
+
+func ScrubResponse(response *http.Response) error {
+	for _, header := range []string{"Set-Cookie", "Clear-Site-Data", "Access-Control-Allow-Origin", "Access-Control-Allow-Credentials", "Refresh", "Referrer-Policy"} {
+		response.Header.Del(header)
+	}
+	for _, location := range response.Header.Values("Location") {
+		address, err := url.Parse(location)
+		if err != nil || address.IsAbs() || address.Host != "" || strings.HasPrefix(location, "//") || strings.Contains(location, "\\") {
+			return fmt.Errorf("dashboard redirected outside its origin")
+		}
+	}
+	return nil
 }
 
 type Wait struct {
@@ -222,7 +287,10 @@ func Probe(ctx context.Context, client *http.Client, endpoint Endpoint, pid int,
 		return progress
 	}
 	base := "http://" + endpoint.Address
-	request, _ := http.NewRequestWithContext(ctx, http.MethodGet, base+endpoint.Path, nil)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, base+endpoint.Path, nil)
+	if err != nil {
+		return unavailable
+	}
 	if endpoint.Token != "" {
 		request.Header.Set("Authorization", "Bearer "+endpoint.Token)
 	}
@@ -230,6 +298,7 @@ func Probe(ctx context.Context, client *http.Client, endpoint Endpoint, pid int,
 	if err != nil {
 		return progress
 	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 128<<10))
 	response.Body.Close()
 	if response.StatusCode == http.StatusNotFound {
 		if progress["state"] != "pending" {
@@ -278,9 +347,16 @@ func Preparing(endpoint Endpoint, pid int, logs []string) map[string]any {
 func dashboardAPIReady(ctx context.Context, client *http.Client, endpoint Endpoint) bool {
 	base := "http://" + endpoint.Address
 	native := endpoint.Path == "/dashboard/"
-	request, _ := http.NewRequestWithContext(ctx, http.MethodGet, base+"/version", nil)
+	method, route := http.MethodGet, "/version"
+	var body io.Reader
 	if native {
-		request, _ = http.NewRequestWithContext(ctx, http.MethodPost, base+"/daemon.StartedService/GetVersion", bytes.NewReader(make([]byte, 5)))
+		method, route, body = http.MethodPost, "/daemon.StartedService/GetVersion", bytes.NewReader(make([]byte, 5))
+	}
+	request, err := http.NewRequestWithContext(ctx, method, base+route, body)
+	if err != nil {
+		return false
+	}
+	if native {
 		request.Header.Set("Content-Type", "application/grpc-web+proto")
 		request.Header.Set("x-grpc-web", "1")
 	}
@@ -306,15 +382,15 @@ func dashboardAPIReady(ctx context.Context, client *http.Client, endpoint Endpoi
 	if status := response.Header.Get("Grpc-Status"); status != "" && status != "0" {
 		return false
 	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, 4096))
-	if err != nil || len(body) < 10 || body[0] != 0 {
+	payload, err := io.ReadAll(io.LimitReader(response.Body, 4096))
+	if err != nil || len(payload) < 10 || payload[0] != 0 {
 		return false
 	}
-	messageSize := uint64(binary.BigEndian.Uint32(body[1:5]))
-	if messageSize == 0 || messageSize > uint64(len(body)-10) {
+	messageSize := uint64(binary.BigEndian.Uint32(payload[1:5]))
+	if messageSize == 0 || messageSize > uint64(len(payload)-10) {
 		return false
 	}
-	trailers := body[5+messageSize:]
+	trailers := payload[5+messageSize:]
 	if trailers[0] != 128 || uint64(binary.BigEndian.Uint32(trailers[1:5])) != uint64(len(trailers)-5) {
 		return false
 	}

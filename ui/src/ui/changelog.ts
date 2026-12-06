@@ -21,7 +21,7 @@ export function renderChangelog(value: string) {
   renderer.html = ({ text }) => escapeHtml(text)
   renderer.link = function ({ href, tokens }) {
     const label = this.parser.parseInline(tokens)
-    return /^https?:\/\//i.test(href) ? `<a href="${escapeHtml(href)}">${label}</a>` : label
+    return /^https?:\/\//i.test(href) ? `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${label}</a>` : label
   }
   renderer.image = ({ text }) => escapeHtml(text)
   return marked.parse(value, { renderer, walkTokens(token) {

@@ -103,7 +103,7 @@ jobs:
             ./cmd/gui/build.ps1
           }
           $version = (Get-Content -Raw -LiteralPath VERSION).Trim()
-          ./.github/scripts/check-windows-install.ps1 "output/windows/sing-man-windows-x64-$version-setup.exe"
+          ./.github/scripts/check-windows-install.ps1 "output/windows/sing-man-windows-x64-$version-setup.exe" -TestRegisteredUpgrade
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-windows

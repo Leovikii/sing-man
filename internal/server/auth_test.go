@@ -13,22 +13,24 @@ import (
 	"github.com/Leovikii/sing-man/internal/store"
 )
 
+var testCredentials = Credentials{Username: "admin", Password: "example-password"}
+
 func TestPasswordCharacterMinimumAndRequestLimit(t *testing.T) {
 	var site Site
-	if err := site.ResetPassword("三个字"); err == nil {
+	if err := site.SetCredentials(Credentials{Username: "admin", Password: "三个字"}); err == nil {
 		t.Fatal("accepted a three-character password")
 	}
 	password := " 密码 "
-	if err := site.ResetPassword(password); err != nil {
+	if err := site.SetCredentials(Credentials{Username: "admin", Password: password}); err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(site.PasswordHash, passwordHash(password, site.Salt)) {
 		t.Fatal("password hash did not preserve input")
 	}
-	if err := site.ResetPassword(strings.Repeat("界", 300)); err != nil {
+	if err := site.SetCredentials(Credentials{Username: "admin", Password: strings.Repeat("界", 300)}); err != nil {
 		t.Fatal(err)
 	}
-	if err := site.ResetPassword(strings.Repeat("界", MaxRequestBody)); err == nil {
+	if err := site.SetCredentials(Credentials{Username: "admin", Password: strings.Repeat("界", MaxRequestBody)}); err == nil {
 		t.Fatal("accepted a password too large to submit")
 	}
 }
@@ -40,25 +42,25 @@ func TestManagementSetupAndPasswordChange(t *testing.T) {
 	}
 	bind := listener.Addr().String()
 	dir := t.TempDir()
-	if err := Setup(dir, bind, "example-password", nil, os.Getgid()); err == nil {
+	if err := Setup(dir, bind, &testCredentials, nil, os.Getgid()); err == nil {
 		t.Fatal("setup accepted an already occupied port")
 	}
 	if err := listener.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := Setup(dir, bind, "example-password", nil, os.Getgid()); err != nil {
+	if err := Setup(dir, bind, nil, nil, os.Getgid()); err != nil {
 		t.Fatal(err)
 	}
-	if err := Setup(dir, bind, "example-password", nil, os.Getgid()); err == nil {
+	if err := Setup(dir, bind, &testCredentials, nil, os.Getgid()); err == nil {
 		t.Fatal("setup overwrote existing credentials")
 	}
 	site := Site{Bind: bind, Names: []string{"127.0.0.1", "panel.example"}}
-	if err := site.ResetPassword("example-password"); err != nil {
+	if err := site.SetCredentials(testCredentials); err != nil {
 		t.Fatal(err)
 	}
 	expiry := time.Now().Add(time.Hour)
 	before := site.token(expiry)
-	if err := site.ResetPassword("another-example-password"); err != nil {
+	if err := site.SetCredentials(Credentials{Username: "admin", Password: "another-example-password"}); err != nil {
 		t.Fatal(err)
 	}
 	if site.Bind != bind || len(site.Names) != 2 || site.token(expiry) == before {
@@ -87,7 +89,7 @@ func TestWildcardSiteIdentity(t *testing.T) {
 	}
 	dir := t.TempDir()
 	bind := net.JoinHostPort("::", strconv.Itoa(port))
-	if err := Setup(dir, bind, "example-password", []string{"panel.example", "::"}, os.Getgid()); err != nil {
+	if err := Setup(dir, bind, &testCredentials, []string{"panel.example", "::"}, os.Getgid()); err != nil {
 		t.Fatal(err)
 	}
 	site, err := store.Read[Site](filepath.Join(dir, "host.json"))

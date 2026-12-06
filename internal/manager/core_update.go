@@ -225,7 +225,7 @@ func InstallCore(ctx context.Context, direct, preview, upgrade bool) error {
 	return installCorePackage(ctx, "", direct, preview)
 }
 
-func UninstallCore(ctx context.Context, direct bool) (result error) {
+func UninstallCore(ctx context.Context, direct bool) error {
 	lock, err := Lock()
 	if err != nil {
 		return err
@@ -234,6 +234,10 @@ func UninstallCore(ctx context.Context, direct bool) (result error) {
 	if err := CheckMaintenance(); err != nil {
 		return err
 	}
+	return uninstallCoreLocked(ctx, direct)
+}
+
+func uninstallCoreLocked(ctx context.Context, direct bool) (result error) {
 	state, err := readState()
 	if err != nil {
 		return err
@@ -297,6 +301,13 @@ func UninstallCore(ctx context.Context, direct bool) (result error) {
 	state.ProfileRequired = state.needsConfiguration()
 	state.Managed = false
 	if err := saveState(state); err != nil {
+		return err
+	}
+	if err := restoreFile(coreCache, nil); err != nil {
+		return err
+	}
+	job := readUpdate("core")
+	if err := setUpdate("core", updateState{State: "idle", Direct: job.Direct, Preview: job.Preview}); err != nil {
 		return err
 	}
 	return os.Remove(corePending)
@@ -521,11 +532,7 @@ func backupExecutable(source, target string) error {
 	if !info.Mode().IsRegular() || info.Sys().(*syscall.Stat_t).Uid != 0 {
 		return errors.New("standalone sing-box is not a regular root-owned executable")
 	}
-	data, err := os.ReadFile(source)
-	if err != nil {
-		return err
-	}
-	return store.Write(target, data, info.Mode().Perm())
+	return store.CopyFile(source, target, info.Mode().Perm())
 }
 
 func previousCore(ctx context.Context, version string, direct bool, directory, extraction string) (string, error) {
@@ -579,7 +586,7 @@ func nativeRollbackPackage(ctx context.Context, directory string, matches func(s
 		name := "sing-box_" + strings.ReplaceAll(string(version), ":", "%3a") + "_" + arch + ".deb"
 		candidate := filepath.Join(directory, name)
 		cached := filepath.Join("/var/cache/apt/archives", name)
-		if data, err := os.ReadFile(cached); err == nil && store.Write(candidate, data, 0o600) == nil {
+		if err := store.CopyFile(cached, candidate, 0o600); err == nil {
 			candidates = append(candidates, candidate)
 		} else {
 			// APT authenticates downloads against its configured repository metadata.

@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react'
-import { Checkbox, Spinner } from '@fluentui/react-components'
+import { useEffect, useMemo, useState } from 'react'
+import { Checkbox, Input, Spinner } from '@fluentui/react-components'
 import { Button } from './Button'
 import type { FrontendHost, LoopbackApp, LoopbackChange } from './host'
 import { useLanguage } from './LanguageProvider'
@@ -16,12 +16,13 @@ export function LoopbackSettings({ client, disabled }: {
     <SettingsRow label={t('UWP loopback')}>
       <Button appearance="secondary" disabled={disabled} onClick={() => setOpen(true)}>{t('Edit')}</Button>
     </SettingsRow>
-    {open && <LoopbackDialog client={client} close={() => setOpen(false)} />}
+    <LoopbackDialog client={client} open={open} close={() => setOpen(false)} />
   </>
 }
 
-function LoopbackDialog({ client, close }: {
+function LoopbackDialog({ client, open, close }: {
   client: NonNullable<FrontendHost['loopbackExemptions']>
+  open: boolean
   close(): void
 }) {
   const { t } = useLanguage()
@@ -31,27 +32,37 @@ function LoopbackDialog({ client, close }: {
   const [saving, setSaving] = useState(false)
   const [readFailed, setReadFailed] = useState(false)
   const [saveFailed, setSaveFailed] = useState(false)
+  const [search, setSearch] = useState('')
+  const visibleApps = useMemo(() => {
+    const query = search.trim().toLocaleLowerCase()
+    return (apps ?? []).filter(app => `${app.name} ${app.packageName ?? ''}`.toLocaleLowerCase().includes(query))
+      .sort((left, right) => left.name.localeCompare(right.name))
+  }, [apps, search])
 
   useEffect(() => {
+    if (!open) return
     let active = true
+    setApps(undefined)
+    setSelection({})
+    setReadFailed(false)
+    setSaveFailed(false)
+    setSearch('')
     client.read().then(value => {
       if (active) setApps(value)
     }, () => {
       if (active) setReadFailed(true)
     })
     return () => { active = false }
-  }, [client, revision])
+  }, [client, open, revision])
 
   const changes: LoopbackChange[] = (apps ?? []).flatMap(app => {
     const exempt = selection[app.sid]
     return exempt === undefined || exempt === app.exempt ? [] : [{ sid: app.sid, exempt }]
   })
   const reload = () => {
-    setReadFailed(false)
-    setApps(undefined)
-    setSelection({})
     retry(value => value + 1)
   }
+  const selectVisible = (exempt: boolean) => setSelection(previous => ({ ...previous, ...Object.fromEntries(visibleApps.map(app => [app.sid, exempt])) }))
   const save = async () => {
     setSaving(true)
     setSaveFailed(false)
@@ -60,24 +71,32 @@ function LoopbackDialog({ client, close }: {
       close()
     } catch {
       setSaveFailed(true)
-      reload()
+    } finally {
       setSaving(false)
     }
   }
 
-  return <ProductDialog open title={t('UWP loopback exemption')} closeLabel={t('Close')}
+  return <ProductDialog open={open} title={t('UWP loopback exemption')} closeLabel={t('Close')}
     busy={saving} onOpenChange={value => { if (!value) close() }} footer={<>
-      <Button appearance="primary" disabled={saving || !changes.length} onClick={() => void save()}>{t('Save')}</Button>
       <Button appearance="secondary" disabled={saving} onClick={close}>{t('Cancel')}</Button>
+      <Button appearance="primary" disabled={saving || !changes.length} onClick={() => void save()}>{t('Save')}</Button>
     </>}>
     {saveFailed && <p role="alert">{t('Could not save UWP loopback exemptions.')}</p>}
     {readFailed ? <><p role="alert">{t('Could not read UWP loopback exemptions.')}</p>
       <Button onClick={reload}>{t('Retry')}</Button></> : !apps ? <Spinner label={t('Loading UWP applications…')} />
-      : apps.length ? <div className="loopback-apps">
-        {[...apps].sort((left, right) => left.name.localeCompare(right.name)).map(app =>
+      : apps.length ? <><Input value={search} onChange={(_, data) => setSearch(data.value)}
+        disabled={saving} aria-label={t('Search applications')} placeholder={t('Search applications')} />
+      <div className="loopback-actions">
+        <Button size="small" disabled={saving || !visibleApps.length} onClick={() => selectVisible(true)}>{t('All')}</Button>
+        <Button size="small" disabled={saving || !visibleApps.length} onClick={() => selectVisible(false)}>{t('None')}</Button>
+        <span>{t('Selected')} {apps.filter(app => selection[app.sid] ?? app.exempt).length}</span>
+      </div>
+      <div className="loopback-apps">
+        {visibleApps.map(app =>
           <Checkbox key={app.sid} checked={selection[app.sid] ?? app.exempt} disabled={saving}
             onChange={(_, data) => setSelection(previous => ({ ...previous, [app.sid]: data.checked === true }))}
             label={<>{app.name}{app.packageName && app.packageName !== app.name && <small>{app.packageName}</small>}</>} />)}
-      </div> : <p>{t('No UWP applications found')}</p>}
+      </div>
+      {!visibleApps.length && <p role="status">{t('No matching applications')}</p>}</> : <p>{t('No UWP applications found')}</p>}
   </ProductDialog>
 }

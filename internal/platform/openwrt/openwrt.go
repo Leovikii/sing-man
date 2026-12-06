@@ -38,7 +38,7 @@ func Run(ctx context.Context, name string, args ...string) ([]byte, error) {
 		case "/usr/bin/apt-get":
 			budget = 4 * time.Minute
 		case "/usr/bin/dpkg":
-			if args[0] == "--force-confold" || args[0] == "--remove" {
+			if args[0] == "--force-confold" || args[0] == "--remove" || args[0] == "--purge" {
 				budget = 4 * time.Minute
 			}
 		case "/usr/bin/apk":
@@ -86,8 +86,12 @@ func Version(ctx context.Context, binary string) (string, error) {
 }
 
 func get(ctx context.Context, key string) (string, error) {
+	return readUCI(ctx, "sing-box.main."+key)
+}
+
+func readUCI(ctx context.Context, key string) (string, error) {
 	const uci = "/sbin/uci"
-	value, err := Run(ctx, uci, "get", "sing-box.main."+key)
+	value, err := Run(ctx, uci, "get", key)
 	if err == nil {
 		return strings.TrimSpace(string(value)), nil
 	}
@@ -156,8 +160,12 @@ func Action(ctx context.Context, action string) error {
 	}
 	switch action {
 	case "start", "restart", "enable":
-		if err := do(ctx, "/sbin/uci", "-q", "export", "sing-box"); err != nil {
+		section, err := readUCI(ctx, "sing-box.main")
+		if err != nil {
 			return err
+		}
+		if section == "" {
+			return do(ctx, Init, action)
 		}
 		allowed, err := allowsStart(ctx)
 		if err != nil {
@@ -246,7 +254,11 @@ func Read(ctx context.Context) (core Core, err error) {
 	}
 	core.Boot, err = Enabled(ctx, Init)
 	if err == nil && core.Boot {
-		core.Boot, err = allowsStart(ctx)
+		var section string
+		section, err = readUCI(ctx, "sing-box.main")
+		if err == nil && section != "" {
+			core.Boot, err = allowsStart(ctx)
+		}
 	}
 	return core, err
 }
@@ -302,11 +314,8 @@ func Logs(ctx context.Context) []string {
 	if err != nil {
 		return nil
 	}
-	if len(data) > 48<<10 {
-		data = data[len(data)-(48<<10):]
-	}
-	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
-	logs := lines[:0]
+	lines := RecentLogLines(data)
+	var logs []string
 	for _, line := range lines {
 		if strings.Contains(line, "sing-box") || strings.Contains(line, "sing-man-core") {
 			logs = append(logs, line)
@@ -315,13 +324,39 @@ func Logs(ctx context.Context) []string {
 	return logs
 }
 
+func RecentLogLines(data []byte) []string {
+	if len(data) > 48<<10 {
+		start := len(data) - (48 << 10)
+		if data[start-1] != '\n' {
+			_, rest, found := strings.Cut(string(data[start:]), "\n")
+			if !found {
+				return nil
+			}
+			data = []byte(rest)
+		} else {
+			data = data[start:]
+		}
+	}
+	if trimmed := strings.TrimSpace(string(data)); trimmed != "" {
+		return strings.Split(trimmed, "\n")
+	}
+	return nil
+}
+
 func ProcPath(pid int, name string) string {
 	return filepath.Join("/proc", strconv.Itoa(pid), name)
 }
 
 func Require() error {
 	data, err := os.ReadFile("/etc/os-release")
-	if err != nil || !(strings.Contains(string(data), "\nID=\"openwrt\"\n") || strings.Contains(string(data), "\nID=openwrt\n")) {
+	isOpenWrt := false
+	for _, line := range strings.Split(string(data), "\n") {
+		if value, ok := strings.CutPrefix(line, "ID="); ok {
+			isOpenWrt = strings.Trim(strings.TrimSpace(value), "\"'") == "openwrt"
+			break
+		}
+	}
+	if err != nil || !isOpenWrt {
 		return errors.New("this operation requires an OpenWrt host")
 	}
 	for _, path := range []string{"/usr/bin/apk", "/bin/ubus", "/sbin/uci"} {
