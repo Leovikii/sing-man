@@ -53,7 +53,7 @@
   - `sing-box` 与 GUI 存活监控均阻塞在内核对象句柄 `WaitForMultipleObjects`；
   - 日志从 stdout/stderr 管道被动读取并写入固定上限（约 256 KiB）环形缓冲，沿用 `bufio.Reader.ReadLine()` 防超长行阻塞；
   - Dashboard 探活保留在 GUI 窗口可见时执行，服务进程不做任何周期性定时器轮询。
-  - 运行期服务进程常驻内存目标 **≤ 10 MB**、空闲 CPU **0.00%**、定时器唤醒 **0 次/秒**。
+  - 运行期服务进程私有工作集（Private Working Set）目标 **≤ 10 MB**、空闲 CPU **0.00%**、定时器唤醒 **0 次/秒**。
 - **电源与休眠事件（`SERVICE_ACCEPT_POWEREVENT`）**：
   - 服务订阅 `PBT_APMSUSPEND`（休眠前）与 `PBT_APMRESUMEAUTOMATIC`（唤醒后），向 GUI 推送电源唤醒事件或检查 `sing-box` 与 TUN 状态，缓解笔记本合盖唤醒后连接假死问题。
 
@@ -282,7 +282,7 @@
 | :--- | :--- |
 | **自动化测试** | Go 单元测试与 `-race` 覆盖 Named Pipe 协议编解码、服务状态机（空闲超时退出、GUI 进程句柄断开回收）、受保护目录 ACL/防重解析点校验、内核包 SHA-256 独立复验与回滚、`WM_ENDSESSION` 与 `HKEY_USERS\<SID>` 代理恢复逻辑；`pnpm test` 覆盖共享契约与前端交互。 |
 | **Windows 物理机（免 UAC 与生命周期）** | 验证提权安装器自动注册服务并在收尾**降权启动普通权限 GUI**（任务管理器/令牌核验为 Medium IL）；验证首次及后续切换 Proxy/TUN/Dual、启停、重启、开机自连 TUN **全程零 UAC**；验证 GUI 未连接时服务未运行（0 进程）、停止内核 10–15s 后服务自动退出、退出 GUI 后后台 0 进程、任务管理器强杀 GUI 后服务秒级回收 `sing-box` 并恢复代理退出。 |
-| **笔记本续航与电源** | 验证服务运行期间空闲 CPU 接近 `0.00%`、内存 `≤ 10 MB`、无周期性唤醒；验证合盖休眠与唤醒后 TUN/连接状态恢复正常。 |
+| **笔记本续航与电源** | 验证服务运行期间空闲 CPU 接近 `0.00%`、私有工作集 `≤ 10 MB`、无周期性唤醒；验证合盖休眠与唤醒后 TUN/连接状态恢复正常。 |
 | **关机代理恢复（三层兜底）** | 验证在系统代理、TUN 与组合模式下，**保持开启系统代理不退出程序直接重启/关机**，再次开机登录前/自启运行前注册表 `ProxyEnable` 已恢复，无断网窗口；验证强杀 GUI 后服务自动恢复 `HKEY_USERS\<SID>` 代理。 |
 | **安全、误报与卸载清理** | 验证普通用户无法修改 `%ProgramFiles%\Sing Man\` 与 `%ProgramData%\Sing Man\` 下的程序与内核文件、无法跨远程连接 Named Pipe、服务拒绝任意路径/篡改包；核查安装/卸载全程无 `powershell.exe`/`cmd.exe`/`sc.exe` 子进程并实测 Windows Defender 无误报；验证交互与静默卸载后服务已注销、`%ProgramFiles%\Sing Man` / `%ProgramData%\Sing Man` / `%LOCALAPPDATA%\Sing Man` 与注册表零残留。 |
 | **Linux 回归与发版** | 确认共享 `ui/` 与 `internal/` 变更未破坏 Debian / OpenWrt 构建、WebUI 与 CLI 子命令回归；验证 WebUI 重启后面板转发端口保持固定、无需重新点击面板连接按钮；验证 Linux TUI 在 `cmd/cli/main_test.go` 按键驱动测试及 Debian/OpenWrt SSH 实机终端下（含 `80×24`、中文对齐、备用屏退出恢复、键盘与 SGR 鼠标、表单粘贴、日志查看、异步进度与非 TTY 帮助提示）全部正常；验证 Windows 导入支持入站覆盖的配置时自动开启「覆盖入站」与「IPv6」且「代理所有端口」保持默认关闭；按 [发布规范](DEVELOPMENT.md#发布) 完成版本、变更日志、签名与可编辑 Release 草稿验收。 |

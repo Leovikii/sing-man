@@ -5,6 +5,8 @@
 - Run the Windows GUI as the desktop user and all sing-box modes in one demand-start kernel service.
 - Install the Windows application and service under Program Files with one administrator authorization.
 - Restore system proxy settings on session end, GUI failure, or the next application start.
+- Add a keyboard- and mouse-friendly terminal UI for Debian and OpenWrt.
+- Enable startup delay by default when turning on sing-box autostart on Linux.
 - Keep the Linux WebUI dashboard origin stable across service restarts.
 - Default to inbound and IPv6 overrides for new compatible Windows profiles.
 
