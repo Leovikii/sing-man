@@ -145,14 +145,14 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
     enabled: snapshot.portOverride, disabled: status === 'unavailable' || installing || Boolean(pending && pending.kind !== 'mode'),
     busy: portPending, error: '', onChange: (enabled: boolean) => void execute({ kind: 'mode', value: enabled ? 'all' : 'config' }),
   }
+  const runUpdate = (target: UpdateTarget, kind: 'checkUpdate' | 'installUpdate') => {
+    const options = target === 'core' ? coreOptions : {}
+    dismissUpdateFailure()
+    void execute({ kind, target, ...options })
+  }
   const versionInfo = (target: UpdateTarget, version: string | null): VersionInfo => {
     const update = snapshot.updates?.[target]
-    const options = target === 'core' ? coreOptions : {}
-    const runUpdate = (kind: 'checkUpdate' | 'installUpdate') => {
-      dismissUpdateFailure()
-      void execute({ kind, target, ...options })
-    }
-    const install = () => runUpdate('installUpdate')
+    const install = () => runUpdate(target, 'installUpdate')
     return { version,
       unavailableReason: target === 'app' && !update && status !== 'loading' && status !== 'unavailable' ? t('Program updates require a release public key.') : undefined,
       update: update && {
@@ -160,7 +160,7 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
       state: pending?.kind === 'checkUpdate' && pending.target === target ? 'checking'
         : update.state,
       progress: update.progress ?? 0, remoteVersion: update.version ?? '', onUpdate: target === 'app' ? updatePrompt.show : install,
-      onRetry: install, onCheck: () => runUpdate('checkUpdate'),
+      onRetry: install, onCheck: () => runUpdate(target, 'checkUpdate'),
       disabled: busy || installing, restartOnSuccess: false,
     } }
   }
@@ -214,7 +214,7 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
       ? <Button appearance="primary" disabled={powerBusy} onClick={() => void execute({ kind: 'start' })}>{t('Start')}</Button>
       : status === 'configMissing' ? <Button appearance="primary" disabled={busy} onClick={() => setSettings('profiles')}>{t('Open settings')}</Button>
         : status === 'coreMissing' && coreUpdate
-          ? <Button appearance="primary" disabled={busy || installing} onClick={() => void execute({ kind: 'installUpdate', target: 'core', ...coreOptions })}>
+          ? <Button appearance="primary" disabled={busy || installing} onClick={() => runUpdate('core', 'installUpdate')}>
             {t(coreUpdate.state === 'installError' ? 'Retry download' : 'Download sing-box')}</Button> : undefined
   const persistent = status === 'unavailable' || status === 'permissionRequired' || status === 'recoveryFailed' || status === 'error'
   const restartNotice = status === 'running' && inboundOverride?.restartRequired && <ServiceStatusNotice
@@ -266,9 +266,6 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
               <SettingsSwitch label={t('Download acceleration')} checked={!selectedKernelDirect} disabled={busy || installing || pending?.kind === 'setCoreDirect'}
                 onChange={(_, data) => void execute({ kind: 'setCoreDirect', coreDirect: !data.checked })} />
             </>}
-            {status === 'coreMissing' && coreUpdate && <div className="service-settings-actions">
-              <Button disabled={busy || installing} onClick={() => void execute({ kind: 'installUpdate', target: 'core', ...coreOptions })}>{t('Download sing-box')}</Button>
-            </div>}
           </>}
           general={(autoConnect !== undefined || closeAction !== undefined || client.loopbackExemptions || client.signOut) && <>
             {autoConnect !== undefined && <>
@@ -344,6 +341,6 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
     <AppUpdateDialog open={updatePrompt.open} onOpenChange={updatePrompt.setOpen}
       version={snapshot.appVersion ?? client.appVersion} nextVersion={availableAppVersion} notes={snapshot.updates?.app?.notes}
       disabled={busy || installing || !availableAppVersion}
-      onUpdate={() => { updatePrompt.setOpen(false); setSettings('app'); dismissUpdateFailure(); void execute({ kind: 'installUpdate', target: 'app' }) }} />
+      onUpdate={() => { updatePrompt.setOpen(false); setSettings('app'); runUpdate('app', 'installUpdate') }} />
   </ServiceWindow>
 }

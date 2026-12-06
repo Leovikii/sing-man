@@ -2,7 +2,7 @@
 
 `ui/` 维护共享界面及契约。Alpha 9 沿用 Alpha 8 建立的 Windows GUI、Linux CLI/WebUI 及发布流程。 [前端设计](UI_DESIGN.md)
 
-**当前计划**　[Alpha 9 开发方案](ALPHA_9_PLAN.md) · [Alpha 9 开发进度台账](ALPHA_9_PROGRESS.md)
+**版本记录**　[Alpha 9 开发方案](ALPHA_9_PLAN.md) · [Alpha 9 结项台账](ALPHA_9_PROGRESS.md)
 
 Alpha 9 的发布验收覆盖干净首装和旧版本完整卸载后重装。Linux 卸载 Alpha 8 后检查并清理遗留的 Sing Man 配置和状态，再安装 Alpha 9 并在 WebUI 设置管理员账号和密码。 [服务端卸载](SERVER.md#update-recover-and-uninstall)
 

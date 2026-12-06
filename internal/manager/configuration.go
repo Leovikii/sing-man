@@ -487,6 +487,9 @@ func Recover(ctx context.Context) error {
 		if target == "app" && fileExists(appPending) {
 			continue
 		}
+		if target != "remove-core" {
+			_ = os.Remove(progressPath(target))
+		}
 		job := readUpdate(target)
 		if job.State == "updating" {
 			job.State = "installError"

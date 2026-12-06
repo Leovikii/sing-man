@@ -104,16 +104,27 @@ async function checkVersionRows(browser) {
     installError: ['Retry update', 'Retry update'],
   }
   const root = path.resolve('cmd/cli/assets/dist')
-  for (const [state, labels] of Object.entries(states)) {
+  const cases = [...Object.entries(states),
+    ['idle', ['Check for updates', 'Download'], true],
+    ['installError', ['Retry update', 'Retry download'], true],
+    ['updating', states.updating, true],
+    ['updating', states.updating, true, 100],
+  ]
+  for (const [state, labels, missingKernel, progress = 36] of cases) {
     const page = await browser.newPage({ viewport: { width: 1040, height: 720 }, locale: 'en-US' })
-    const update = { state, version: '9.9.9', progress: 36, notes: '[Fixture release notes](https://example.test/notes)' }
+    const update = { state, version: '9.9.9', progress, notes: '[Fixture release notes](https://example.test/notes)' }
     const snapshot = {
       status: 'stopped', coreVersion: '1.14.7', appVersion: '0.1.0-test.1',
       profiles: [], logs: [], settings: {}, canManageProfiles: true, canRemoveCore: true, dashboard: { state: 'disabled' },
       updates: { app: update, core: update },
     }
     let grants = 0
-    if (state === 'idle') {
+    if (missingKernel) {
+      snapshot.status = 'coreMissing'
+      snapshot.coreVersion = null
+      snapshot.canRemoveCore = false
+      snapshot.updates.core = { ...update, direct: true, preview: true }
+    } else if (state === 'idle') {
       snapshot.status = 'running'
       snapshot.dashboard = { state: 'ready', url: '/ui/', managed: true }
       await page.route('http://sing-man-panel.test/**', route => route.fulfill({ contentType: 'text/html', body: '<h1>Panel fixture</h1>' }))
@@ -141,7 +152,11 @@ async function checkVersionRows(browser) {
       return route.fulfill({ path: path.join(root, pathname === '/' ? 'index.html' : pathname.slice(1)) })
     })
     await page.goto('http://sing-man.test/')
-    if (state === 'idle') {
+    if (missingKernel && state !== 'updating') {
+      const label = state === 'installError' ? 'Retry download' : 'Download sing-box'
+      await page.getByRole('button', { name: label, exact: true }).waitFor()
+    }
+    if (state === 'idle' && !missingKernel) {
       await checkFavicon(page)
       const panel = page.locator('iframe[title="sing-box Dashboard"]')
       await panel.contentFrame().getByText('Panel fixture').waitFor()
@@ -192,8 +207,20 @@ async function checkVersionRows(browser) {
       assert.equal(await row.locator('.version-details > span:not(.version-announcement):not([hidden])').count(), 0, state)
       const label = state === 'updating' ? await row.getByRole('progressbar').getAttribute('aria-label') : await row.getByRole('button', { name: labels[i], exact: true }).textContent()
       assert.equal(label, labels[i], state)
+      if (state === 'updating') {
+        assert.equal(await row.getByRole('status').filter({ hasText: progress === 100 ? 'Installing…' : `${progress}%` }).count(), 1)
+      }
     }
-    if (state === 'idle') {
+    if (missingKernel) {
+      const actions = page.getByRole('tabpanel').getByRole('button', { name: /^(Download|Download sing-box|Retry download)$/ })
+      assert.equal(await actions.count(), state === 'updating' ? 0 : 1)
+      if (state !== 'updating') {
+        const command = page.waitForRequest(request => new URL(request.url()).pathname === '/api/v1/commands' &&
+          request.postDataJSON()?.kind === 'installUpdate')
+        await actions.click()
+        assert.deepEqual((await command).postDataJSON(), { kind: 'installUpdate', target: 'core', coreDirect: true, corePreview: true })
+      }
+    } else if (state === 'idle') {
       await page.getByRole('button', { name: 'Check for updates', exact: true }).first().click()
       const first = page.getByText('Fixture notification 1', { exact: true })
       await first.waitFor()
@@ -216,6 +243,7 @@ async function checkVersionRows(browser) {
     await page.close()
   }
   console.log('PASS program and kernel version rows across all eight update states')
+  console.log('PASS missing kernel shows one settings action or progress only')
 }
 
 async function checkFavicon(page) {

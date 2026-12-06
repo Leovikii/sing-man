@@ -19,6 +19,7 @@ import (
 
 	"github.com/Leovikii/sing-man/internal/apprelease"
 	"github.com/Leovikii/sing-man/internal/corefetch"
+	"github.com/Leovikii/sing-man/internal/downloadprogress"
 	"github.com/Leovikii/sing-man/internal/platform"
 	"github.com/Leovikii/sing-man/internal/store"
 )
@@ -45,7 +46,51 @@ func readUpdate(target string) updateState {
 	if err != nil {
 		return updateState{State: "idle"}
 	}
+	if target == "app" || target == "core" {
+		return mergeDownloadProgress(progressPath(target), update)
+	}
 	return update
+}
+
+type progressRecord struct {
+	ID       string `json:"id"`
+	Progress int    `json:"progress"`
+}
+
+func progressPath(target string) string {
+	return filepath.Join(RunDir, "progress-"+target+".json")
+}
+
+func mergeDownloadProgress(path string, job updateState) updateState {
+	if job.ID != "" && job.State == "updating" && job.Progress < 100 {
+		progress, err := store.Read[progressRecord](path)
+		if err == nil && progress.ID == job.ID && progress.Progress > job.Progress && progress.Progress < 100 {
+			job.Progress = progress.Progress
+		}
+	}
+	return job
+}
+
+func downloadReporter(target, id string, size int64) io.Writer {
+	if err := os.MkdirAll(RunDir, 0o750); err != nil {
+		return nil
+	}
+	path := progressPath(target)
+	return downloadprogress.New(size, time.Second, func(percent int) {
+		_ = writeDownloadProgress(path, progressRecord{ID: id, Progress: percent})
+	})
+}
+
+func writeDownloadProgress(path string, progress progressRecord) error {
+	file, err := os.CreateTemp(filepath.Dir(path), ".progress-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	if err := errors.Join(json.NewEncoder(file).Encode(progress), file.Close()); err != nil {
+		return err
+	}
+	return os.Rename(file.Name(), path)
 }
 
 func setUpdate(target string, update updateState) error {
@@ -336,13 +381,21 @@ func RunUpdate(ctx context.Context, target, id, appVersion string) error {
 	if job.ID != id || job.State != "updating" {
 		return errors.New("unknown update job")
 	}
+	if target != "remove-core" {
+		defer os.Remove(progressPath(target))
+		if job.Progress < 100 {
+			job.Progress = 0
+		}
+	}
 	if target == "core" {
 		core, readErr := platform.Read(ctx)
 		err = readErr
 		if err == nil {
 			if !canInstallCore(core) {
 				err = errors.New("installed sing-box version could not be verified")
-			} else if job.Version == "" || core.Version == "" {
+			} else if core.Version == "" {
+				job.Version = ""
+			} else if job.Version == "" {
 				var release corefetch.Asset
 				release, err = coreLatest(ctx, job.Direct, job.Preview)
 				job.Version = release.Version
@@ -352,7 +405,7 @@ func RunUpdate(ctx context.Context, target, id, appVersion string) error {
 					job.State = "latest"
 					return setUpdate(target, job)
 				}
-				err = installCorePackage(ctx, job.Version, job.Direct, job.Preview)
+				err = installCorePackage(ctx, job.Version, job.Direct, job.Preview, &job)
 			}
 		}
 	} else if target == "remove-core" {
@@ -364,7 +417,7 @@ func RunUpdate(ctx context.Context, target, id, appVersion string) error {
 		job.Mirror = ""
 	}
 	if err != nil {
-		job.State, job.Error = "installError", err.Error()
+		job.State, job.Error, job.Progress = "installError", err.Error(), 0
 	} else {
 		job.State, job.Progress = "success", 100
 	}
@@ -389,6 +442,8 @@ func PrepareUninstall(ctx context.Context) error {
 		return err
 	}
 	defer lock.Close()
+	defer os.Remove(progressPath("app"))
+	defer os.Remove(progressPath("core"))
 	return errors.Join(platform.PanelAction(ctx, "stop"), platform.PanelAction(ctx, "disable"),
 		platform.DisableCoreHelper(ctx, platform.FallbackService), restoreNativeCore(ctx), platform.StopCoreBoot(ctx))
 }

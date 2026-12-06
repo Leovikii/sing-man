@@ -42,7 +42,7 @@ export function useUpdatePrompt(version: string | undefined, blocked: boolean) {
   return { open, setOpen, show }
 }
 
-export function AppUpdateDialog({ open, onOpenChange, version, nextVersion, notes, disabled, onUpdate, onOpenLink }: {
+export function AppUpdateDialog({ open, onOpenChange, version, nextVersion, notes, disabled, onUpdate }: {
   open: boolean
   onOpenChange(open: boolean): void
   version: string
@@ -50,7 +50,6 @@ export function AppUpdateDialog({ open, onOpenChange, version, nextVersion, note
   notes?: string
   disabled?: boolean
   onUpdate(): void
-  onOpenLink?(url: string): void
 }) {
   const { t } = useLanguage()
   const changelog = useMemo(() => notes?.trim() ? renderChangelog(notes) : '', [notes])
@@ -66,8 +65,7 @@ export function AppUpdateDialog({ open, onOpenChange, version, nextVersion, note
         const link = (event.target as Element).closest('a')
         if (!link) return
         event.preventDefault()
-        if (onOpenLink) onOpenLink(link.href)
-        else window.open(link.href, '_blank', 'noopener,noreferrer')
+        window.open(link.href, '_blank', 'noopener,noreferrer')
       }} />
     </div> : <p>{t('Release notes unavailable')}</p>}
   </ProductDialog>

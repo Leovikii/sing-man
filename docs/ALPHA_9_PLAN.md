@@ -259,13 +259,24 @@
   - `internal/manager/manager.go:614-617` & `cmd/cli/menu.go:278-294`：`setCoreBoot`/`saveSettings` 默认值与 `kernelMenu` 展示与 `snapshot()` 的有效 `startupDelay` 逻辑（`delay || (!core.Boot && state.Delayed)`）保持一致。
   - `shell/installer/main.sh:74`：缺失二进制卸载兜底可选增检 `sing-man-core-boot` 启用态，避免无 `core-origin.json` 时丢失原生自启恢复提示。
 
+### 5. 全平台下载进度同步（性能优先方案）
+- **现状问题**：前端 WebUI 已在 `state === 'updating'` 时以 `1.5s` 轮询 `/api/v1/snapshot` 并按 `progress`（`0–99%` 下载、`100` 显示「安装中…」）渲染，但 Linux 后端 `internal/manager/core_update.go:144`（`client.Download`）与 `internal/manager/app_update.go:58`（`record.Download`）均传入 `progress = nil`，导致 OpenWrt 与 Debian 下载期间进度全程停留在 `0%` 直至结束。Windows 侧（`cmd/gui/update_windows.go`）已接入进度回调但按每 1% 无时间节流通知前端。
+- **性能优先设计原则**：
+  - **Linux 零闪存磨损（`tmpfs` + 双节流）**（`internal/manager/updates.go`、`core_update.go`、`app_update.go`）：
+    - 在 `internal/manager/` 实现轻量 `downloadProgress` `io.Writer`，热路径仅做字节累加与整数百分比计算（上限钳位 `99`）。
+    - **按时间与变化双节流**：仅当 `percent > last && (percent == 99 || time.Since(lastWrite) >= 1*time.Second)`（匹配前端 `1.5s` 轮询）时，将极简 JSON `{"id":"<jobID>","progress":<0-99>}` 写入内存盘 **`RunDir`**（`/var/run/sing-man/progress-<target>.json`，同目录临时文件 + 原子 `os.Rename`，**禁止 `fsync`**），彻底避免 OpenWrt SPI Flash 写放大。
+    - `fetchCore` 与 `installApp` 统一传入该 `progress` `io.Writer`。下载与校验完成、进入解压/包安装（`apk add` / `dpkg`）前将 `update-<target>.json` 写入 `progress = 100`（前端自动切为「安装中…」不确定进度条）；首次安装内核解析出 `job.Version` 后顺带落盘目标版本。
+    - `readUpdate(target)` 仅在 `State == "updating"` 且 `Progress < 100` 时尝试合并 `RunDir/progress-<target>.json`（须校验 `id == update.ID` 且 `progress > update.Progress && progress < 100`，读取失败静默回退）。
+    - `RunUpdate` 结束（无论 `success`/`latest`/`installError`）及 `PrepareUninstall` 清理 `RunDir/progress-<target>.json`，确保无残留。
+  - **Windows IPC 节流**（`cmd/gui/update_windows.go`）：为 `downloadProgress` 增加时间节流（例如每 ≥150–250ms 且百分比递增时才调用 `b.setUpdate` / 触发 Wails 事件，末尾完成点立即上报），避免高速网络下 1 秒内触发 100 次 Wails IPC 与 `Snapshot()` 序列化。
+
 ---
 
 ## 验收与回归门槛
 
 | 范围 | 必验项 |
 | --- | --- |
-| **自动化测试** | 沿用 CI 的 Windows 和 Linux 构建矩阵，在对应宿主构建前端嵌入资源后执行 Go 测试。Linux 跑 `go test ./...`、`go vet ./...`，在支持 race detector 的 Linux runner 跑 `go test -race ./...`。Windows 含原生 GUI 测试和 NSIS 安装脚本。共享 UI 跑 `pnpm test` 与浏览器测试，Shell 运行 `bash shell/tests/installer.sh "$usign"`。回归测试随任务覆盖可信下载、Dashboard `POST` 连接与请求边界、首次设密与 30 天滑动续期、订阅、限流、连续 Toast 定时、双栈监听归属、`RecoverApp` 并发安全与更新状态。 |
+| **自动化测试** | 沿用 CI 的 Windows 和 Linux 构建矩阵，在对应宿主构建前端嵌入资源后执行 Go 测试。Linux 跑 `go test ./...`、`go vet ./...`，在支持 race detector 的 Linux runner 跑 `go test -race ./...`。Windows 含原生 GUI 测试和 NSIS 安装脚本。共享 UI 跑 `pnpm test` 与浏览器测试，Shell 运行 `bash shell/tests/installer.sh "$usign"`。回归测试随任务覆盖可信下载、Dashboard `POST` 连接与请求边界、首次设密与 30 天滑动续期、订阅、限流、连续 Toast 定时、双栈监听归属、`RecoverApp` 并发安全、`RunDir` 下载进度节流/合并/清理与更新状态。 |
 | **前端与视觉** | 验证 CLI/GUI 构建产物与预览页浏览器标签均正确加载品牌 Favicon（无 404）；验证首次登录创建账号密码（含错误不闪表单与 `409` 切换）、密码管理器自动填充属性与 30 天记住设备勾选；验证 Dashboard ↔ 设置页（含 Windows 11 原生 Mica 透出与卡片层级）、设置三页签（无横向滚动条闪现）、Dashboard 就绪与登录进入的页面动效、`iframe` 保活及 `prefers-reduced-motion` 瞬切；验证重启按钮无重叠 Tooltip、内核与程序本体右侧单一状态展示、破坏性弹窗危险色、焦点回归与同组按钮等宽。 |
 | **Windows 物理机** | 管理员（TUN/Mixed）运行时验证普通权限快捷方式唤起、升级和卸载交接，以及取消 UAC 后的行为。验证普通安装目录、当前版本自更新使用已登记的自定义目录、`:port`/空 `listen` 双栈代理与面板归属、托盘启停同步、超长日志、停止超时恢复系统代理，以及 UWP 搜索与批量保存。重点验收**静默与交互卸载**：WebView2 退出占用重试、损坏 `proxy.json` 不阻塞卸载、`sing-man.exe.old` 兜底恢复代理、`%LOCALAPPDATA%\Sing Man` 与 `StartupApproved\Run` 零残留。 |
 | **Debian / OpenWrt** | 验证初始化输出 WebUI 地址、浏览器首次设密只成功一次、记住设备与主动续期、CLI 改密和重置让旧会话失效。卸载 Alpha 8 后检查并清理旧配置与状态，再安装 Alpha 9。验证 **OpenWrt 接管系统既有 `sing-box`（含无 UCI `sing-box.main` 场景）可正常开启开机自启与延迟启动**。重点验收**卸载清理**：存在残留 `*.pending`/`updating` 时可正常卸载、卸载后无 `/etc/sing-man` / `/usr/lib/sing-man` / `/var/lib/sing-man` / `/var/lock/sm-manager.lock` / `/etc/rc.d/*sing-man*` / `multi-user.target.wants/sing-man*.service` / `sing-man` 系统用户组 / `/etc/sing-box/.sing-man-candidate-*` 残留。验证无内核时启用和停用 WebUI 及 `override` 正常、安装器遇 `*.pending` 中止、服务重启、HTTP 局域网的 Dashboard `POST` 隔离与低内存设备内核更新。 |

@@ -16,6 +16,7 @@ import (
 	"github.com/Leovikii/sing-man/cmd/cli/packaging"
 	"github.com/Leovikii/sing-man/internal/apprelease"
 	"github.com/Leovikii/sing-man/internal/corefetch"
+	"github.com/Leovikii/sing-man/internal/downloadprogress"
 	"golang.org/x/sys/windows"
 )
 
@@ -31,20 +32,12 @@ func (b *Backend) setUpdate(target, state, version, detail string, progress int)
 	b.notify()
 }
 
-type downloadProgress struct {
-	written, size int64
-	last          int
-	report        func(int)
-}
+const downloadReportInterval = 200 * time.Millisecond
 
-func (p *downloadProgress) Write(data []byte) (int, error) {
-	p.written += int64(len(data))
-	percent := int(100 * p.written / p.size)
-	if percent != p.last {
-		p.last = percent
-		p.report(min(100, percent))
-	}
-	return len(data), nil
+func (b *Backend) downloadReporter(target, version string, size int64) io.Writer {
+	return downloadprogress.New(size, downloadReportInterval, func(value int) {
+		b.setUpdate(target, "updating", version, "", value)
+	})
 }
 
 func (b *Backend) saveUpdateOptions(input Command) (State, string, error) {
@@ -125,10 +118,10 @@ func (b *Backend) update(ctx context.Context, input Command, next State, current
 		return nil
 	}
 	archive := filepath.Join(work, asset.Name)
-	progress := &downloadProgress{size: asset.Size, report: func(value int) { b.setUpdate("core", "updating", asset.Version, "", value) }}
-	if err := client.Download(ctx, asset, archive, progress); err != nil {
+	if err := client.Download(ctx, asset, archive, b.downloadReporter("core", asset.Version, asset.Size)); err != nil {
 		return err
 	}
+	b.setUpdate("core", "updating", asset.Version, "", 100)
 	stage := filepath.Join(work, "staged")
 	if err := extractWindowsCore(archive, stage); err != nil {
 		return err
@@ -331,8 +324,7 @@ func (b *Backend) updateApp(ctx context.Context, work string, install, preview b
 		return false, nil
 	}
 	name := filepath.Join(work, release.Asset)
-	progress := &downloadProgress{size: release.Size, report: func(value int) { b.setUpdate("app", "updating", release.Version, "", value) }}
-	if err := release.Download(ctx, name, progress); err != nil {
+	if err := release.Download(ctx, name, b.downloadReporter("app", release.Version, release.Size)); err != nil {
 		return false, err
 	}
 	b.setUpdate("app", "updating", release.Version, "", 100)

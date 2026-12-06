@@ -2,7 +2,7 @@
 Description=Sing Man service for standalone sing-box
 After=network-online.target
 Wants=network-online.target
-ConditionPathIsExecutable=/usr/bin/sing-box
+ConditionFileIsExecutable=/usr/bin/sing-box
 
 [Service]
 ExecStartPre=/usr/bin/mkdir -p /var/lib/sing-box

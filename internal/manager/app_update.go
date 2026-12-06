@@ -55,7 +55,11 @@ func installApp(ctx context.Context, current string, job updateState) (string, e
 		return record.Version, err
 	}
 	candidate := filepath.Join(work, record.Asset)
-	if err := record.Download(ctx, candidate, nil); err != nil {
+	if err := record.Download(ctx, candidate, downloadReporter("app", job.ID, record.Size)); err != nil {
+		return record.Version, err
+	}
+	job.Progress, job.Version = 100, record.Version
+	if err := setUpdate("app", job); err != nil {
 		return record.Version, err
 	}
 	old, err := appPackageVersion(ctx, work, appCache, "previous")
@@ -65,10 +69,6 @@ func installApp(ctx context.Context, current string, job updateState) (string, e
 	next, err := appPackageVersion(ctx, work, candidate, "candidate")
 	if err != nil || next != record.Version {
 		return record.Version, errors.New("new application package version did not match its signed manifest")
-	}
-	job.Progress, job.Version = 100, next
-	if err := setUpdate("app", job); err != nil {
-		return next, err
 	}
 	if err := store.WriteJSON(appPending, appUndo{Version: current, Target: next, Directory: work}); err != nil {
 		return next, err
@@ -242,6 +242,7 @@ func RecoverApp(ctx context.Context) error {
 	if !fileExists(appPending) {
 		return nil
 	}
+	defer os.Remove(progressPath("app"))
 	job := readUpdate("app")
 	committed, err := finishAppRecovery(ctx)
 	if err != nil {

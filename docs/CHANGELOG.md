@@ -9,6 +9,7 @@
 - Protect Linux upgrades and run kernel removal as a background task.
 - Fix Windows elevation handoff, installer upgrades, tray state, and proxy recovery.
 - Improve update status, settings dialogs, and UWP loopback management.
+- Show live kernel and application download progress, and remove the duplicate kernel download button.
 - Clean up interrupted uninstall state and support OpenWrt startup without a named UCI section.
 
 ## 0.1.0-alpha.8

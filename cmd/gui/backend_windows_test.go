@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +22,27 @@ import (
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
+
+func TestDownloadProgressNotifiesWindowsHost(t *testing.T) {
+	for _, target := range []string{"core", "app"} {
+		t.Run(target, func(t *testing.T) {
+			b := Backend{updates: make(map[string]map[string]any)}
+			var reported []int
+			b.refreshTray = func() { reported = append(reported, b.updates[target]["progress"].(int)) }
+			progress := b.downloadReporter(target, "1.2.3", 100)
+			progress.Write(make([]byte, 10))
+			progress.Write(make([]byte, 10))
+			progress.Write(make([]byte, 80))
+			if !slices.Equal(reported, []int{10, 99}) {
+				t.Fatalf("download notifications = %v", reported)
+			}
+			b.setUpdate(target, "updating", "1.2.3", "", 100)
+			if !slices.Equal(reported, []int{10, 99, 100}) {
+				t.Fatalf("notifications with installation stage = %v", reported)
+			}
+		})
+	}
+}
 
 func TestUninstallRecognizesMalformedProxyBackup(t *testing.T) {
 	backend := Backend{dir: t.TempDir()}

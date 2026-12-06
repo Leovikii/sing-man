@@ -127,7 +127,7 @@ func diskSpace(path string, needed int64) error {
 	return nil
 }
 
-func fetchCore(ctx context.Context, version string, direct, preview bool, directory string) (corefetch.Asset, string, error) {
+func fetchCore(ctx context.Context, version string, direct, preview bool, directory string, job *updateState) (corefetch.Asset, string, error) {
 	client, err := coreClient(ctx, version, direct, preview)
 	if err != nil {
 		return corefetch.Asset{}, "", err
@@ -141,7 +141,15 @@ func fetchCore(ctx context.Context, version string, direct, preview bool, direct
 		return corefetch.Asset{}, "", err
 	}
 	path := filepath.Join(directory, asset.Name)
-	if err := client.Download(ctx, asset, path, nil); err != nil {
+	var progress io.Writer
+	if job != nil {
+		job.Version = asset.Version
+		if err := setUpdate("core", *job); err != nil {
+			return corefetch.Asset{}, "", err
+		}
+		progress = downloadReporter("core", job.ID, asset.Size)
+	}
+	if err := client.Download(ctx, asset, path, progress); err != nil {
 		return corefetch.Asset{}, "", err
 	}
 	return asset, path, nil
@@ -220,9 +228,9 @@ func InstallCore(ctx context.Context, direct, preview, upgrade bool) error {
 		if corefetch.Compare(asset.Version, core.Version) <= 0 {
 			return nil
 		}
-		return installCorePackage(ctx, asset.Version, direct, preview)
+		return installCorePackage(ctx, asset.Version, direct, preview, nil)
 	}
-	return installCorePackage(ctx, "", direct, preview)
+	return installCorePackage(ctx, "", direct, preview, nil)
 }
 
 func UninstallCore(ctx context.Context, direct bool) error {
@@ -313,7 +321,7 @@ func uninstallCoreLocked(ctx context.Context, direct bool) (result error) {
 	return os.Remove(corePending)
 }
 
-func installCorePackage(ctx context.Context, version string, direct, preview bool) (result error) {
+func installCorePackage(ctx context.Context, version string, direct, preview bool, job *updateState) (result error) {
 	state, err := readState()
 	if err != nil {
 		return err
@@ -334,12 +342,18 @@ func installCorePackage(ctx context.Context, version string, direct, preview boo
 			os.RemoveAll(directory)
 		}
 	}()
-	asset, candidate, err := fetchCore(ctx, version, direct, preview, directory)
+	asset, candidate, err := fetchCore(ctx, version, direct, preview, directory, job)
 	if err != nil {
 		return err
 	}
 	if core.Version != "" && corefetch.Compare(asset.Version, core.Version) <= 0 {
 		return nil
+	}
+	if job != nil {
+		job.Progress = 100
+		if err := setUpdate("core", *job); err != nil {
+			return err
+		}
 	}
 	extraction := filepath.Join(directory, "extracted")
 	executable, err := coreBinary(ctx, candidate, extraction)
@@ -565,7 +579,7 @@ func previousCore(ctx context.Context, version string, direct bool, directory, e
 	if file := nativeRollbackPackage(ctx, previous, matches, extraction); file != "" {
 		return file, nil
 	}
-	_, file, err := fetchCore(ctx, version, direct, true, previous)
+	_, file, err := fetchCore(ctx, version, direct, true, previous, nil)
 	if err != nil {
 		return "", fmt.Errorf("verified rollback package is unavailable: %w", err)
 	}
