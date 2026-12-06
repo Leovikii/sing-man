@@ -77,26 +77,29 @@ func desktopCommand(argument string) (uint32, error) {
 	wait := argument == "--request-quit" || argument == "--prepare-uninstall"
 	shell, err := openDesktopShell(windows.PROCESS_CREATE_PROCESS)
 	if errors.Is(err, errNoDesktop) && wait {
-		switch err := exec.Command(exe, argument).Run(); {
-		case err == nil:
-			return 0, nil
-		default:
-			var exit *exec.ExitError
-			if errors.As(err, &exit) {
-				return uint32(exit.ExitCode()), nil
-			}
-			return 1, err
-		}
+		return runDesktopMaintenance(exe, argument)
 	}
 	if err != nil {
 		return 1, err
 	}
 	defer windows.CloseHandle(shell)
-	token, err := openMediumToken(shell, windows.TOKEN_QUERY|windows.TOKEN_DUPLICATE)
-	if err != nil {
+	var token windows.Token
+	if err := windows.OpenProcessToken(shell, windows.TOKEN_QUERY|windows.TOKEN_DUPLICATE, &token); err != nil {
 		return 1, err
 	}
 	defer token.Close()
+	if err := checkMediumToken(token); err != nil {
+		// With UAC disabled the same user's shell can be elevated. Only the
+		// maintenance flags may use the installer's current token in that case.
+		if wait && token.IsElevated() {
+			shellUser, shellErr := token.GetTokenUser()
+			currentUser, currentErr := windows.GetCurrentProcessToken().GetTokenUser()
+			if shellErr == nil && currentErr == nil && shellUser.User.Sid.Equals(currentUser.User.Sid) {
+				return runDesktopMaintenance(exe, argument)
+			}
+		}
+		return 1, err
+	}
 	var env *uint16
 	if err := windows.CreateEnvironmentBlock(&env, token, false); err != nil {
 		return 1, err
@@ -146,6 +149,19 @@ func desktopCommand(argument string) (uint32, error) {
 		return exit, err
 	}
 	return 0, nil
+}
+
+func runDesktopMaintenance(exe, argument string) (uint32, error) {
+	err := exec.Command(exe, argument).Run()
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		return 0, nil
+	case errors.As(err, &exit):
+		return uint32(exit.ExitCode()), nil
+	default:
+		return 1, err
+	}
 }
 
 func verifyDesktopChild(process windows.Handle, desktop windows.Token) error {
