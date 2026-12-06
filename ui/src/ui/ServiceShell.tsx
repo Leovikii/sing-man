@@ -146,7 +146,6 @@ export interface ServiceControlsProps {
   onVisibilityChange?(open: boolean): void
   updateAvailable?: boolean
   error?: string
-  permissionPending?: boolean
 }
 
 const QuickProfileCard = memo(function QuickProfileCard({ id, running, busy, profiles, profileId, canManageProfiles, profileUpdate, onProfile, openConfiguration }: Pick<ServiceControlsProps, 'running' | 'busy' | 'profiles' | 'profileId' | 'canManageProfiles' | 'profileUpdate' | 'onProfile'> & {
@@ -171,7 +170,7 @@ const QuickProfileCard = memo(function QuickProfileCard({ id, running, busy, pro
   </section>
 })
 
-export function ServiceControls({ running, busy, powerBusy = busy, pendingMode, status, profiles, profileId, canManageProfiles = true, profileUpdate, modes, mode, modeLabel, portOverride, onToggle, onRestart, onProfile, onMode, onSettings, onConfiguration, onVisibilityChange, updateAvailable, error, permissionPending }: ServiceControlsProps) {
+export function ServiceControls({ running, busy, powerBusy = busy, pendingMode, status, profiles, profileId, canManageProfiles = true, profileUpdate, modes, mode, modeLabel, portOverride, onToggle, onRestart, onProfile, onMode, onSettings, onConfiguration, onVisibilityChange, updateAvailable, error }: ServiceControlsProps) {
   const { t, locale } = useLanguage()
   const { modeLabels, modeNames, portLabels } = uiText[locale]
   const titleId = useId()
@@ -194,10 +193,9 @@ export function ServiceControls({ running, busy, powerBusy = busy, pendingMode, 
   const focusContent = useRef(false)
   const restoreModeFocus = useRef(false)
   const restoreAfterDismiss = useRef(false)
-  const restoreAfterPermission = useRef(false)
   const pendingConfiguration = useRef<ConfigurationAction>(undefined)
   const modePending = pendingMode !== undefined
-  const visible = open && !permissionPending
+  const visible = open
   const sheet = useVisualViewport(visible && narrow)
   useLayoutEffect(() => { onVisibilityChange?.(visible || Boolean(pendingConfiguration.current)) }, [visible, onVisibilityChange])
   useLayoutEffect(() => {
@@ -249,16 +247,6 @@ export function ServiceControls({ running, busy, powerBusy = busy, pendingMode, 
       media.removeEventListener('change', resize)
     }
   }, [])
-  useEffect(() => {
-    if (permissionPending && open) {
-      restoreAfterPermission.current = true
-      setOpen(false)
-    }
-    if (!permissionPending && restoreAfterPermission.current) {
-      restoreAfterPermission.current = false
-      gear.current?.focus()
-    }
-  }, [permissionPending, open])
   useEffect(() => {
     if (visible && (narrow || focusContent.current)) {
       const target = body.current?.querySelector<HTMLElement>('.configuration-selector button:enabled:not([aria-disabled="true"])')

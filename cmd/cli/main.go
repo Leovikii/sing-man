@@ -493,14 +493,13 @@ func changeSite(change func(*server.Site) error, allowUninitialized bool) error 
 	if err := json.Unmarshal(previous, &site); err != nil {
 		return err
 	}
-	_, oldPort, _ := net.SplitHostPort(site.Bind)
+	before := site
 	if err := change(&site); err != nil {
 		return err
 	}
 	enabled := manager.WebUIEnabled()
-	_, newPort, _ := net.SplitHostPort(site.Bind)
-	if enabled && oldPort != newPort {
-		if err := server.CheckListener(site.Bind); err != nil {
+	if enabled {
+		if err := checkWebUIBindChange(before, site, true); err != nil {
 			return err
 		}
 	}
@@ -519,6 +518,20 @@ func changeSite(change func(*server.Site) error, allowUninitialized bool) error 
 		return errors.Join(err, startWebUI(ctx, "restart"))
 	}
 	return printSiteURL(site)
+}
+
+func checkWebUIBindChange(before, after server.Site, running bool) error {
+	_, oldPort, _ := net.SplitHostPort(before.Bind)
+	_, newPort, _ := net.SplitHostPort(after.Bind)
+	panel, _ := before.PanelBind()
+	_, panelPort, _ := net.SplitHostPort(panel)
+	if newPort == oldPort {
+		return nil
+	}
+	if running && newPort == panelPort {
+		return server.CheckListenerPort(after.Bind)
+	}
+	return server.CheckListener(after.Bind)
 }
 
 func replaceWebUISite(file string, site server.Site) error {
@@ -561,23 +574,25 @@ func serve() error {
 		Site: site, Version: version, Platform: platform.Label(), Files: assets.Frontend(),
 		Worker: workerClient(),
 	}
-	host, _, err := net.SplitHostPort(site.Bind)
-	if err != nil {
-		return err
-	}
-	panel, err := net.Listen("tcp", net.JoinHostPort(host, "0"))
-	if err != nil {
-		return err
-	}
-	defer panel.Close()
-	_, web.PanelPort, _ = net.SplitHostPort(panel.Addr().String())
-	panelServer := http.Server{Handler: web.PanelHandler(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 40 * time.Second, MaxHeaderBytes: 32 << 10}
-	defer panelServer.Close()
-	go func() {
-		if err := panelServer.Serve(panel); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Printf("dashboard listener: %v", err)
+	panelBind, err := site.PanelBind()
+	if err == nil {
+		var panel net.Listener
+		panel, err = net.Listen("tcp", panelBind)
+		if err == nil {
+			defer panel.Close()
+			_, web.PanelPort, _ = net.SplitHostPort(panel.Addr().String())
+			panelServer := http.Server{Handler: web.PanelHandler(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 40 * time.Second, MaxHeaderBytes: 32 << 10}
+			defer panelServer.Close()
+			go func() {
+				if err := panelServer.Serve(panel); err != nil && !errors.Is(err, http.ErrServerClosed) {
+					log.Printf("dashboard listener: %v", err)
+				}
+			}()
 		}
-	}()
+	}
+	if err != nil {
+		log.Printf("dashboard listener unavailable (%v); set panelPort in host.json to a free unprivileged port", err)
+	}
 	listener := http.Server{
 		Addr: site.Bind, Handler: web.Handler(),
 		ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 40 * time.Second, MaxHeaderBytes: 32 << 10,

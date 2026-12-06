@@ -1,6 +1,8 @@
 # 开发规范
 
-`ui/` 维护共享界面及契约。Alpha 9 沿用 Alpha 8 建立的 Windows GUI、Linux CLI/WebUI 及发布流程。 [前端设计](UI_DESIGN.md)
+`ui/` 维护共享界面及契约。Alpha 10 在现有 Windows GUI、Linux CLI/WebUI 及发布流程基线上引入 Windows 按需特权内核服务与关机代理三层恢复机制。 [前端设计](UI_DESIGN.md)
+
+**当前计划**　[Alpha 10 开发方案](ALPHA_10_PLAN.md) · [Alpha 10 开发进度台账](ALPHA_10_PROGRESS.md)
 
 **版本记录**　[Alpha 9 开发方案](ALPHA_9_PLAN.md) · [Alpha 9 结项台账](ALPHA_9_PROGRESS.md)
 
@@ -31,7 +33,7 @@ Alpha 9 的发布验收覆盖干净首装和旧版本完整卸载后重装。Lin
 - `read`、`execute` 返回宿主确认的快照。查询失败报告错误，确认停止后才报告 `stopped`。操作串行，过期读取可取消，设备已接收的写入由宿主收尾。异步结果以设备任务为准。
 - `subscribe` 通知重读，无订阅时轮询。隐藏时暂停，恢复可见或上线时刷新。读取中的通知合并为一次后续刷新，断线保留已有配置和日志。Windows 先注册事件再读初始化快照，并合并期间收到的事件。OpenWrt 与 Debian 共用 HTTP 适配器，登录返回实际平台，关键写入由服务端复核。
 - 能力字段控制入口是否可见。`false` 表示关闭，缺省表示宿主不提供。模式、入站编辑、端口覆盖各自声明。应用与内核分别报告更新状态，内核渠道、代理及确认后的进度走共享契约。配置预览按档案 ID 读取最近成功的原文，单来源用当前来源。日志显示纯文本，主题和语言默认跟随系统。
-- Windows 普通停机保留检测结果及失败原因。待授权状态独立于弹窗，TUN 入站或 Bridge 出站使用同一管理员授权流程。
+- Windows 由安装器注册按需服务，GUI 以桌面用户权限管理所有连接模式。服务不可用时，共享界面显示安装器修复提示。UWP 环回豁免独立按需提权。
 
 ### Windows Mica
 
@@ -53,12 +55,12 @@ Windows 宿主通过原生窗口应用桌面外观。DWM 确认可用时启用 M
 
 ### Windows
 
-Windows 使用 Wails 宿主。原生测试覆盖托盘退出、内核进程回收、UAC、系统代理恢复和内嵌面板。设置 `SING_MAN_TEST_CORE` 为已验证的本地 sing-box 可执行文件，可在 Go 测试中运行真实内核。Alpha 9 安装验收可用 `-ReinstallFrom` 传入 Alpha 8 安装包，在干净 Windows 测试账号中验证旧版数据清除和重装。
+Windows 使用 Wails 宿主。Go 测试覆盖本地管道身份、内核进程监管、系统代理恢复和 Dashboard。真实内核测试在隔离 Windows 安装中运行，先通过 GUI 下载官方内核，再关闭 GUI 并设置 `SING_MAN_TEST_INSTALLED_SERVICE=1`。安装脚本支持 `-ReinstallFrom` 传入 Alpha 9 安装包，验证旧的每用户版完整卸载后重装。Alpha 10 及后续同布局安装验证原位升级。
 
 ```powershell
 pnpm install --frozen-lockfile
 ./cmd/gui/build.ps1
-go test ./cmd/gui ./internal/apprelease ./internal/configuration ./internal/corefetch ./internal/dashboard
+go test ./cmd/gui ./cmd/winservice ./internal/apprelease ./internal/configuration ./internal/corefetch ./internal/dashboard ./internal/winservice
 pnpm test
 $version = (Get-Content -Raw VERSION).Trim()
 ./.github/scripts/check-windows-install.ps1 "output/windows/sing-man-windows-x64-$version-setup.exe"
@@ -66,13 +68,15 @@ $version = (Get-Content -Raw VERSION).Trim()
 
 #### 安装包
 
-双击 Windows 安装包后立即按每用户默认路径 `%LOCALAPPDATA%\Programs\Sing Man` 安装并显示进度。安装完成后启动 Sing Man 并关闭安装窗口。Alpha 9 验收默认目录干净首装及旧版本完整卸载后重装。当前版本的更新功能单独验证登记目录和数据保留。
+Alpha 10 起 Windows 安装包以管理员权限运行（`RequestExecutionLevel admin`），默认安装至 `%ProgramFiles%\Sing Man`，并调用原生 Win32 API 自动注册按需启动的内核服务 `sing-man-service` 与初始化 `%ProgramData%\Sing Man\` 受保护目录（严禁经 `powershell.exe`/`cmd.exe`/`sc.exe` 注册服务）。安装及校验完成后，安装器降权以当前桌面用户身份启动普通权限的 Sing Man GUI 并自动关闭安装窗口。
 
-Windows 安装包不得捆绑 WebView2 运行库或引导程序。NSIS 复用系统已有 WebView2，缺失时从 Microsoft 下载安装并检查注册结果。下载或安装失败时显示联网要求并允许重试。验收已有运行库的断网安装，以及无运行库的联网首装。卸载前等待程序退出以清理内核和代理。交互与静默卸载均完整清除应用数据。原位升级保持现有设置。更新上游 NSIS 模板时保留 MIT / Apache-2.0 许可与版权头。 [Alpha 7 模板](https://github.com/Leovikii/sing-man/blob/v0.1.0-alpha.7/desktop/src-tauri/nsis/installer.nsi) · [上游](https://github.com/tauri-apps/tauri/blob/tauri-bundler-v2.9.4/crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi)
+Windows 安装包不得捆绑 WebView2 运行库或引导程序。NSIS 复用系统已有 WebView2，缺失时从 Microsoft 下载并验签，安装后复查注册。下载或安装失败时显示提示并允许重试。缺失路径仅做代码核查，禁止在没有 WebView2 的环境中测试。安装验收在已安装 WebView2 的环境中进行，覆盖断网安装。
 
-安装器、卸载器及主程序共用 Sing Man 品牌 ICO。交互卸载确认页明示清理范围。验收覆盖确认、取消和静默卸载，以及文件占用时的重试。 [Windows 实施方案](ALPHA_8_PLAN.md#windows-安装与平台能力补齐)
+卸载前等待程序退出以清理内核和代理，随后停止并注销 `sing-man-service`，交互与静默卸载均完整清除程序目录、受保护服务数据及用户应用数据。原位升级（`/UPDATE`）保持现有设置与内核数据并同步服务版本。更新上游 NSIS 模板时保留 MIT / Apache-2.0 许可与版权头。 [Alpha 10 方案](ALPHA_10_PLAN.md) · [上游](https://github.com/tauri-apps/tauri/blob/tauri-bundler-v2.9.4/crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi)
 
-交互安装保留安装位置与进度页面。安装及校验成功后启动 Sing Man 并自动关闭安装窗口。启动失败时提示重试或从开始菜单打开。普通静默安装只安装程序，`/UPDATE` 完成原位替换后启动程序。 [NSIS 安装流程](../cmd/gui/installer.nsi)
+安装器、卸载器、服务程序及主程序共用 Sing Man 品牌 ICO 并补齐 PE 版本元数据。交互卸载确认页明示清理范围。验收覆盖确认、取消和静默卸载，以及文件占用时的重试。
+
+交互安装保留安装位置与进度页面。安装及校验成功后降权启动 Sing Man 并自动关闭安装窗口。启动失败时提示重试或从开始菜单打开。普通静默安装只安装程序与服务，`/UPDATE` 完成原位替换与服务同步后降权启动程序。 [NSIS 安装流程](../cmd/gui/installer.nsi)
 
 ### Linux 打包与测试
 

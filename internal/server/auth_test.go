@@ -15,6 +15,28 @@ import (
 
 var testCredentials = Credentials{Username: "admin", Password: "example-password"}
 
+func TestPanelBind(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		site Site
+		want string
+	}{
+		{"default", Site{Bind: DefaultBind}, "[::]:9092"},
+		{"IPv4", Site{Bind: "127.0.0.1:8080"}, "127.0.0.1:8081"},
+		{"explicit", Site{Bind: DefaultBind, PanelPort: 9192}, "[::]:9192"},
+		{"highest port", Site{Bind: "[::1]:65535"}, "[::1]:65534"},
+		{"same port", Site{Bind: DefaultBind, PanelPort: 9091}, ""},
+		{"invalid port", Site{Bind: DefaultBind, PanelPort: 65536}, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := tt.site.PanelBind()
+			if got != tt.want || (err != nil) != (tt.want == "") {
+				t.Fatalf("PanelBind() = %q, %v, want %q", got, err, tt.want)
+			}
+		})
+	}
+}
+
 func TestPasswordCharacterMinimumAndRequestLimit(t *testing.T) {
 	var site Site
 	if err := site.SetCredentials(Credentials{Username: "admin", Password: "三个字"}); err == nil {

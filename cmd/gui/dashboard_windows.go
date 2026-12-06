@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Leovikii/sing-man/internal/dashboard"
+	"github.com/Leovikii/sing-man/internal/winservice"
 )
 
 func (b *Backend) startDashboardHost() error {
@@ -60,7 +61,7 @@ func (b *Backend) serveDashboard(w http.ResponseWriter, r *http.Request) {
 	b.mu.Lock()
 	process, endpoint := b.core, b.endpoint
 	b.mu.Unlock()
-	if process == nil || endpoint.Address == "" || !ownsWindowsListener(process.command.Process.Pid, endpoint.Address) {
+	if process == nil || endpoint.Address == "" || !winservice.OwnsListener(process.pid, endpoint.Address) {
 		http.NotFound(w, r)
 		return
 	}
@@ -96,39 +97,59 @@ func (b *Backend) watchDashboard(process *coreProcess, data []byte) {
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport, Timeout: 500 * time.Millisecond, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	wait := &dashboard.Wait{}
-	ticker := time.NewTicker(2 * time.Second)
-	defer ticker.Stop()
-	pid := process.command.Process.Pid
+	pid := process.pid
 	for {
+		for !b.dashboardVisible.Load() {
+			select {
+			case <-process.exited:
+				return
+			case <-b.dashboardWake:
+			}
+		}
 		var selected dashboard.Endpoint
 		b.mu.Lock()
 		logs := slices.Clone(process.logs)
 		b.mu.Unlock()
 		result := dashboard.Preparing(options[0], pid, logs)
 		for _, endpoint := range options {
-			if ownsWindowsListener(pid, endpoint.Address) {
+			if b.serviceOwnsListener(process, endpoint.Address) {
 				result = dashboard.Probe(context.Background(), client, endpoint, pid, logs)
 				selected = endpoint
 				break
 			}
 		}
 		result = wait.Progress(pid, time.Now(), result)
+		delay := 2 * time.Second
 		if result["state"] == "ready" {
 			result["url"] = b.panelURL(selected, "")
 			result["canOpenInBrowser"] = true
 			if strings.HasPrefix(result["url"].(string), "http://"+b.panelHost+"/") {
 				result["managed"] = true
 			}
-			ticker.Reset(15 * time.Second)
-		} else {
-			ticker.Reset(2 * time.Second)
+			delay = 15 * time.Second
 		}
 		b.setDashboard(process, selected, result)
+		timer := time.NewTimer(delay)
 		select {
 		case <-process.exited:
+			timer.Stop()
 			return
-		case <-ticker.C:
+		case <-b.dashboardWake:
+			timer.Stop()
+		case <-timer.C:
 		}
+	}
+}
+
+func (b *Backend) setDashboardVisible(visible bool) {
+	b.dashboardVisible.Store(visible)
+	b.wakeDashboard()
+}
+
+func (b *Backend) wakeDashboard() {
+	select {
+	case b.dashboardWake <- struct{}{}:
+	default:
 	}
 }
 
@@ -150,10 +171,23 @@ func (b *Backend) DashboardURL() (string, error) {
 	endpoint := b.endpoint
 	process := b.core
 	b.mu.Unlock()
-	if !ready || process == nil || !ownsWindowsListener(process.command.Process.Pid, endpoint.Address) {
+	if !ready || process == nil || !b.serviceOwnsListener(process, endpoint.Address) {
 		return "", errors.New("dashboard is unavailable")
 	}
 	return b.panelURL(endpoint, process.id), nil
+}
+
+func (b *Backend) serviceOwnsListener(process *coreProcess, address string) bool {
+	b.mu.Lock()
+	client := b.service
+	b.mu.Unlock()
+	if client == nil || !winservice.OwnsListener(process.pid, address) {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(b.context, 2*time.Second)
+	defer cancel()
+	result, err := client.Call(ctx, winservice.Request{Operation: winservice.VerifyListener, Listener: address})
+	return err == nil && result.Owned && int(result.Status.PID) == process.pid
 }
 
 func (b *Backend) openDashboard() error {

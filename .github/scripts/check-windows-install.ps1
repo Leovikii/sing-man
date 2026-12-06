@@ -2,7 +2,6 @@ param(
     [Parameter(Mandatory)][string]$Installer,
     [string]$UpgradeInstaller,
     [string]$ReinstallFrom,
-    [ValidatePattern('^[A-Za-z0-9 ]+$')][string]$RegistrationName = 'Sing Man',
     [switch]$TestInteractive,
     [switch]$TestRunningHandoff,
     [switch]$TestRegisteredUpgrade,
@@ -10,182 +9,226 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$parent = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
-$qaRoot = Join-Path $parent ('sing-man-install-' + [Guid]::NewGuid().ToString('N'))
+$principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+if (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    throw 'Run the installation check as administrator on a disposable Windows installation.'
+}
+
+$temporary = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
+$qaRoot = Join-Path $temporary ('sing-man-install-' + [Guid]::NewGuid().ToString('N'))
+$installDir = Join-Path $env:ProgramFiles 'Sing Man'
+$managedDir = Join-Path $env:ProgramData 'Sing Man'
 $localAppData = [Environment]::GetFolderPath('LocalApplicationData')
-$installDir = Join-Path $localAppData "Programs/$RegistrationName"
-$dataDir = Join-Path $localAppData $RegistrationName
-$alternateDir = Join-Path $qaRoot 'Alternate Folder'
-$uninstallKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$RegistrationName"
+$dataDir = Join-Path $localAppData 'Sing Man'
+$legacyDir = Join-Path $localAppData 'Programs/Sing Man'
+$legacyKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Sing Man'
+$uninstallKey = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Sing Man'
+$serviceKey = 'HKLM:\SYSTEM\CurrentControlSet\Services\sing-man-service'
+$shortcut = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'Sing Man.lnk'
 $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $approvedKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run'
 $app = Join-Path $installDir 'sing-man.exe'
+$service = Join-Path $installDir 'sing-man-service.exe'
 $uninstaller = Join-Path $installDir 'Uninstall.exe'
-$startup = Get-Item -LiteralPath $runKey -ErrorAction SilentlyContinue
-if ((Test-Path -LiteralPath $installDir) -or (Test-Path -LiteralPath $dataDir) -or (Test-Path -LiteralPath $uninstallKey) -or
-    ($startup -and $null -ne $startup.GetValue($RegistrationName))) {
-    throw 'The Windows installation check requires a user account without an existing Sing Man installation.'
+foreach ($item in @($installDir, $managedDir, $dataDir, $legacyDir, $uninstallKey, $legacyKey, $serviceKey, $shortcut)) {
+    if (Test-Path -LiteralPath $item) { throw "The installation check requires a clean system. Found $item" }
 }
 
-function Invoke-CheckedProcess([string]$Exe, [string]$Arguments) {
-    $options = @{ FilePath = $Exe; PassThru = $true; WindowStyle = 'Hidden' }
+function Invoke-SetupProcess([string]$Exe, [string]$Arguments, [int]$ExpectedExit = 0) {
+    $stderr = Join-Path $qaRoot 'process-error.txt'
+    $options = @{ FilePath = $Exe; PassThru = $true; WindowStyle = 'Hidden'; RedirectStandardError = $stderr }
     if ($Arguments) { $options.ArgumentList = $Arguments }
     $process = Start-Process @options
-    if (!$process.WaitForExit(160000)) { throw "Timed out: $Exe" }
-    if ($process.ExitCode -ne 0) { throw "$Exe exited with code $($process.ExitCode)." }
-}
-
-function Confirm-BinaryVersion([string]$Expected) {
-    $versionOutput = Join-Path $qaRoot 'version.txt'
-    $process = Start-Process -FilePath $app -ArgumentList 'version' -RedirectStandardOutput $versionOutput -PassThru -WindowStyle Hidden
-    if (!$process.WaitForExit(10000) -or $process.ExitCode -ne 0 -or
-        (Get-Content -LiteralPath $versionOutput -Raw).Trim() -ne "Sing Man $Expected") {
-        throw 'The installed binary version did not match the installer.'
+    $null = $process.Handle
+    if (!$process.WaitForExit(300000)) { throw "Timed out: $Exe" }
+    if ($process.ExitCode -ne $ExpectedExit) {
+        $detail = ([string](Get-Content -LiteralPath $stderr -Raw)).Trim()
+        throw "$Exe exited with code $($process.ExitCode), expected $ExpectedExit. $detail"
     }
 }
 
-$previousAppData = $env:LOCALAPPDATA
-$priorData = Join-Path $qaRoot 'Browser Data'
+function Confirm-Installation {
+    $installedVersion = Get-ItemPropertyValue -LiteralPath $uninstallKey -Name DisplayVersion
+    if ((Get-ItemPropertyValue -LiteralPath $uninstallKey -Name InstallLocation) -ne $installDir) {
+        throw 'Setup did not use the protected installation location.'
+    }
+    Invoke-SetupProcess $app '--verify-install'
+    foreach ($binary in @($app, $service)) {
+        $versionInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo($binary)
+        if ($versionInfo.ProductVersion -ne $installedVersion -or $versionInfo.ProductName -ne 'Sing Man') {
+            throw "Missing or incorrect version metadata in $binary."
+        }
+    }
+    $registered = Get-ItemProperty -LiteralPath $serviceKey
+    if ($registered.Start -ne 3 -or $registered.ObjectName -ne 'LocalSystem' -or
+        $registered.ImagePath.Trim('"') -ne $service -or (Get-Service 'sing-man-service').Status -ne 'Stopped') {
+        throw 'Kernel service registration is invalid or the service was started during installation.'
+    }
+    if (!(Test-Path -LiteralPath $managedDir)) { throw 'The protected data directory is missing.' }
+    if (!(Test-Path -LiteralPath $shortcut -PathType Leaf)) { throw 'The all-users Start menu shortcut is missing.' }
+    return $installedVersion
+}
+
+function Get-GUI {
+    Get-Process -Name 'sing-man' -ErrorAction SilentlyContinue | Where-Object Path -eq $app | Select-Object -First 1
+}
+
+if ($TestInteractive -or $TestRunningHandoff) {
+    Add-Type @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+
+public static class SingManTokenCheck {
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern IntPtr OpenProcess(uint access, bool inherit, int process);
+    [DllImport("kernel32.dll")]
+    static extern bool CloseHandle(IntPtr handle);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool GetTokenInformation(IntPtr token, uint type, IntPtr buffer, uint size, out uint needed);
+    [DllImport("advapi32.dll")]
+    static extern IntPtr GetSidSubAuthorityCount(IntPtr sid);
+    [DllImport("advapi32.dll")]
+    static extern IntPtr GetSidSubAuthority(IntPtr sid, uint index);
+
+    public static int Integrity(int processId) {
+        IntPtr process = OpenProcess(0x1000, false, processId);
+        if (process == IntPtr.Zero) throw new Win32Exception();
+        IntPtr token = IntPtr.Zero;
+        IntPtr buffer = IntPtr.Zero;
+        try {
+            if (!OpenProcessToken(process, 8, out token)) throw new Win32Exception();
+            uint needed;
+            GetTokenInformation(token, 25, IntPtr.Zero, 0, out needed);
+            if (needed == 0) throw new Win32Exception();
+            buffer = Marshal.AllocHGlobal((int)needed);
+            if (!GetTokenInformation(token, 25, buffer, needed, out needed)) throw new Win32Exception();
+            IntPtr sid = Marshal.ReadIntPtr(buffer);
+            int count = Marshal.ReadByte(GetSidSubAuthorityCount(sid));
+            return Marshal.ReadInt32(GetSidSubAuthority(sid, (uint)(count - 1)));
+        } finally {
+            if (buffer != IntPtr.Zero) Marshal.FreeHGlobal(buffer);
+            if (token != IntPtr.Zero) CloseHandle(token);
+            CloseHandle(process);
+        }
+    }
+}
+'@
+}
+
+function Confirm-GUI {
+    $deadline = [DateTime]::UtcNow.AddSeconds(10)
+    do {
+        $gui = Get-GUI
+        if (!$gui) { Start-Sleep -Milliseconds 250 }
+    } until ($gui -or [DateTime]::UtcNow -ge $deadline)
+    if (!$gui) { throw 'Setup did not start the desktop application.' }
+    $integrity = [SingManTokenCheck]::Integrity($gui.Id)
+    if ($integrity -lt 0x2000 -or $integrity -ge 0x3000) {
+        throw ('The GUI token is outside medium integrity: 0x{0:X}.' -f $integrity)
+    }
+}
+
+New-Item -ItemType Directory -Path $qaRoot | Out-Null
 $profile = Join-Path $dataDir 'profile-qa.txt'
-$oldProcess = $null
+$qaUninstaller = Join-Path $qaRoot 'uninstall-check.exe'
+$oldUninstaller = Join-Path $legacyDir 'Uninstall.exe'
+$testFailed = $false
 try {
-    $env:LOCALAPPDATA = $priorData
-    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $profile) | Out-Null
-    Set-Content -LiteralPath $profile -Value 'fixture'
+    if ($ReinstallFrom) {
+        Invoke-SetupProcess (Resolve-Path -LiteralPath $ReinstallFrom).Path '/S'
+        $oldVersion = Get-ItemPropertyValue -LiteralPath $legacyKey -Name DisplayVersion
+        New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
+        Set-Content -LiteralPath $profile -Value 'preceding-version-fixture'
+        Copy-Item -LiteralPath $oldUninstaller -Destination $qaUninstaller
+        Invoke-SetupProcess $qaUninstaller "/S _?=$legacyDir"
+        if ((Test-Path -LiteralPath $legacyDir) -or (Test-Path -LiteralPath $legacyKey) -or (Test-Path -LiteralPath $dataDir)) {
+            throw 'The preceding per-user installation left program files, registration, or settings.'
+        }
+        Write-Output "Verified removal of the preceding per-user version $oldVersion before reinstall."
+    }
 
     $first = (Resolve-Path -LiteralPath $Installer).Path
-    if ($ReinstallFrom) {
-        $old = (Resolve-Path -LiteralPath $ReinstallFrom).Path
-        Invoke-CheckedProcess $old '/S'
-        $oldVersion = Get-ItemPropertyValue -LiteralPath $uninstallKey -Name DisplayVersion
-        Confirm-BinaryVersion $oldVersion
-        Invoke-CheckedProcess $uninstaller '/S'
-        $deadline = [DateTime]::UtcNow.AddSeconds(20)
-        while (((Test-Path -LiteralPath $installDir) -or (Test-Path -LiteralPath $uninstallKey) -or
-            (Test-Path -LiteralPath $dataDir)) -and [DateTime]::UtcNow -lt $deadline) {
-            Start-Sleep -Milliseconds 250
-        }
-        if ((Test-Path -LiteralPath $installDir) -or (Test-Path -LiteralPath $uninstallKey) -or (Test-Path -LiteralPath $dataDir)) {
-            throw 'The previous installation left program files, registration or application data.'
-        }
-        Write-Output "Completely uninstalled $oldVersion before installing the new version."
+    if ($TestInteractive) { Invoke-SetupProcess $first '' } else { Invoke-SetupProcess $first '/S' }
+    $initialVersion = Confirm-Installation
+    if ($TestInteractive) { Confirm-GUI }
+    if ($TestRunningHandoff -and !(Get-GUI)) {
+        Invoke-SetupProcess $service '--desktop-launch'
+        Confirm-GUI
     }
-    if ($TestInteractive) {
-        Invoke-CheckedProcess $first ''
-        $deadline = [DateTime]::UtcNow.AddSeconds(10)
-        do {
-            $oldProcess = Get-Process -Name 'sing-man' -ErrorAction SilentlyContinue |
-                Where-Object Path -eq $app | Select-Object -First 1
-            if (!$oldProcess) { Start-Sleep -Milliseconds 250 }
-        } until ($oldProcess -or [DateTime]::UtcNow -ge $deadline)
-        if (!$oldProcess) { throw 'The interactive installer did not launch Sing Man.' }
-    } else {
-        Invoke-CheckedProcess $first '/S'
-    }
-    if (!(Test-Path -LiteralPath $app) -or !(Test-Path -LiteralPath $uninstaller)) {
-        throw 'Sing Man or its uninstaller is missing.'
-    }
-    Invoke-CheckedProcess $app '--verify-install'
-    $initialVersion = Get-ItemPropertyValue -LiteralPath $uninstallKey -Name DisplayVersion
-    Confirm-BinaryVersion $initialVersion
-    if ($ReinstallFrom) {
-        if ($oldVersion -eq $initialVersion -or (Test-Path -LiteralPath $profile)) {
-            throw 'Reinstall did not start clean with the new version.'
-        }
-        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $profile) | Out-Null
-        Set-Content -LiteralPath $profile -Value 'fixture'
-        Write-Output "Verified clean installation of $initialVersion after uninstalling $oldVersion."
-    }
+    $preceding = Get-GUI
+    New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
+    Set-Content -LiteralPath $profile -Value 'fixture'
+    $coreMarker = Join-Path $managedDir 'upgrade-qa.txt'
+    Set-Content -LiteralPath $coreMarker -Value 'kernel-data-fixture'
 
-    if ($TestRunningHandoff -and !$oldProcess) {
-        $oldProcess = Start-Process -FilePath $app -PassThru -WindowStyle Hidden
-        Start-Sleep -Seconds 2
-        if ($oldProcess.HasExited) { throw 'The installed GUI did not stay running.' }
-    }
-    $next = if ($UpgradeInstaller) { $UpgradeInstaller } else { $Installer }
-    Invoke-CheckedProcess (Resolve-Path -LiteralPath $next).Path "/S /D=$alternateDir"
-    if (Test-Path -LiteralPath $alternateDir) { throw 'Setup accepted an alternate install directory.' }
-    if ($oldProcess -and !$oldProcess.WaitForExit(10000)) { throw 'Upgrade left the preceding application running.' }
-    Invoke-CheckedProcess $app '--verify-install'
-    $nextVersion = Get-ItemPropertyValue -LiteralPath $uninstallKey -Name DisplayVersion
-    Confirm-BinaryVersion $nextVersion
+    $next = if ($UpgradeInstaller) { (Resolve-Path -LiteralPath $UpgradeInstaller).Path } else { $first }
+    $alternate = Join-Path $qaRoot 'Alternate Folder'
+    if ($TestRegisteredUpgrade) { Invoke-SetupProcess $next "/S /UPDATE /D=$alternate" 1 }
+    $upgradeArgs = if ($TestRegisteredUpgrade -or $TestRunningHandoff -or $TestInteractive) { "/S /UPDATE /D=$installDir" } else { "/S /D=$alternate" }
+    Invoke-SetupProcess $next $upgradeArgs
+    if ($preceding -and !$preceding.WaitForExit(10000)) { throw 'Upgrade left the preceding GUI running.' }
+    if ($TestRunningHandoff -or $TestInteractive) { Confirm-GUI }
+    if (Test-Path -LiteralPath $alternate) { throw 'Setup used an alternate path.' }
+    $nextVersion = Confirm-Installation
     if ($UpgradeInstaller -and $nextVersion -eq $initialVersion) { throw 'Upgrade did not change the version.' }
-    if ((Get-Content -LiteralPath $profile -Raw).Trim() -ne 'fixture') { throw 'Upgrade changed the profile data.' }
-
-    if ($TestRegisteredUpgrade) {
-        $registered = Get-ItemPropertyValue -LiteralPath $uninstallKey -Name InstallLocation
-        if ([IO.Path]::GetFullPath($registered) -ne [IO.Path]::GetFullPath($installDir) -or
-            [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($alternateDir)) -ne [IO.Path]::GetFullPath($qaRoot)) {
-            throw 'Unexpected test installation paths.'
-        }
-        Move-Item -LiteralPath $installDir -Destination $alternateDir
-        $installDir = $alternateDir
-        $app = Join-Path $installDir 'sing-man.exe'
-        $uninstaller = Join-Path $installDir 'Uninstall.exe'
-        Set-ItemProperty -LiteralPath $uninstallKey -Name InstallLocation -Value "$installDir\"
-        $setup = (Resolve-Path -LiteralPath $next).Path
-        $invalid = Start-Process -FilePath $setup -ArgumentList "/S /UPDATE /D=$qaRoot" -PassThru -WindowStyle Hidden
-        if (!$invalid.WaitForExit(15000) -or $invalid.ExitCode -eq 0) { throw 'Update accepted an unregistered installation path.' }
-        Invoke-CheckedProcess $setup "/S /UPDATE /D=$installDir"
-        Confirm-BinaryVersion $nextVersion
-        if ((Get-ItemPropertyValue -LiteralPath $uninstallKey -Name InstallLocation) -ne $installDir -or
-            (Get-Content -LiteralPath $profile -Raw).Trim() -ne 'fixture') {
-            throw 'Registered in-place update changed the installation path or profile.'
-        }
+    if ((Get-Content -LiteralPath $profile -Raw).Trim() -ne 'fixture' -or
+        (Get-Content -LiteralPath $coreMarker -Raw).Trim() -ne 'kernel-data-fixture') {
+        throw 'Upgrade did not preserve desktop and protected kernel data.'
     }
 
-    if (!(Test-Path -LiteralPath $runKey)) { New-Item -Path $runKey | Out-Null }
-    if (!(Test-Path -LiteralPath $approvedKey)) { New-Item -Path $approvedKey -Force | Out-Null }
-    Set-ItemProperty -LiteralPath $runKey -Name $RegistrationName -Value ('"' + $app + '" --autostart')
-    New-ItemProperty -LiteralPath $approvedKey -Name $RegistrationName -PropertyType Binary -Value ([byte[]](2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)) -Force | Out-Null
-    # Run NSIS from a temporary copy so WaitForExit observes the actual uninstall.
-    $qaUninstaller = Join-Path $qaRoot 'uninstall-check.exe'
-    Copy-Item -LiteralPath $uninstaller -Destination $qaUninstaller
+    foreach ($key in @($runKey, $approvedKey)) {
+        if (!(Test-Path -LiteralPath $key)) { New-Item -Path $key -Force | Out-Null }
+    }
+    Set-ItemProperty -LiteralPath $runKey -Name 'Sing Man' -Value ('"' + $app + '" --autostart')
+    New-ItemProperty -LiteralPath $approvedKey -Name 'Sing Man' -PropertyType Binary -Value ([byte[]](2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)) -Force | Out-Null
+    Copy-Item -LiteralPath $uninstaller -Destination $qaUninstaller -Force
     $uninstallArgs = "/S _?=$installDir"
-    $locked = [IO.File]::Open($profile, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+
+    $lock = [IO.File]::Open($profile, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
     try {
-        $attempt = Start-Process -FilePath $qaUninstaller -ArgumentList $uninstallArgs -WindowStyle Hidden -PassThru
-        if (!$attempt.WaitForExit(30000)) { throw 'Timed out while attempting to uninstall with locked data.' }
-        if ($attempt.ExitCode -eq 0 -or !(Test-Path -LiteralPath $app) -or !(Test-Path -LiteralPath $profile) -or !(Test-Path -LiteralPath $uninstallKey)) {
-            throw 'Locked application data did not stop uninstall with a retryable failure.'
+        Invoke-SetupProcess $qaUninstaller $uninstallArgs 1
+        if (!(Test-Path -LiteralPath $profile) -or !(Test-Path -LiteralPath $serviceKey)) {
+            throw 'Uninstall continued while desktop data was locked.'
         }
     } finally {
-        $locked.Dispose()
+        $lock.Dispose()
     }
-    $binaryLock = $null
     if ($TestUninstallFallback) {
         Move-Item -LiteralPath $app -Destination "$app.old"
-        $binaryLock = [IO.File]::Open("$app.old", [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+        Move-Item -LiteralPath $service -Destination "$service.old"
     }
-    try {
-        $locked = [IO.File]::Open($profile, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
-        try {
-            $attempt = Start-Process -FilePath $qaUninstaller -ArgumentList $uninstallArgs -WindowStyle Hidden -PassThru
-            Start-Sleep -Milliseconds 1200
-            if ($attempt.HasExited) { throw 'Uninstall did not wait for temporarily locked data.' }
-        } finally {
-            $locked.Dispose()
-        }
-        if ($binaryLock) {
-            Start-Sleep -Milliseconds 600
-            if ($attempt.HasExited) { throw 'Uninstall did not wait for the locked fallback executable.' }
-        }
-    } finally {
-        if ($binaryLock) { $binaryLock.Dispose() }
+    Invoke-SetupProcess $qaUninstaller $uninstallArgs
+    foreach ($item in @($installDir, $managedDir, $dataDir, $uninstallKey, $serviceKey, $shortcut)) {
+        if (Test-Path -LiteralPath $item) { throw "Uninstall left $item." }
     }
-    if (!$attempt.WaitForExit(30000) -or $attempt.ExitCode -ne 0) { throw 'Uninstall did not recover after the file lock was released.' }
-    $deadline = [DateTime]::UtcNow.AddSeconds(20)
-    while (((Test-Path -LiteralPath $installDir) -or (Test-Path -LiteralPath $uninstallKey) -or
-        (Test-Path -LiteralPath $dataDir)) -and [DateTime]::UtcNow -lt $deadline) {
-        Start-Sleep -Milliseconds 250
+    if ($null -ne (Get-Item -LiteralPath $runKey).GetValue('Sing Man') -or
+        $null -ne (Get-Item -LiteralPath $approvedKey).GetValue('Sing Man')) {
+        throw 'Uninstall left desktop startup registration.'
     }
-    if ((Test-Path -LiteralPath $installDir) -or (Test-Path -LiteralPath $uninstallKey) -or (Test-Path -LiteralPath $dataDir)) {
-        throw 'Silent uninstall left the installation directory, registration or application data.'
-    }
-    if ($null -ne (Get-Item -LiteralPath $runKey).GetValue($RegistrationName)) { throw 'Silent uninstall left startup registration.' }
-    if ($null -ne (Get-Item -LiteralPath $approvedKey).GetValue($RegistrationName)) { throw 'Silent uninstall left startup approval.' }
-    Write-Output "Verified NSIS install, replacement ($initialVersion -> $nextVersion), data retention during upgrade and full silent uninstall."
+    Write-Output "Verified installation, demand-start registration, update ($initialVersion to $nextVersion), and silent uninstall."
+} catch {
+    $testFailed = $true
+    throw
 } finally {
-    if (Test-Path -LiteralPath $uninstaller) { Invoke-CheckedProcess $uninstaller '/S' }
-    $env:LOCALAPPDATA = $previousAppData
+    try {
+        if ($ReinstallFrom -and (Test-Path -LiteralPath $oldUninstaller)) {
+            Copy-Item -LiteralPath $oldUninstaller -Destination $qaUninstaller -Force
+            Invoke-SetupProcess $qaUninstaller "/S _?=$legacyDir"
+        }
+        if (Test-Path -LiteralPath $uninstaller) {
+            Copy-Item -LiteralPath $uninstaller -Destination $qaUninstaller -Force
+            Invoke-SetupProcess $qaUninstaller "/S _?=$installDir"
+        }
+        $resolved = (Resolve-Path -LiteralPath $qaRoot).Path
+        if ([IO.Path]::GetDirectoryName($resolved) -ne $temporary -or [IO.Path]::GetFileName($resolved) -notlike 'sing-man-install-*') {
+            throw 'Refusing to remove an unexpected installation test directory.'
+        }
+        Remove-Item -LiteralPath $resolved -Recurse -Force
+    } catch {
+        if (!$testFailed) { throw }
+        Write-Warning "Installation test cleanup failed: $_"
+    }
 }

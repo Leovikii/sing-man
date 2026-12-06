@@ -1,0 +1,423 @@
+package winservice
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/svc"
+)
+
+const idleDelay = 12 * time.Second
+
+type serviceHandler struct{}
+
+func Run() error { return svc.Run(Name, serviceHandler{}) }
+
+func (serviceHandler) Execute(_ []string, changes <-chan svc.ChangeRequest, status chan<- svc.Status) (bool, uint32) {
+	status <- svc.Status{State: svc.StartPending}
+	root, rootHandle, err := openData(false)
+	if err != nil {
+		log.Print(err)
+		return true, 1
+	}
+	defer windows.CloseHandle(rootHandle)
+	if err := recoverCore(root); err != nil {
+		log.Print(err)
+		return true, 1
+	}
+	listener, err := listen()
+	if err != nil {
+		log.Print(err)
+		return true, 1
+	}
+	defer listener.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	session := &controlSession{activity: make(chan struct{}, 1), logWake: make(chan struct{}, 1)}
+	go session.flushLogs(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		session.serve(ctx, listener, root)
+	}()
+
+	running := svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptPreShutdown | svc.AcceptPowerEvent}
+	status <- running
+	session.waitForStop(done, changes, status, running, idleDelay)
+	status <- svc.Status{State: svc.StopPending, WaitHint: 8000}
+	cancel()
+	listener.Close()
+	<-done
+	return false, 0
+}
+
+func (s *controlSession) waitForStop(done <-chan struct{}, changes <-chan svc.ChangeRequest, status chan<- svc.Status, running svc.Status, delay time.Duration) {
+	idle := time.NewTimer(delay)
+	defer idle.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		case <-idle.C:
+			s.lifecycle.Lock()
+			remaining := s.idleRemaining(delay)
+			if remaining == 0 {
+				s.stopping = true
+			}
+			s.lifecycle.Unlock()
+			if remaining == 0 {
+				return
+			}
+			if remaining > 0 {
+				idle.Reset(remaining)
+			}
+		case <-s.activity:
+			s.lifecycle.Lock()
+			remaining := s.idleRemaining(delay)
+			s.lifecycle.Unlock()
+			if remaining < 0 {
+				idle.Stop()
+			} else {
+				idle.Reset(remaining)
+			}
+		case request, ok := <-changes:
+			if !ok {
+				return
+			}
+			switch request.Cmd {
+			case svc.PreShutdown:
+				if e := s.current.Load(); e != nil {
+					if err := e.restoreProxy(); err != nil {
+						log.Print(err)
+					}
+				}
+				return
+			case svc.Stop:
+				return
+			case svc.Interrogate:
+				status <- running
+			case svc.PowerEvent:
+				switch request.EventType {
+				case 4:
+					go s.event("suspend")
+				case 18:
+					go s.event("resume")
+				}
+			}
+		}
+	}
+}
+
+type controlSession struct {
+	activity  chan struct{}
+	logWake   chan struct{}
+	current   atomic.Pointer[engine]
+	conn      atomic.Pointer[net.Conn]
+	writer    sync.Mutex
+	lifecycle sync.Mutex
+	busy      bool
+	stopping  bool
+	idleSince time.Time
+}
+
+func (s *controlSession) changed() {
+	s.lifecycle.Lock()
+	s.idleSince = time.Now()
+	s.lifecycle.Unlock()
+	s.signalActivity()
+}
+
+func (s *controlSession) signalActivity() {
+	select {
+	case s.activity <- struct{}{}:
+	default:
+	}
+}
+
+func (s *controlSession) idleRemaining(delay time.Duration) time.Duration {
+	e := s.current.Load()
+	if s.busy || e != nil && e.isRunning() {
+		return -1
+	}
+	if s.idleSince.IsZero() {
+		return 0
+	}
+	return max(0, delay-time.Since(s.idleSince))
+}
+
+func (s *controlSession) beginWork() bool {
+	s.lifecycle.Lock()
+	defer s.lifecycle.Unlock()
+	if s.stopping {
+		return false
+	}
+	s.busy = true
+	return true
+}
+
+func (s *controlSession) finishWork() {
+	s.lifecycle.Lock()
+	s.busy = false
+	s.idleSince = time.Now()
+	s.lifecycle.Unlock()
+	s.signalActivity()
+}
+
+func (s *controlSession) write(conn net.Conn, response Response) error {
+	s.writer.Lock()
+	defer s.writer.Unlock()
+	conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
+	if err := WriteFrame(conn, response); err != nil {
+		conn.Close()
+		return err
+	}
+	return nil
+}
+
+func (s *controlSession) event(name string) {
+	if conn := s.conn.Load(); conn != nil {
+		s.write(*conn, Response{Event: name})
+	}
+}
+
+func (s *controlSession) notify(name string) {
+	if name == "logs" {
+		select {
+		case s.logWake <- struct{}{}:
+		default:
+		}
+		return
+	}
+	s.changed()
+	s.event(name)
+}
+
+func (s *controlSession) flushLogs(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.logWake:
+		}
+		timer := time.NewTimer(150 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		select {
+		case <-s.logWake:
+		default:
+		}
+		s.event("logs")
+	}
+}
+
+func (s *controlSession) serve(ctx context.Context, listener net.Listener, root string) {
+	for ctx.Err() == nil {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		if !s.beginWork() {
+			conn.Close()
+			return
+		}
+		conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		stop := context.AfterFunc(ctx, func() { conn.Close() })
+		accepted := s.servePeer(ctx, conn, root)
+		s.finishWork()
+		stop()
+		conn.Close()
+		if accepted {
+			return
+		}
+	}
+}
+
+func (s *controlSession) servePeer(ctx context.Context, conn net.Conn, root string) bool {
+	var hello Request
+	if err := ReadFrame(conn, &hello); err != nil {
+		return false
+	}
+	if hello.Operation != Handshake || hello.Protocol != Protocol {
+		s.write(conn, Response{Error: "Sing Man service protocol is incompatible"})
+		return false
+	}
+	peer, err := clientPeer(conn)
+	if err != nil {
+		s.write(conn, Response{Error: err.Error()})
+		return false
+	}
+	defer windows.CloseHandle(peer.process)
+	peerContext, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stopWatching, err := watchPeer(peer.process, func() {
+		cancel()
+		conn.Close()
+	})
+	if err != nil {
+		s.write(conn, Response{Error: err.Error()})
+		return false
+	}
+	defer stopWatching()
+
+	run := filepath.Join(root, "run")
+	work := filepath.Join(run, peer.user.String())
+	for _, dir := range []string{run, work} {
+		if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+			s.write(conn, Response{Error: err.Error()})
+			return false
+		}
+		handle, err := openDirectory(dir, 0)
+		if err != nil {
+			s.write(conn, Response{Error: err.Error()})
+			return false
+		}
+		defer windows.CloseHandle(handle)
+	}
+	stale, err := os.ReadDir(run)
+	if err != nil {
+		s.write(conn, Response{Error: err.Error()})
+		return false
+	}
+	for _, entry := range stale {
+		if !entry.IsDir() && strings.HasPrefix(entry.Name(), "config-") && strings.HasSuffix(entry.Name(), ".json") {
+			if err := os.Remove(filepath.Join(run, entry.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
+				s.write(conn, Response{Error: err.Error()})
+				return false
+			}
+		}
+	}
+	e := &engine{root: root, run: run, work: work, user: peer.user, notify: s.notify}
+	s.current.Store(e)
+	s.conn.Store(&conn)
+	defer func() {
+		s.conn.Store(nil)
+		if err := errors.Join(e.restoreProxy(), e.stop()); err != nil {
+			log.Print(err)
+		}
+		s.current.Store(nil)
+	}()
+	conn.SetReadDeadline(time.Time{})
+	if err := s.write(conn, Response{Status: e.snapshot()}); err != nil {
+		return true
+	}
+	s.finishWork()
+	for peerContext.Err() == nil {
+		var request Request
+		if err := ReadFrame(conn, &request); err != nil {
+			break
+		}
+		if !s.beginWork() {
+			break
+		}
+		var result Response
+		var err error
+		if request.Operation == InstallCore {
+			err = e.installCore(peerContext, request.Version, request.Config, func(size int64, destination io.Writer) error {
+				if err := s.write(conn, Response{UploadSize: size}); err != nil {
+					return err
+				}
+				conn.SetReadDeadline(time.Now().Add(2 * time.Minute))
+				defer conn.SetReadDeadline(time.Time{})
+				if _, err := io.CopyN(destination, conn, size); err != nil {
+					conn.Close()
+					return err
+				}
+				return nil
+			})
+		} else {
+			result, err = e.execute(peerContext, request)
+		}
+		if err != nil {
+			result.Error = err.Error()
+			e.rememberError(err)
+		}
+		result.Status = e.snapshot()
+		writeErr := s.write(conn, result)
+		s.finishWork()
+		if writeErr != nil || request.Operation == Shutdown {
+			break
+		}
+	}
+	return true
+}
+
+func watchPeer(process windows.Handle, exited func()) (func(), error) {
+	stop, err := windows.CreateEvent(nil, 1, 0, nil)
+	if err != nil {
+		return nil, err
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		event, err := windows.WaitForMultipleObjects([]windows.Handle{stop, process}, false, windows.INFINITE)
+		if err != nil || event == windows.WAIT_OBJECT_0+1 {
+			exited()
+		}
+	}()
+	return func() {
+		windows.SetEvent(stop)
+		<-done
+		windows.CloseHandle(stop)
+	}, nil
+}
+
+func (e *engine) execute(ctx context.Context, request Request) (Response, error) {
+	switch request.Operation {
+	case Status:
+		return Response{}, nil
+	case Logs:
+		return Response{Logs: e.readLogs(request.LogAfter)}, nil
+	case VerifyListener:
+		return Response{Owned: OwnsListener(int(e.snapshot().PID), request.Listener)}, nil
+	case SyncProxyBackup:
+		if request.Proxy != nil && strings.TrimSpace(request.Proxy.Owned) == "" {
+			return Response{}, errors.New("system proxy backup has no owned address")
+		}
+		e.mu.Lock()
+		e.proxy = request.Proxy
+		e.mu.Unlock()
+		return Response{}, nil
+	case Check, Start, Restart:
+		switch request.Mode {
+		case "", "proxy", "tun", "mixed":
+		default:
+			return Response{}, errors.New("unknown kernel mode")
+		}
+		path, err := e.check(ctx, e.executable(), request.Config)
+		if err != nil {
+			return Response{}, err
+		}
+		if request.Operation == Check {
+			return Response{}, os.Remove(path)
+		}
+		if request.Operation == Restart {
+			if err := e.stop(); err != nil {
+				return Response{}, errors.Join(err, os.Remove(path))
+			}
+		}
+		return Response{}, e.start(ctx, path, request.Mode)
+	case Stop:
+		return Response{}, e.stop()
+	case RemoveCore:
+		return Response{}, e.removeCore()
+	case Shutdown:
+		return Response{}, errors.Join(e.restoreProxy(), e.stop())
+	default:
+		return Response{}, errors.New("unsupported kernel service operation")
+	}
+}

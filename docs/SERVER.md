@@ -1,6 +1,6 @@
 # Sing Man CLI and WebUI
 
-The Alpha 9 CLI targets Debian 13 amd64 and OpenWrt 25.12.6 x86_64. Run administrative commands as root over SSH.
+The CLI targets Debian 13 amd64 and OpenWrt 25.12.6 x86_64. Run administrative commands as root over SSH.
 
 ## Install
 
@@ -15,6 +15,8 @@ The installation script invokes `sing-man` in an interactive terminal and `sing-
 The WebUI serves HTTP on `[::]:9091` by default. Sing Man prints the management URL when it enables the WebUI. Open the URL on a trusted management network and create the administrator username and password. Until setup succeeds, any client that can reach the WebUI directly can submit the initial credentials. For Alpha 9, uninstall the old version completely before installing and setting up the WebUI again. To choose a specific address, run `sing-man init --webui=true --bind 192.168.1.1:9091`. [Implementation status](ALPHA_9_PROGRESS.md)
 
 The CLI **WebUI management** menu shows the service and credential status, bind address, port and URL. Use `sing-man passwd --username NAME` to change the account and password, or `sing-man passwd --reset` to restore browser setup. Both invalidate existing sessions. Automation can initialize credentials with `sing-man init --webui=true --username NAME --password-stdin`. A failed active listener change restores the previous bind.
+
+The Dashboard uses a separate fixed port on the same address. By default it uses the management port plus one (`9092` for the default `9091`), or `65534` when management uses `65535`. If the port is unavailable, the management interface remains accessible and the service log reports the conflict. Set `panelPort` in `/etc/sing-man/host.json` to a free unprivileged port and restart the WebUI. Allow access to that port from the management network.
 
 Run `sing-man` to open the main menu. **Program management**, **Kernel management**, **Configuration management** and **WebUI management** open separate menus. Choose **Language** to follow the terminal locale or select Chinese or English. The WebUI reads the saved language preference on its next load.
 

@@ -8,7 +8,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -168,15 +167,12 @@ func configureWebUI(ctx context.Context, enabled bool, bind string, credentials 
 		}
 	}
 	if listenerChanged {
-		_, oldPort, _ := net.SplitHostPort(site.Bind)
+		before := site
 		if err := site.SetListener(bind, nil); err != nil {
 			return err
 		}
-		_, newPort, _ := net.SplitHostPort(site.Bind)
-		if oldPort != newPort {
-			if err := server.CheckListener(site.Bind); err != nil {
-				return err
-			}
+		if err := checkWebUIBindChange(before, site, previous.WebUI); err != nil {
+			return err
 		}
 	}
 	changed := listenerChanged || credentialsChanged

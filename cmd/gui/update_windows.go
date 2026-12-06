@@ -1,22 +1,19 @@
 package main
 
 import (
-	"archive/zip"
 	"context"
 	"errors"
 	"io"
 	"log"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strings"
-	"syscall"
 	"time"
 
 	"github.com/Leovikii/sing-man/cmd/cli/packaging"
 	"github.com/Leovikii/sing-man/internal/apprelease"
 	"github.com/Leovikii/sing-man/internal/corefetch"
 	"github.com/Leovikii/sing-man/internal/downloadprogress"
+	"github.com/Leovikii/sing-man/internal/winservice"
 	"golang.org/x/sys/windows"
 )
 
@@ -122,144 +119,50 @@ func (b *Backend) update(ctx context.Context, input Command, next State, current
 		return err
 	}
 	b.setUpdate("core", "updating", asset.Version, "", 100)
-	stage := filepath.Join(work, "staged")
-	if err := extractWindowsCore(archive, stage); err != nil {
-		return err
-	}
-	if installed, err := versionAt(ctx, filepath.Join(stage, "sing-box.exe")); err != nil || installed != asset.Version {
-		return errors.New("staged sing-box does not match the selected release")
-	}
 	b.action.Lock()
 	defer b.action.Unlock()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
 	b.mu.Lock()
-	next, running := b.state, b.core != nil
+	next, old := b.state, b.core
 	b.mu.Unlock()
-	if err := b.activateCore(ctx, next, stage, asset.Version, running); err != nil {
-		return err
-	}
-	b.setUpdate("core", "success", asset.Version, "", 100)
-	return nil
-}
-
-func extractWindowsCore(archive, dest string) error {
-	reader, err := zip.OpenReader(archive)
-	if err != nil {
-		return err
-	}
-	defer reader.Close()
-	if err := os.Mkdir(dest, 0o700); err != nil {
-		return err
-	}
-	for _, entry := range reader.File {
-		var name string
-		switch strings.ToLower(filepath.Base(entry.Name)) {
-		case "sing-box.exe":
-			name = "sing-box.exe"
-		case "wintun.dll":
-			name = "wintun.dll"
-		case "windivert.dll":
-			name = "WinDivert.dll"
-		case "windivert64.sys":
-			name = "WinDivert64.sys"
-		default:
-			continue
-		}
-		if !entry.Mode().IsRegular() || entry.UncompressedSize64 > 128<<20 {
-			return errors.New("unexpected sing-box archive entry")
-		}
-		if err := extractCoreFile(entry, filepath.Join(dest, name)); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func extractCoreFile(entry *zip.File, dest string) error {
-	source, err := entry.Open()
-	if err != nil {
-		return err
-	}
-	defer source.Close()
-	file, err := os.OpenFile(dest, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err != nil {
-		return err
-	}
-	_, copyErr := io.Copy(file, io.LimitReader(source, int64(entry.UncompressedSize64)+1))
-	return errors.Join(copyErr, file.Close())
-}
-
-func (b *Backend) activateCore(ctx context.Context, state State, stage, version string, running bool) error {
 	var candidate coreCandidate
-	var err error
-	profile, configured := state.active()
-	if configured {
-		candidate, err = b.checkCore(ctx, profile, state.Overrides, filepath.Join(stage, "sing-box.exe"))
+	if old != nil {
+		candidate = old.candidate
+	} else if profile, configured := next.active(); configured {
+		candidate, err = b.coreConfig(profile, next.Overrides)
 		if err != nil {
 			return err
 		}
 	}
-	current := filepath.Dir(b.executable())
-	_, currentErr := os.Stat(current)
-	if currentErr != nil && !os.IsNotExist(currentErr) {
-		return currentErr
-	}
-	backupDir, err := os.MkdirTemp(b.dir, "core-rollback-")
+	service, err := b.serviceConnection(ctx)
 	if err != nil {
 		return err
 	}
-	backup := filepath.Join(backupDir, "core")
-	keepBackup := false
-	defer func() {
-		if !keepBackup {
-			os.RemoveAll(backupDir)
-		}
-	}()
-	if err := b.stopCore(); err != nil {
-		return err
-	}
-	if currentErr == nil {
-		if err := renameCore(current, backup); err != nil {
-			if running {
-				return errors.Join(err, b.restoreCore(profile, state.Overrides))
-			}
-			return err
-		}
-	}
-	err = renameCore(stage, current)
-	if err == nil && running {
-		if err = b.startCore(ctx, candidate); err != nil {
-			err = errors.Join(err, b.stopCore(), renameCore(current, stage))
-		}
-	}
+	body, err := os.Open(archive)
 	if err != nil {
-		if currentErr == nil {
-			if rollback := renameCore(backup, current); rollback != nil {
-				keepBackup = true
-				return errors.Join(err, rollback)
-			}
-			if running {
-				err = errors.Join(err, b.restoreCore(profile, state.Overrides))
-			}
-		}
 		return err
 	}
-	b.mu.Lock()
-	b.coreVersion = version
-	b.mu.Unlock()
+	defer body.Close()
+	result, installErr := service.Upload(ctx, winservice.Request{
+		Operation: winservice.InstallCore, Version: asset.Version, Config: candidate.data,
+	}, body, asset.Size)
+	if old != nil && int(result.Status.PID) != old.pid {
+		if result.Status.PID == 0 {
+			b.setCore(nil)
+			installErr = errors.Join(installErr, b.restoreProxyOrReport())
+		} else {
+			installErr = errors.Join(installErr, b.adoptCore(ctx, service, result.Status, candidate))
+		}
+	}
+	if result.Status.Version != "" {
+		b.mu.Lock()
+		b.coreVersion = result.Status.Version
+		b.mu.Unlock()
+	}
+	if installErr != nil {
+		return errors.New(publicLog(installErr.Error()))
+	}
+	b.setUpdate("core", "success", asset.Version, "", 100)
 	return nil
-}
-
-func renameCore(from, to string) error {
-	for attempt := 0; ; attempt++ {
-		err := os.Rename(from, to)
-		if attempt == 4 || !(errors.Is(err, windows.ERROR_SHARING_VIOLATION) || errors.Is(err, windows.ERROR_LOCK_VIOLATION) || errors.Is(err, windows.ERROR_ACCESS_DENIED)) {
-			return err
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
 }
 
 func fetchWindowsRelease(ctx context.Context, work string, preview bool) (apprelease.Release, error) {
@@ -333,39 +236,39 @@ func (b *Backend) updateApp(ctx context.Context, work string, install, preview b
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
-	if err := b.stopCore(); err != nil {
-		return false, err
-	}
 	exe, err := os.Executable()
 	if err != nil {
 		return false, err
 	}
-	installer := exec.Command(name)
-	installer.SysProcAttr = &syscall.SysProcAttr{CmdLine: windows.EscapeArg(name) + " /S /UPDATE /D=" + filepath.Dir(exe)}
-	if err := installer.Start(); err != nil {
+	process, err := launchElevatedProcess(name, "/S /UPDATE /D="+filepath.Dir(exe), 1)
+	if err != nil {
 		return false, err
 	}
-	installer.Process.Release()
+	windows.CloseHandle(process)
 	go b.quit()
 	return true, nil
 }
 
 func (b *Backend) removeCore() error {
-	if err := b.stopCore(); err != nil {
+	ctx, cancel := context.WithTimeout(b.context, 15*time.Second)
+	defer cancel()
+	client, err := b.serviceConnection(ctx)
+	if err != nil {
 		return err
 	}
-	current := filepath.Dir(b.executable())
-	removed := filepath.Join(b.dir, "removed-core-"+newID())
-	if err := renameCore(current, removed); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := b.restoreProxyOrReport(); err != nil {
+		return err
+	}
+	result, err := client.Call(ctx, winservice.Request{Operation: winservice.RemoveCore})
+	if result.Status.PID == 0 {
+		b.setCore(nil)
+	}
+	if err != nil {
 		return err
 	}
 	b.mu.Lock()
 	b.coreVersion = ""
 	b.mu.Unlock()
 	b.setUpdate("core", "idle", "", "", 0)
-	configErr := os.Remove(filepath.Join(b.dir, "running.json"))
-	if errors.Is(configErr, os.ErrNotExist) {
-		configErr = nil
-	}
-	return errors.Join(os.RemoveAll(removed), configErr)
+	return nil
 }

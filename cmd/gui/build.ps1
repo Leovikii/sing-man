@@ -10,6 +10,7 @@ $output = Join-Path $root 'output/windows'
 $work = Join-Path $root 'output/windows-build'
 New-Item -ItemType Directory -Force -Path $output, $work | Out-Null
 $exe = Join-Path $work 'sing-man.exe'
+$service = Join-Path $work 'sing-man-service.exe'
 $installer = Join-Path $output "sing-man-windows-x64-$version-setup.exe"
 $nsis = Get-Command makensis -ErrorAction SilentlyContinue
 $nsisPath = if ($nsis) { $nsis.Source } else { Join-Path ${env:ProgramFiles(x86)} 'NSIS/makensis.exe' }
@@ -29,14 +30,18 @@ try {
     $env:GOARCH = 'amd64'
     $env:CGO_ENABLED = '0'
     go build -tags production -trimpath -ldflags "-s -w -H windowsgui -X main.version=$version" -o $exe ./cmd/gui
-    & "$PSScriptRoot/set-icon.ps1" $exe
+    go build -tags production -trimpath -ldflags "-s -w -H windowsgui" -o $service ./cmd/winservice
+    & "$PSScriptRoot/set-icon.ps1" $exe $version 'Sing Man'
+    & "$PSScriptRoot/set-icon.ps1" $service $version 'Sing Man Kernel Service'
     if ($CertificateThumbprint) {
-        & $signTool sign /fd SHA256 /sha1 $CertificateThumbprint /tr http://timestamp.digicert.com /td SHA256 $exe
-        & $signTool verify /pa $exe
+        foreach ($binary in @($exe, $service)) {
+            & $signTool sign /fd SHA256 /sha1 $CertificateThumbprint /tr http://timestamp.digicert.com /td SHA256 $binary
+            & $signTool verify /pa $binary
+        }
     }
     Push-Location $PSScriptRoot
     try {
-        & $nsisPath "/DAPP_BINARY=$exe" "/DINSTALLER_OUTPUT=$installer" "/DPRODUCT_VERSION=$version" "/DNUMERIC_VERSION=$numericVersion" installer.nsi
+        & $nsisPath "/DAPP_BINARY=$exe" "/DSERVICE_BINARY=$service" "/DINSTALLER_OUTPUT=$installer" "/DPRODUCT_VERSION=$version" "/DNUMERIC_VERSION=$numericVersion" installer.nsi
     } finally { Pop-Location }
     if ($CertificateThumbprint) {
         & $signTool sign /fd SHA256 /sha1 $CertificateThumbprint /tr http://timestamp.digicert.com /td SHA256 $installer

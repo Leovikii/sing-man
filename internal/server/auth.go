@@ -37,6 +37,7 @@ type Credentials struct {
 
 type Site struct {
 	Bind         string   `json:"bind"`
+	PanelPort    int      `json:"panelPort,omitempty"`
 	Names        []string `json:"names"`
 	Username     string   `json:"username,omitempty"`
 	Salt         []byte   `json:"salt"`
@@ -125,7 +126,7 @@ func bindHost(bind string) (string, error) {
 	return host, nil
 }
 
-func CheckListener(bind string) error {
+func CheckListenerPort(bind string) error {
 	_, port, err := net.SplitHostPort(bind)
 	if err != nil {
 		return err
@@ -138,6 +139,13 @@ func CheckListener(bind string) error {
 	}
 	if number, err := strconv.Atoi(port); err == nil && number < unprivileged {
 		return fmt.Errorf("the WebUI service cannot use privileged port %d, choose port %d or higher", number, unprivileged)
+	}
+	return nil
+}
+
+func CheckListener(bind string) error {
+	if err := CheckListenerPort(bind); err != nil {
+		return err
 	}
 	listener, err := net.Listen("tcp", bind)
 	if err != nil {
@@ -284,6 +292,26 @@ func (site Site) Validate() error {
 		return errors.New("invalid WebUI credentials; run 'sing-man passwd' over SSH to reset them")
 	}
 	return nil
+}
+
+func (site Site) PanelBind() (string, error) {
+	host, err := bindHost(site.Bind)
+	if err != nil {
+		return "", err
+	}
+	_, port, _ := net.SplitHostPort(site.Bind)
+	managementPort, _ := strconv.Atoi(port)
+	panelPort := site.PanelPort
+	if panelPort == 0 {
+		panelPort = managementPort + 1
+		if managementPort == 65535 {
+			panelPort = managementPort - 1
+		}
+	}
+	if panelPort < 1 || panelPort > 65535 || panelPort == managementPort {
+		return "", errors.New("panelPort must be a valid port distinct from the WebUI management port")
+	}
+	return net.JoinHostPort(host, strconv.Itoa(panelPort)), nil
 }
 
 func slicesEqualFold(names []string, host string) bool {

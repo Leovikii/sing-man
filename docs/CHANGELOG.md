@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.0-alpha.10
+
+- Run the Windows GUI as the desktop user and all sing-box modes in one demand-start kernel service.
+- Install the Windows application and service under Program Files with one administrator authorization.
+- Restore system proxy settings on session end, GUI failure, or the next application start.
+- Keep the Linux WebUI dashboard origin stable across service restarts.
+- Default to inbound and IPv6 overrides for new compatible Windows profiles.
+
 ## 0.1.0-alpha.9
 
 - Create the WebUI administrator account on the first visit and optionally remember the device for 30 days.

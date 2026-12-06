@@ -4,7 +4,7 @@ Manage sing-box on Windows, Debian and OpenWrt.
 
 ## Windows
 
-Download and run the x64 installer from [GitHub Releases](https://github.com/Leovikii/sing-man/releases).
+Download and run the x64 installer. Starting with Alpha 10, installation and application updates require administrator approval. The desktop app runs with standard permissions and uses an on-demand service for all connection modes. [GitHub Releases](https://github.com/Leovikii/sing-man/releases)
 
 ## CLI and WebUI
 

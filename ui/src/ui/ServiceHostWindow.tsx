@@ -24,7 +24,7 @@ import { LoopbackSettings } from './LoopbackSettings'
 type AppearancePreferences = Pick<ReturnType<typeof useAppearance>, 'theme' | 'scheme' | 'language' | 'locale' | 'onTheme' | 'onScheme' | 'onLanguage' | 'ready' | 'error'>
 const serviceIssues: Partial<Record<Status, ServiceIssue>> = {
   standby: 'standby', coreMissing: 'coreMissing', configMissing: 'configMissing', error: 'startFailed',
-  recoveryFailed: 'recoveryFailed', permissionRequired: 'permissionRequired', networkTimeout: 'networkTimeout',
+  recoveryFailed: 'recoveryFailed', kernelServiceUnavailable: 'kernelServiceUnavailable', networkTimeout: 'networkTimeout',
   detecting: 'detecting', networkUnverified: 'networkUnverified',
 }
 
@@ -207,7 +207,7 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
       : pending?.kind === 'restart' ? 'restarting' : installingCore ? 'installingCore' : status === 'recovering' ? 'recovering' : undefined,
   }
   const content = serviceStatusContent(service)
-  const action = status === 'unavailable' || status === 'recoveryFailed'
+  const action = status === 'unavailable' || status === 'recoveryFailed' || status === 'kernelServiceUnavailable'
     ? <Button appearance="primary" disabled={Boolean(pending)} onClick={() => void execute({ kind: 'retry' })}>{text.retry}</Button>
     : installingCore ? <UpdateProgress kind="kernel" progress={coreUpdate.progress ?? 0} />
     : service.operation ? undefined : canStart
@@ -216,7 +216,7 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
         : status === 'coreMissing' && coreUpdate
           ? <Button appearance="primary" disabled={busy || installing} onClick={() => runUpdate('core', 'installUpdate')}>
             {t(coreUpdate.state === 'installError' ? 'Retry download' : 'Download sing-box')}</Button> : undefined
-  const persistent = status === 'unavailable' || status === 'permissionRequired' || status === 'recoveryFailed' || status === 'error'
+  const persistent = status === 'unavailable' || status === 'kernelServiceUnavailable' || status === 'recoveryFailed' || status === 'error'
   const restartNotice = status === 'running' && inboundOverride?.restartRequired && <ServiceStatusNotice
     title="Restart to apply changes" intent="info" action={<Button disabled={busy} onClick={() => void execute({ kind: 'restart' })}>{t('Restart')}</Button>} />
   const duplicateStartFailure = status === 'error' && notice && 'key' in notice.message && notice.message.key === 'startFailed'

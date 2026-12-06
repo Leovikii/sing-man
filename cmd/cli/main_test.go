@@ -4,11 +4,31 @@ import (
 	"bufio"
 	"bytes"
 	"io"
+	"net"
 	"strings"
 	"testing"
 
 	"github.com/Leovikii/sing-man/internal/server"
 )
+
+func TestWebUIBindChangeCanTakeOverRunningPanelPort(t *testing.T) {
+	panel, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer panel.Close()
+	before := server.Site{Bind: "127.0.0.1:9091", PanelPort: panel.Addr().(*net.TCPAddr).Port}
+	after := before
+	if err := after.SetListener(panel.Addr().String(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkWebUIBindChange(before, after, true); err != nil {
+		t.Fatalf("running WebUI cannot take over its own panel port: %v", err)
+	}
+	if err := checkWebUIBindChange(before, after, false); err == nil {
+		t.Fatal("an occupied port was accepted when the WebUI was stopped")
+	}
+}
 
 func TestPrintWebUIAccess(t *testing.T) {
 	site := server.Site{Bind: "[::]:9091", Names: []string{"192.0.2.10"}}

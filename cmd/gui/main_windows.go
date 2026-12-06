@@ -2,7 +2,6 @@ package main
 
 import (
 	"embed"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -12,10 +11,12 @@ import (
 	"runtime"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 )
 
 //go:embed all:frontend/dist
@@ -77,19 +78,6 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	startElevated := len(os.Args) > 1 && os.Args[1] == "--start-core"
-	if startElevated {
-		if len(os.Args) != 4 || os.Args[2] != user || !windows.GetCurrentProcessToken().IsElevated() {
-			log.Fatal("elevated launch requires the same Windows user")
-		}
-		id, err := hex.DecodeString(os.Args[3])
-		if err != nil || len(id) != 16 {
-			log.Fatal("invalid elevation handoff")
-		}
-		if err := acceptElevatedHandoff(user, os.Args[3]); err != nil {
-			log.Fatal(err)
-		}
-	}
 	instance := user
 	if port, ok := strings.CutPrefix(browserTestArg, "--remote-debugging-port="); ok {
 		instance += "-qa-" + port
@@ -114,25 +102,25 @@ func main() {
 				log.Fatal(err)
 			}
 			backend := Backend{dir: filepath.Join(root, "Sing Man"), proxyKey: internetSettings}
-			if err := backend.restoreProxy(); err != nil {
-				if errors.Is(err, errSavedProxy) {
-					log.Print("Saved proxy settings are invalid. System proxy settings could not be restored.")
-					os.Exit(2) // The installer warns and continues removing application data.
-				}
+			restoreErr := backend.restoreProxy()
+			if restoreErr != nil && !errors.Is(restoreErr, errSavedProxy) {
+				log.Fatal(restoreErr)
+			}
+			if err := removeUserData(backend.dir); err != nil {
 				log.Fatal(err)
+			}
+			if restoreErr != nil {
+				os.Exit(2)
 			}
 		}
 		return
 	}
-	var timeout uint32
-	if startElevated {
-		timeout = 15000
+	if windows.GetCurrentProcessToken().IsElevated() {
+		log.Fatal("Sing Man GUI requires a standard desktop user token")
 	}
-	status, err := windows.WaitForSingleObject(lock, timeout)
+	status, err := windows.WaitForSingleObject(lock, 0)
 	if err != nil || (status != windows.WAIT_OBJECT_0 && status != windows.WAIT_ABANDONED) {
-		if !startElevated {
-			signalWindow(instance, "show")
-		}
+		signalWindow(instance, "show")
 		return
 	}
 	defer windows.ReleaseMutex(lock)
@@ -144,9 +132,31 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	if len(os.Args) == 2 && os.Args[1] == "--update-failed" {
+		backend.updates["app"] = map[string]any{"state": "installError", "error": "The application update failed. The previous version has been restored."}
+		backend.updateRolledBack.Store(true)
+	}
 	if err := backend.restoreProxy(); err != nil {
 		backend.status = "recoveryFailed"
 	}
+	stopSessionWindow, err := watchSessionEnd(func() {
+		backend.cancel()
+		if err := backend.endSession(); err != nil {
+			log.Printf("restore system proxy at session end: %v", err)
+		}
+		go func() {
+			backend.mu.Lock()
+			client := backend.service
+			backend.mu.Unlock()
+			if client != nil {
+				client.Close()
+			}
+		}()
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer stopSessionWindow()
 	if err := backend.startDashboardHost(); err != nil {
 		log.Fatal(err)
 	}
@@ -193,6 +203,7 @@ func main() {
 				window.UnMinimise()
 				window.Show()
 				window.Focus()
+				backend.setDashboardVisible(true)
 				return
 			}
 			creatingWindow = true
@@ -217,8 +228,22 @@ func main() {
 			}
 			window.OnWindowEvent(events.Common.WindowDidMove, rememberBounds)
 			window.OnWindowEvent(events.Common.WindowDidResize, rememberBounds)
+			for _, change := range []struct {
+				event   events.WindowEventType
+				visible bool
+			}{
+				{events.Windows.WindowMinimise, false}, {events.Windows.WindowUnMinimise, true},
+				{events.Windows.WindowHide, false}, {events.Windows.WindowShow, true},
+			} {
+				window.OnWindowEvent(change.event, func(*application.WindowEvent) {
+					if backend.window.Load() == window {
+						backend.setDashboardVisible(change.visible)
+					}
+				})
+			}
 			window.OnWindowEvent(events.Common.WindowRuntimeReady, func(event *application.WindowEvent) {
 				if backend.window.Load() == window {
+					backend.setDashboardVisible(!window.IsMinimised())
 					backend.restoreWindowPlacement(window)
 					ready.Store(true)
 					rememberBounds(event)
@@ -322,16 +347,37 @@ func main() {
 		if !autostart {
 			show()
 		}
-		if startElevated {
-			trayAction("start")(nil)
-		} else {
-			go func() {
-				backend.startAtLogin()
-				backend.checkAppInBackground()
-			}()
-		}
+		go func() {
+			backend.startAtLogin()
+			backend.checkAppInBackground()
+		}()
 	})
 	if err := app.Run(); err != nil {
 		log.Fatal(err)
 	}
+}
+
+func removeUserData(dir string) error {
+	for _, path := range []string{autoRunKey, `Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run`} {
+		key, err := registry.OpenKey(registry.CURRENT_USER, path, registry.SET_VALUE)
+		if errors.Is(err, registry.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		err = key.DeleteValue("Sing Man")
+		key.Close()
+		if err != nil && !errors.Is(err, registry.ErrNotExist) {
+			return err
+		}
+	}
+	var err error
+	for range 20 {
+		if err = os.RemoveAll(dir); err == nil {
+			return nil
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	return err
 }
