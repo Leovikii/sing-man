@@ -36,14 +36,15 @@ foreach ($item in @($installDir, $managedDir, $dataDir, $legacyDir, $uninstallKe
 
 function Invoke-SetupProcess([string]$Exe, [string]$Arguments, [int]$ExpectedExit = 0) {
     $stderr = Join-Path $qaRoot 'process-error.txt'
-    $options = @{ FilePath = $Exe; PassThru = $true; WindowStyle = 'Hidden'; RedirectStandardError = $stderr }
+    $stdout = Join-Path $qaRoot 'process-output.txt'
+    $options = @{ FilePath = $Exe; PassThru = $true; WindowStyle = 'Hidden'; RedirectStandardError = $stderr; RedirectStandardOutput = $stdout }
     if ($Arguments) { $options.ArgumentList = $Arguments }
     $process = Start-Process @options
     $null = $process.Handle
     if (!$process.WaitForExit(300000)) { throw "Timed out: $Exe" }
     if ($process.ExitCode -ne $ExpectedExit) {
-        $detail = ([string](Get-Content -LiteralPath $stderr -Raw)).Trim()
-        throw "$Exe exited with code $($process.ExitCode), expected $ExpectedExit. $detail"
+        $detail = (([IO.File]::ReadAllText($stderr) + "`n" + [IO.File]::ReadAllText($stdout)).Trim())
+        throw "$Exe $Arguments exited with code $($process.ExitCode), expected $ExpectedExit. $detail"
     }
 }
 
