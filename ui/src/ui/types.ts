@@ -17,7 +17,7 @@ export const defaultPreferences = preferencesDefaults as AppearancePreferences
 export type ConnectionMode = 'proxy' | 'tun' | 'mixed'
 export type PortMode = 'config' | 'common' | 'all'
 export type Mode = ConnectionMode | PortMode
-export type Status = 'loading' | 'standby' | 'stopped' | 'running' | 'error' | 'unavailable' | 'coreMissing' | 'configMissing' | 'recovering' | 'recoveryFailed' | 'permissionRequired' | 'detecting' | 'networkUnverified' | 'networkTimeout'
+export type Status = 'loading' | 'standby' | 'stopped' | 'running' | 'error' | 'unavailable' | 'coreMissing' | 'configMissing' | 'recovering' | 'recoveryFailed' | 'kernelServiceUnavailable' | 'detecting' | 'networkUnverified' | 'networkTimeout'
 
 export type Operation =
   | { kind: 'start' | 'stop' | 'restart' | 'retry' | 'dashboard' }

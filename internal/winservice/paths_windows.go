@@ -1,0 +1,135 @@
+package winservice
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+)
+
+const dataSDDL = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;FRFX;;;IU)"
+
+var getAllUsersProfileDirectory = windows.NewLazySystemDLL("userenv.dll").NewProc("GetAllUsersProfileDirectoryW")
+
+func dataPath() (string, error) {
+	// Resolve ProgramData without loading the desktop shell into the service.
+	buffer := make([]uint16, windows.MAX_PATH)
+	size := uint32(len(buffer))
+	ok, _, err := getAllUsersProfileDirectory.Call(uintptr(unsafe.Pointer(&buffer[0])), uintptr(unsafe.Pointer(&size)))
+	if ok == 0 && err == windows.ERROR_INSUFFICIENT_BUFFER && size > uint32(len(buffer)) {
+		buffer = make([]uint16, size)
+		ok, _, err = getAllUsersProfileDirectory.Call(uintptr(unsafe.Pointer(&buffer[0])), uintptr(unsafe.Pointer(&size)))
+	}
+	if ok == 0 {
+		return "", err
+	}
+	return filepath.Join(windows.UTF16ToString(buffer), "Sing Man"), nil
+}
+
+// Lock the directory against renaming until the privileged operation completes.
+func openDirectory(path string, access uint32) (windows.Handle, error) {
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return 0, err
+	}
+	handle, err := windows.CreateFile(name, access|windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil,
+		windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		return 0, err
+	}
+	var info windows.ByHandleFileInformation
+	err = windows.GetFileInformationByHandle(handle, &info)
+	if err == nil && (info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0 || info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0) {
+		err = fmt.Errorf("refusing non-directory or reparse point at %s", path)
+	}
+	if err != nil {
+		windows.CloseHandle(handle)
+		return 0, err
+	}
+	return handle, nil
+}
+
+func openData(create bool) (string, windows.Handle, error) {
+	path, err := dataPath()
+	if err != nil {
+		return "", 0, err
+	}
+	parent, err := openDirectory(filepath.Dir(path), 0)
+	if err != nil {
+		return "", 0, err
+	}
+	defer windows.CloseHandle(parent)
+	expected, err := windows.SecurityDescriptorFromString(dataSDDL)
+	if err != nil {
+		return "", 0, err
+	}
+	if create {
+		name, err := windows.UTF16PtrFromString(path)
+		if err != nil {
+			return "", 0, err
+		}
+		var sa windows.SecurityAttributes
+		sa.Length = uint32(unsafe.Sizeof(sa))
+		sa.SecurityDescriptor = expected
+		if err := windows.CreateDirectory(name, &sa); err != nil && !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+			return "", 0, err
+		}
+	}
+	root, err := openDirectory(path, windows.READ_CONTROL)
+	if err != nil {
+		return "", 0, err
+	}
+	if err := verifyDataACL(root, expected); err != nil {
+		windows.CloseHandle(root)
+		return "", 0, err
+	}
+	return path, root, nil
+}
+
+func verifyDataACL(handle windows.Handle, expected *windows.SECURITY_DESCRIPTOR) error {
+	current, err := windows.GetSecurityInfo(handle, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return err
+	}
+	owner, _, err := current.Owner()
+	if err != nil {
+		return err
+	}
+	control, _, err := current.Control()
+	if err != nil {
+		return err
+	}
+	aces := func(sd *windows.SECURITY_DESCRIPTOR) string {
+		_, value, _ := strings.Cut(sd.String(), "(")
+		return value
+	}
+	if (!owner.IsWellKnown(windows.WinLocalSystemSid) && !owner.IsWellKnown(windows.WinBuiltinAdministratorsSid)) ||
+		control&windows.SE_DACL_PROTECTED == 0 || aces(current) == "" || aces(current) != aces(expected) {
+		return errors.New("Sing Man data directory has an unexpected owner or ACL")
+	}
+	return nil
+}
+
+func checkNoReparse(path string) error {
+	return filepath.WalkDir(path, func(name string, _ os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		value, err := windows.UTF16PtrFromString(name)
+		if err != nil {
+			return err
+		}
+		attributes, err := windows.GetFileAttributes(value)
+		if err != nil {
+			return err
+		}
+		if attributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+			return fmt.Errorf("refusing reparse point at %s", name)
+		}
+		return nil
+	})
+}

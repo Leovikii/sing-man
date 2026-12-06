@@ -55,6 +55,16 @@ func (state State) StartupDelay(nativeBoot, helperEnabled bool) bool {
 	return helperEnabled || (!nativeBoot && state.Delayed)
 }
 
+func (state State) startupDelayForChange(nativeBoot, helperEnabled, enabled bool, requested *bool) bool {
+	if requested != nil {
+		return *requested
+	}
+	if enabled && !nativeBoot && !helperEnabled {
+		return true
+	}
+	return state.StartupDelay(nativeBoot, helperEnabled)
+}
+
 type CLIMode struct {
 	WebUI bool   `json:"webUI"`
 	Bind  string `json:"bind,omitempty"`
@@ -615,10 +625,7 @@ func (m Manager) mutate(ctx context.Context, input command) error {
 		if input.Settings.Autostart != nil {
 			enabled = *input.Settings.Autostart
 		}
-		delay := state.StartupDelay(core.Boot, helperEnabled)
-		if input.Settings.Delay != nil {
-			delay = *input.Settings.Delay
-		}
+		delay := state.startupDelayForChange(core.Boot, helperEnabled, enabled, input.Settings.Delay)
 		if state.needsConfiguration() && enabled {
 			return errors.New("apply a configuration before enabling startup")
 		}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/Leovikii/sing-man/internal/configuration"
 	"github.com/Leovikii/sing-man/internal/dashboard"
+	"github.com/Leovikii/sing-man/internal/winservice"
 	shared "github.com/Leovikii/sing-man/ui"
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
@@ -85,45 +87,51 @@ type Command struct {
 }
 
 type Backend struct {
-	dir              string
-	mu               sync.Mutex
-	action           sync.Mutex
-	download         sync.Mutex
-	uwpAction        sync.Mutex
-	prefsWrite       sync.Mutex
-	state            State
-	prefs            Preferences
-	core             *coreProcess
-	coreVersion      string
-	status           string
-	trayError        string
-	logs             []map[string]any
-	logSequence      uint64
-	updates          map[string]map[string]any
-	dashboard        map[string]any
-	endpoint         dashboard.Endpoint
-	panel            *http.Server
-	panelHost        string
-	panelSessions    dashboard.Sessions
-	panelProxy       dashboard.ProxyPool
-	proxyKey         string
-	app              *application.App
-	window           atomic.Pointer[application.WebviewWindow]
-	windowClosing    atomic.Bool
-	autostart        atomic.Bool
-	updateRolledBack atomic.Bool
-	reopenWindow     bool // Main thread.
-	showWindow       func()
-	normalWindow     atomic.Pointer[windowPlacement]
-	quit             func()
-	refreshTray      func()
-	context          context.Context
-	cancel           context.CancelFunc
-	cancelStartup    context.CancelFunc
+	dir                string
+	mu                 sync.Mutex
+	action             sync.Mutex
+	download           sync.Mutex
+	uwpAction          sync.Mutex
+	prefsWrite         sync.Mutex
+	proxyMu            sync.Mutex
+	sessionEnding      bool // Protected by proxyMu.
+	state              State
+	prefs              Preferences
+	core               *coreProcess
+	service            *winservice.Client
+	serviceUnavailable bool
+	coreVersion        string
+	status             string
+	trayError          string
+	logs               []map[string]any
+	logSequence        uint64
+	updates            map[string]map[string]any
+	dashboard          map[string]any
+	dashboardVisible   atomic.Bool
+	dashboardWake      chan struct{}
+	endpoint           dashboard.Endpoint
+	panel              *http.Server
+	panelHost          string
+	panelSessions      dashboard.Sessions
+	panelProxy         dashboard.ProxyPool
+	proxyKey           string
+	app                *application.App
+	window             atomic.Pointer[application.WebviewWindow]
+	windowClosing      atomic.Bool
+	autostart          atomic.Bool
+	updateRolledBack   atomic.Bool
+	reopenWindow       bool // Main thread.
+	showWindow         func()
+	normalWindow       atomic.Pointer[windowPlacement]
+	quit               func()
+	refreshTray        func()
+	context            context.Context
+	cancel             context.CancelFunc
+	cancelStartup      context.CancelFunc
 }
 
 func newBackend(dir string) (*Backend, error) {
-	b := &Backend{dir: dir, proxyKey: internetSettings, logs: []map[string]any{}, updates: map[string]map[string]any{
+	b := &Backend{dir: dir, proxyKey: internetSettings, dashboardWake: make(chan struct{}, 1), logs: []map[string]any{}, updates: map[string]map[string]any{
 		"core": {"state": "idle"}, "app": {"state": "idle"},
 	}}
 	b.state.CloseAction = "tray"
@@ -163,13 +171,8 @@ func newBackend(dir string) (*Backend, error) {
 	}
 	b.autostart.Store(autostartEnabled())
 	b.context, b.cancel = context.WithCancel(context.Background())
-	b.coreVersion, _ = b.readCoreVersion()
-	if executable, err := os.Executable(); err == nil {
-		if err := os.Remove(filepath.Join(filepath.Dir(executable), "sing-man-update-failed")); err == nil {
-			b.updates["app"] = map[string]any{"state": "installError", "error": "The application update failed. The previous version has been restored."}
-			b.updateRolledBack.Store(true)
-		}
-	}
+	b.coreVersion, _ = winservice.InstalledVersion()
+	b.serviceUnavailable = winservice.Available() != nil
 	return b, nil
 }
 
@@ -237,6 +240,7 @@ func (b *Backend) closeToTray() {
 			return
 		}
 		b.saveWindowPlacement()
+		b.setDashboardVisible(false)
 		window.Close()
 		go func() {
 			// Wails removes the window from its registry after closing the native window.
@@ -361,6 +365,9 @@ func (b *Backend) Snapshot() map[string]any {
 	defer b.mu.Unlock()
 	profile, configured := b.state.active()
 	status := b.status
+	if b.serviceUnavailable && status != "recoveryFailed" {
+		status = "kernelServiceUnavailable"
+	}
 	if status == "" {
 		switch {
 		case b.core != nil:
@@ -517,9 +524,24 @@ func (b *Backend) Execute(input Command) (map[string]any, error) {
 				b.status = ""
 				b.mu.Unlock()
 			}
+		} else {
+			var client *winservice.Client
+			client, err = b.serviceConnection(ctx)
+			if err == nil {
+				var response winservice.Response
+				response, err = client.Call(ctx, winservice.Request{Operation: winservice.Status})
+				if err == nil {
+					b.mu.Lock()
+					b.coreVersion = response.Status.Version
+					if b.status == "error" {
+						b.status = ""
+					}
+					b.mu.Unlock()
+				}
+			}
 		}
 	case "start", "stop", "restart":
-		err = b.coreAction(ctx, input.Kind, true)
+		err = b.coreAction(ctx, input.Kind)
 	case "dashboard":
 		err = b.openDashboard()
 	case "saveSettings":
@@ -616,10 +638,24 @@ func (b *Backend) configure(ctx context.Context, input Command) error {
 		default:
 			return errors.New("choose a local configuration or enter an HTTPS subscription URL")
 		}
+		profile.readCapabilities()
+		if i < 0 {
+			profile.Inbound = len(profile.capabilities.modes) != 0
+		} else if !bytes.Equal(next.Profiles[i].Raw, profile.Raw) {
+			capabilities := profile.capabilities
+			profile.Inbound = profile.Inbound && len(capabilities.modes) != 0
+			profile.AllPorts = profile.AllPorts && capabilities.ports
+			profile.NoIPv6 = profile.NoIPv6 && capabilities.ipv6
+			if !capabilities.logs {
+				profile.LogLevel = ""
+			}
+			if !slices.Contains(capabilities.modes, profile.Mode) {
+				profile.Mode = ""
+			}
+		}
 		if _, err := prepareProfile(profile, next.Overrides); err != nil {
 			return err
 		}
-		profile.readCapabilities()
 		if i < 0 {
 			next.Profiles = append(next.Profiles, profile)
 		} else {

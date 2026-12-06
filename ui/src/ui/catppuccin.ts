@@ -2,9 +2,10 @@ import type { CSSProperties } from 'react'
 import type { Theme } from '@fluentui/react-components'
 import { brandRamp, createWinBoxTheme } from './theme.ts'
 import type { ColorScheme } from './types'
+import colors from '../../appearance.colors.json' with { type: 'json' }
 
 // Catppuccin Mocha · https://catppuccin.com/palette/
-export const schemeColors: Record<ColorScheme, string> = { pink: '#f5c2e7', mauve: '#cba6f7', blue: '#89b4fa' }
+export const schemeColors: Record<ColorScheme, string> = { pink: colors.pink, mauve: colors.mauve, blue: colors.blue }
 export const colorSchemes = ['pink', 'mauve', 'blue'] as const
 
 function tint(base: string, accent: string, amount: number) {
@@ -53,8 +54,8 @@ export function createAppearanceTheme(scheme: ColorScheme, dark: boolean, native
       colorNeutralBackgroundAlpha2: nativeMica ? micaCard : neutral.colorNeutralBackground2,
       colorNeutralStrokeAlpha: nativeMica ? dark ? '#00000019' : '#0000000f' : neutral.colorNeutralStroke2,
       colorNeutralStrokeAccessibleSelected: foreground,
-      colorPaletteRedForeground1: semantic('#f38ba8'),
-      colorPaletteGreenForeground1: semantic('#a6e3a1'),
+      colorPaletteRedForeground1: semantic(colors.danger),
+      colorPaletteGreenForeground1: semantic(colors.positive),
       colorPaletteBlueForeground2: semantic(schemeColors.blue),
     },
     style: {

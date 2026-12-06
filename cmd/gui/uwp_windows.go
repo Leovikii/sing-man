@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unsafe"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
@@ -205,11 +204,6 @@ func (b *Backend) SetUWPExemptions(changes []UWPChange) error {
 	if err != nil || len(actions) == 0 {
 		return err
 	}
-	if windows.GetCurrentProcessToken().IsElevated() {
-		ctx, cancel := context.WithTimeout(b.context, time.Minute)
-		defer cancel()
-		return applyUWP(ctx, actions, changes)
-	}
 	user, err := sessionUser()
 	if err != nil {
 		return err
@@ -235,39 +229,16 @@ func (b *Backend) SetUWPExemptions(changes []UWPChange) error {
 }
 
 func runElevatedAndWait(path, args string) error {
-	// Keep a process handle and complete the shell handoff on this goroutine.
-	type executeInfo struct {
-		size, mask                  uint32
-		window                      windows.Handle
-		verb, file, parameters, dir *uint16
-		show                        int32
-		instance, list              uintptr
-		class                       *uint16
-		key                         windows.Handle
-		hotkey                      uint32
-		icon, process               windows.Handle
-	}
-	verb, _ := windows.UTF16PtrFromString("runas")
-	file, err := windows.UTF16PtrFromString(path)
+	process, err := launchElevatedProcess(path, args, 0)
 	if err != nil {
 		return err
 	}
-	parameters, err := windows.UTF16PtrFromString(args)
-	if err != nil {
-		return err
-	}
-	info := executeInfo{mask: 0x140, verb: verb, file: file, parameters: parameters}
-	info.size = uint32(unsafe.Sizeof(info))
-	proc := windows.NewLazySystemDLL("shell32.dll").NewProc("ShellExecuteExW")
-	if success, _, err := proc.Call(uintptr(unsafe.Pointer(&info))); success == 0 {
-		return err
-	}
-	defer windows.CloseHandle(info.process)
-	if state, err := windows.WaitForSingleObject(info.process, 65000); err != nil || state != windows.WAIT_OBJECT_0 {
+	defer windows.CloseHandle(process)
+	if state, err := windows.WaitForSingleObject(process, 65000); err != nil || state != windows.WAIT_OBJECT_0 {
 		return errors.New("could not confirm the UWP loopback change")
 	}
 	var code uint32
-	if err := windows.GetExitCodeProcess(info.process, &code); err != nil || code != 0 {
+	if err := windows.GetExitCodeProcess(process, &code); err != nil || code != 0 {
 		return errors.New("could not apply all UWP loopback changes")
 	}
 	return nil

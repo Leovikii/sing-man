@@ -1,7 +1,7 @@
 export type ServiceOperation = 'starting' | 'stopping' | 'restarting' | 'working' | 'recovering' | 'installingCore'
 export type ServiceState = 'loading' | 'unavailable' | 'running' | 'stopped'
 export type ServiceIssue = 'coreMissing' | 'configMissing' | 'detecting' | 'standby' | 'networkTimeout' | 'networkUnverified'
-  | 'permissionRequired' | 'startupFailed' | 'startFailed' | 'coreExited' | 'recoveryFailed'
+  | 'kernelServiceUnavailable' | 'startupFailed' | 'startFailed' | 'coreExited' | 'recoveryFailed'
 
 export interface ServiceStatus {
   state: ServiceState
@@ -16,7 +16,7 @@ const serviceIssueCopy: Record<ServiceIssue, readonly [title: string, descriptio
   standby: ['Smart standby'],
   networkTimeout: ['Network check timed out', 'Check your connection.'],
   networkUnverified: ['Could not verify the network', 'Check your connection or sign in.'],
-  permissionRequired: ['Administrator permission needed'],
+  kernelServiceUnavailable: ['Kernel service unavailable', 'Run the Sing Man installer to repair the kernel service.'],
   startupFailed: ['Auto-start failed'],
   startFailed: ['Could not start sing-box'],
   coreExited: ['sing-box stopped unexpectedly'],
@@ -30,7 +30,7 @@ const operationLabels: Record<ServiceOperation, string> = {
 
 const issueLabels: Record<ServiceIssue, string> = {
   coreMissing: 'Core missing', configMissing: 'No configuration', detecting: 'Checking network', standby: 'Smart standby',
-  networkTimeout: 'Network timeout', networkUnverified: 'Network unverified', permissionRequired: 'Needs approval', startupFailed: 'Auto-start failed',
+  networkTimeout: 'Network timeout', networkUnverified: 'Network unverified', kernelServiceUnavailable: 'Kernel service unavailable', startupFailed: 'Auto-start failed',
   startFailed: 'Start failed', coreExited: 'Core exited', recoveryFailed: 'Proxy recovery failed',
 }
 
@@ -38,7 +38,7 @@ export function serviceStatusLabel({ state, operation, issue }: ServiceStatus) {
   if (state === 'loading') return 'Loading…'
   if (state === 'unavailable') return 'Status unavailable'
   if (operation) return operationLabels[operation]
-  if (issue && (state === 'stopped' || issue === 'permissionRequired' || issue === 'recoveryFailed')) return issueLabels[issue]
+  if (issue && state === 'stopped') return issueLabels[issue]
   return state === 'running' ? 'Running' : 'Stopped'
 }
 

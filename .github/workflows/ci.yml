@@ -45,7 +45,7 @@ jobs:
           for scope in windows server shell; do
             run=false
             case "$scope" in
-              windows) if "$shared" || changed cmd/gui cmd/cli/packaging go.mod go.sum internal/apprelease internal/configuration internal/corefetch internal/dashboard; then run=true; fi ;;
+              windows) if "$shared" || changed cmd/gui cmd/winservice cmd/cli/packaging go.mod go.sum internal/apprelease internal/configuration internal/corefetch internal/dashboard internal/winservice; then run=true; fi ;;
               server)  if "$shared" || changed cmd/cli internal go.mod go.sum shell; then run=true; fi ;;
               shell)   if "$shared" || changed shell cmd/cli/packaging; then run=true; fi ;;
             esac
@@ -66,7 +66,7 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           ./cmd/gui/build.ps1
-          go test ./cmd/gui ./internal/apprelease ./internal/configuration ./internal/corefetch ./internal/dashboard
+          go test ./cmd/gui ./cmd/winservice ./internal/apprelease ./internal/configuration ./internal/corefetch ./internal/dashboard ./internal/winservice
           $version = (Get-Content -Raw -LiteralPath VERSION).Trim()
           ./.github/scripts/check-windows-install.ps1 "output/windows/sing-man-windows-x64-$version-setup.exe" -TestRegisteredUpgrade
           pnpm test

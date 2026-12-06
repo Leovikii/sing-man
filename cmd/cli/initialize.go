@@ -1,14 +1,12 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -83,6 +81,10 @@ func checkExistingCore(ctx context.Context) {
 }
 
 func configureWebUI(ctx context.Context, enabled bool, bind string, credentials *server.Credentials) error {
+	return configureWebUITo(ctx, enabled, bind, credentials, os.Stdout)
+}
+
+func configureWebUITo(ctx context.Context, enabled bool, bind string, credentials *server.Credentials, out io.Writer) error {
 	if os.Geteuid() != 0 {
 		return errors.New("run Sing Man initialization as root")
 	}
@@ -168,15 +170,12 @@ func configureWebUI(ctx context.Context, enabled bool, bind string, credentials 
 		}
 	}
 	if listenerChanged {
-		_, oldPort, _ := net.SplitHostPort(site.Bind)
+		before := site
 		if err := site.SetListener(bind, nil); err != nil {
 			return err
 		}
-		_, newPort, _ := net.SplitHostPort(site.Bind)
-		if oldPort != newPort {
-			if err := server.CheckListener(site.Bind); err != nil {
-				return err
-			}
+		if err := checkWebUIBindChange(before, site, previous.WebUI); err != nil {
+			return err
 		}
 	}
 	changed := listenerChanged || credentialsChanged
@@ -220,7 +219,7 @@ func configureWebUI(ctx context.Context, enabled bool, bind string, credentials 
 		}
 		return err
 	}
-	return printWebUIAccess(os.Stdout, site, menuTranslation())
+	return printWebUIAccess(out, site, menuTranslation())
 }
 
 func startWebUI(ctx context.Context, action string) error {
@@ -252,51 +251,4 @@ func removeNewSiteFiles(operation error, files []string) error {
 		}
 	}
 	return operation
-}
-
-func interactive() error {
-	if os.Geteuid() != 0 {
-		return errors.New("run 'sing-man' as root, or use 'sing-man -h' to view commands")
-	}
-	input := bufio.NewScanner(os.Stdin)
-	if _, err := store.Read[manager.CLIMode](manager.CLIModePath); errors.Is(err, os.ErrNotExist) {
-		bind := currentWebUIBind()
-		for {
-			enabled := !platform.Debian()
-			choices := "y/N"
-			if enabled {
-				choices = "Y/n"
-			}
-			fmt.Printf(menuTranslation()("Enable the WebUI on %s? [%s] "), bind, choices)
-			if !input.Scan() {
-				return input.Err()
-			}
-			switch strings.ToLower(strings.TrimSpace(input.Text())) {
-			case "yes", "y":
-				enabled = true
-			case "no", "n":
-				enabled = false
-			case "":
-			default:
-				continue
-			}
-			ctx := context.Background()
-			if err := configureWebUI(ctx, enabled, bind, nil); err == nil {
-				checkExistingCore(ctx)
-				break
-			} else {
-				fmt.Fprintln(os.Stderr, err)
-			}
-			fmt.Printf("%s [%s]: ", menuTranslation()("Bind IP and port"), bind)
-			if !input.Scan() {
-				return input.Err()
-			}
-			if address := strings.TrimSpace(input.Text()); address != "" {
-				bind = address
-			}
-		}
-	} else if err != nil {
-		return err
-	}
-	return (console{input: input}).mainMenu()
 }

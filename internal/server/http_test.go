@@ -314,3 +314,21 @@ func TestLoginRequestBodyLimit(t *testing.T) {
 		t.Fatalf("oversized login returned %d", reply.Code)
 	}
 }
+
+func TestHTTPDestinationUsesDefaultPortOnlyWhenOmitted(t *testing.T) {
+	for _, test := range []struct{ authority, host, port string }{
+		{"192.0.2.1", "192.0.2.1", "80"},
+		{"[2001:db8::1]", "2001:db8::1", "80"},
+		{"router.test:9092", "router.test", "9092"},
+		{"router.test:", "", ""},
+		{"[192.0.2.1]:80", "", ""},
+		{"192.0.2.1/path", "", ""},
+		{"2001:db8::1", "", ""},
+		{"user@router.test", "", ""},
+	} {
+		host, port := httpDestination(test.authority)
+		if host != test.host || port != test.port {
+			t.Errorf("httpDestination(%q) = %q, %q; want %q, %q", test.authority, host, port, test.host, test.port)
+		}
+	}
+}

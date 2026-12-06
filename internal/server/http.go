@@ -100,11 +100,35 @@ func acceptsLocalDestination(r *http.Request) bool {
 	if !ok {
 		return false
 	}
-	host, port, err := net.SplitHostPort(r.Host)
-	if err != nil || port != strconv.Itoa(local.Port) {
+	host, port := httpDestination(r.Host)
+	if host == "" || port != strconv.Itoa(local.Port) {
 		return false
 	}
 	return local.IP.Equal(net.ParseIP(host))
+}
+
+func httpDestination(authority string) (host, port string) {
+	host = requestHostname(authority)
+	if host == "" {
+		return "", ""
+	}
+	if strings.HasPrefix(authority, "[") {
+		address, err := netip.ParseAddr(host)
+		if err != nil || !address.Is6() || address.Zone() != "" {
+			return "", ""
+		}
+	}
+	if _, port, err := net.SplitHostPort(authority); err == nil {
+		if port == "" {
+			return "", ""
+		}
+		return host, port
+	}
+	if host == authority && !strings.Contains(authority, ":") ||
+		authority == "["+host+"]" && net.ParseIP(host) != nil {
+		return host, "80"
+	}
+	return "", ""
 }
 
 func (web *Web) connectDashboard(w http.ResponseWriter, r *http.Request) {
@@ -152,8 +176,8 @@ func (web *Web) PanelHandler() http.Handler {
 		},
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		host, port, err := net.SplitHostPort(r.Host)
-		if err != nil || port != web.PanelPort || (!web.Site.acceptsHost(r.Host) && !acceptsLocalDestination(r)) || !dashboard.ValidRequestPath(r.URL) {
+		host, port := httpDestination(r.Host)
+		if host == "" || port != web.PanelPort || (!web.Site.acceptsHost(r.Host) && !acceptsLocalDestination(r)) || !dashboard.ValidRequestPath(r.URL) {
 			http.NotFound(w, r)
 			return
 		}
@@ -170,10 +194,13 @@ func (web *Web) PanelHandler() http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		if (r.Method != http.MethodGet && r.Method != http.MethodHead || r.Header.Get("Upgrade") != "") &&
-			!strings.EqualFold(r.Header.Get("Origin"), "http://"+r.Host) {
-			http.Error(w, "origin denied", http.StatusForbidden)
-			return
+		if r.Method != http.MethodGet && r.Method != http.MethodHead || r.Header.Get("Upgrade") != "" {
+			origin, httpOrigin := strings.CutPrefix(r.Header.Get("Origin"), "http://")
+			originHost, originPort := httpDestination(origin)
+			if !httpOrigin || !strings.EqualFold(originHost, host) || originPort != port {
+				http.Error(w, "origin denied", http.StatusForbidden)
+				return
+			}
 		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			if r.ContentLength > MaxRequestBody {

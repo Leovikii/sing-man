@@ -245,6 +245,19 @@ func WriteUpdateStatus(w io.Writer, target string) error {
 	return json.NewEncoder(w).Encode(readUpdate(target))
 }
 
+type UpdateProgress struct {
+	ID, State, Version, Error string
+	Percent                   int
+}
+
+func ReadUpdateProgress(target string) UpdateProgress {
+	if !oneOf(target, "app", "core") {
+		return UpdateProgress{}
+	}
+	job := readUpdate(target)
+	return UpdateProgress{ID: job.ID, State: job.State, Version: job.Version, Error: job.Error, Percent: job.Progress}
+}
+
 // UpdateExistingCore checks for a newer package at first initialization.
 func UpdateExistingCore(ctx context.Context) error {
 	core, err := platform.Read(ctx)

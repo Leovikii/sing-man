@@ -3,21 +3,21 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/Leovikii/sing-man/internal/dashboard"
+	"github.com/Leovikii/sing-man/internal/winservice"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
@@ -54,6 +54,100 @@ func TestUninstallRecognizesMalformedProxyBackup(t *testing.T) {
 	}
 	if err := backend.restoreProxy(); !errors.Is(err, errSavedProxy) {
 		t.Fatalf("restoreProxy returned %v, want corrupt backup indication", err)
+	}
+}
+
+func TestSessionWindowRestoresProxyOnlyOnConfirmedEnd(t *testing.T) {
+	path := "Software\\SingManTests\\" + newID()
+	key, _, err := registry.CreateKey(registry.CURRENT_USER, path, registry.QUERY_VALUE|registry.SET_VALUE)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer registry.DeleteKey(registry.CURRENT_USER, path)
+	defer key.Close()
+	if err := key.SetStringValue("ProxyServer", "127.0.0.1:7890"); err != nil {
+		t.Fatal(err)
+	}
+	if err := key.SetDWordValue("ProxyEnable", 1); err != nil {
+		t.Fatal(err)
+	}
+	backend := Backend{dir: t.TempDir(), proxyKey: path}
+	disabled := uint32(0)
+	if err := backend.save("proxy.json", winservice.ProxyBackup{Owned: "127.0.0.1:7890", Enabled: &disabled}); err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan error, 1)
+	stop, err := watchSessionEnd(func() { ended <- backend.endSession() })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	user := windows.NewLazySystemDLL("user32.dll")
+	class := sessionWindowClassName()
+	hwnd, _, err := user.NewProc("FindWindowW").Call(uintptr(unsafe.Pointer(class)), 0)
+	if hwnd == 0 {
+		t.Fatalf("find hidden session window: %v", err)
+	}
+	send := user.NewProc("SendMessageW")
+	if accept, _, _ := send.Call(hwnd, 0x0011, 0, 0); accept != 1 {
+		t.Fatal("session window rejected WM_QUERYENDSESSION")
+	}
+	send.Call(hwnd, 0x0016, 0, 0)
+	select {
+	case <-ended:
+		t.Fatal("session cleanup ran when shutdown was cancelled")
+	default:
+	}
+	if enabled, _, err := key.GetIntegerValue("ProxyEnable"); err != nil || enabled != 1 {
+		t.Fatalf("cancelled session changed ProxyEnable to %d, %v", enabled, err)
+	}
+	send.Call(hwnd, 0x0016, 1, 0)
+	select {
+	case err := <-ended:
+		if err != nil {
+			t.Fatal(err)
+		}
+	default:
+		t.Fatal("session cleanup did not run")
+	}
+	if enabled, _, err := key.GetIntegerValue("ProxyEnable"); err != nil || enabled != 0 {
+		t.Fatalf("ProxyEnable = %d, %v", enabled, err)
+	}
+	if _, _, err := key.GetStringValue("ProxyServer"); !errors.Is(err, registry.ErrNotExist) {
+		t.Fatalf("ProxyServer was not removed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(backend.dir, "proxy.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("proxy backup was not removed: %v", err)
+	}
+}
+
+func TestImportedProfileDefaultsPreserveExistingOverrides(t *testing.T) {
+	backend := Backend{dir: t.TempDir()}
+	backend.state.Overrides = true
+	const raw = `{"inbounds":[{"type":"mixed","listen":"127.0.0.1","listen_port":7890}],"outbounds":[{"type":"direct"}]}`
+	if err := backend.configure(context.Background(), Command{Kind: "saveProfile", Name: "Imported", Content: raw}); err != nil {
+		t.Fatal(err)
+	}
+	profile := &backend.state.Profiles[0]
+	if !profile.Inbound || profile.NoIPv6 || profile.AllPorts {
+		t.Fatalf("unexpected new profile overrides: %+v", *profile)
+	}
+	profile.Inbound, profile.NoIPv6 = false, true
+	if err := backend.configure(context.Background(), Command{Kind: "saveProfile", ID: profile.ID, Name: "Renamed"}); err != nil {
+		t.Fatal(err)
+	}
+	profile = &backend.state.Profiles[0]
+	if profile.Inbound || !profile.NoIPv6 || profile.AllPorts {
+		t.Fatalf("unexpected existing profile overrides: %+v", *profile)
+	}
+	profile.Inbound, profile.Mode = true, "proxy"
+	const tun = `{"inbounds":[{"type":"tun","address":["172.19.0.1/30"]}],"outbounds":[{"type":"direct"}]}`
+	if err := backend.configure(context.Background(), Command{Kind: "saveProfile", ID: profile.ID, Name: "Renamed", Content: tun}); err != nil {
+		t.Fatal(err)
+	}
+	profile = &backend.state.Profiles[0]
+	if !profile.Inbound || profileMode(*profile) != "tun" || profile.NoIPv6 {
+		t.Fatalf("outdated overrides survived a profile replacement: %+v", *profile)
 	}
 }
 
@@ -169,21 +263,6 @@ func TestFitDesktopBounds(t *testing.T) {
 	}
 }
 
-func TestWindowsListenerOwnership(t *testing.T) {
-	data := make([]byte, 4+24)
-	binary.LittleEndian.PutUint32(data, 1)
-	row := data[4:]
-	binary.LittleEndian.PutUint32(row, 2)
-	copy(row[4:8], []byte{127, 0, 0, 1})
-	binary.BigEndian.PutUint16(row[8:], 9090)
-	binary.LittleEndian.PutUint32(row[20:], 1234)
-	loopback := netip.MustParseAddr("127.0.0.1")
-	if !matchesWindowsListener(data, 24, loopback, 9090, 1234) || matchesWindowsListener(data, 24, loopback, 9090, 5678) ||
-		matchesWindowsListener(data, 24, loopback, 9091, 1234) {
-		t.Fatal("Windows TCP table did not distinguish its owner and port")
-	}
-}
-
 func TestWindowsDualStackListenerOwnership(t *testing.T) {
 	listener, err := net.Listen("tcp", ":0")
 	if err != nil {
@@ -196,7 +275,7 @@ func TestWindowsDualStackListenerOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer connection.Close()
-	if !ownsWindowsListener(os.Getpid(), address) {
+	if !winservice.OwnsListener(os.Getpid(), address) {
 		t.Fatal("the IPv4 loopback address did not resolve to the dual-stack listener owner")
 	}
 }
@@ -230,21 +309,10 @@ func TestDesktopLocalProfile(t *testing.T) {
 }
 
 func TestDesktopCoreLifecycle(t *testing.T) {
-	fixture := os.Getenv("SING_MAN_TEST_CORE")
-	if fixture == "" {
-		t.Skip("sing-box fixture not supplied")
+	if os.Getenv("SING_MAN_TEST_INSTALLED_SERVICE") != "1" {
+		t.Skip("requires a disposable Windows installation with the official kernel already installed")
 	}
 	dir := t.TempDir()
-	if err := os.Mkdir(filepath.Join(dir, "core"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(fixture)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "core", "sing-box.exe"), data, 0o700); err != nil {
-		t.Fatal(err)
-	}
 	b, err := newBackend(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -287,9 +355,9 @@ func TestDesktopCoreLifecycle(t *testing.T) {
 		}
 		previous := pid
 		b.mu.Lock()
-		pid = b.core.command.Process.Pid
+		pid = b.core.pid
 		b.mu.Unlock()
-		if pid == previous || !ownsWindowsListener(pid, address) {
+		if pid == previous || !winservice.OwnsListener(pid, address) {
 			t.Fatalf("expected a new owned kernel listener after %s", action)
 		}
 		if proxy, _, err := key.GetStringValue("ProxyServer"); err != nil || proxy != address {
@@ -297,7 +365,7 @@ func TestDesktopCoreLifecycle(t *testing.T) {
 		}
 	}
 	execute(Command{Kind: "stop"})
-	proxy, err := readProxy(key)
+	proxy, err := winservice.ReadProxy(key)
 	if err != nil || proxy.Server == nil || *proxy.Server != "127.0.0.1:5544" || proxy.Enabled == nil || *proxy.Enabled != 0 {
 		t.Fatalf("expected the prior proxy settings to be restored: %+v %v", proxy, err)
 	}
@@ -306,20 +374,11 @@ func TestDesktopCoreLifecycle(t *testing.T) {
 		conn.Close()
 		t.Fatal("the kernel listener survived stop")
 	}
-	if result := execute(Command{Kind: "removeCore"}); result["status"] != "coreMissing" || result["activeProfileId"] == nil {
-		t.Fatalf("kernel removal should keep the profile: %v", result)
-	}
-	if err := os.MkdirAll(filepath.Dir(b.executable()), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(b.executable(), data, 0o700); err != nil {
-		t.Fatal(err)
-	}
 	b.action.Lock()
-	err = b.startCore(context.Background(), coreCandidate{data: []byte("{broken")})
+	err = b.startCore(context.Background(), coreCandidate{data: []byte(`{"outbounds":[{"type":"sing-man-invalid"}]}`)})
 	b.action.Unlock()
-	if err == nil || !strings.Contains(err.Error(), "FATAL") {
-		t.Fatalf("expected the immediate exit diagnostic, got %v", err)
+	if err == nil {
+		t.Fatal("expected the kernel service to reject an unknown outbound type")
 	}
 }
 func TestUWPChangesPreserveOtherApps(t *testing.T) {
