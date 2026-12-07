@@ -1,0 +1,9 @@
+{
+  "version": "0.1.0-beta.1",
+  "platforms": {
+    "windows-x86_64-nsis": {
+      "url": "https://github.com/Leovikii/sing-man/releases/download/v0.1.0-beta.1/sing-man-windows-x64-0.1.0-beta.1-setup.exe",
+      "manifest": "sing-man-windows-x64-setup.exe.manifest"
+    }
+  }
+}
