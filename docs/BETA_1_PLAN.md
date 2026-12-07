@@ -1,14 +1,21 @@
 # Beta 1 开发方案
 
-目标版本拟定为 `0.1.0-beta.1`。以 `0.1.0-alpha.10` 为基线，本版本聚焦 Windows 睡眠唤醒与断网自动连接稳定性，以及三平台升级验收。[Alpha 10 结项台账](https://github.com/Leovikii/sing-man/blob/31b5c963e24fa24d84bc5cc2778cbaf8c718cacb/docs/ALPHA_10_PROGRESS.md) · [开发规范](DEVELOPMENT.md)
+目标版本拟定为 `0.1.0-beta.1`。以 `0.1.0-alpha.10` 为基线，本版本聚焦 Windows 睡眠唤醒与断网自动连接稳定性、通用端口覆盖规则简化，以及三平台升级验收。[Beta 1 验收台账](BETA_1_PROGRESS.md) · [Alpha 10 结项台账](https://github.com/Leovikii/sing-man/blob/31b5c963e24fa24d84bc5cc2778cbaf8c718cacb/docs/ALPHA_10_PROGRESS.md) · [开发规范](DEVELOPMENT.md)
 
 ## 开发任务
 
 | 优先级 | 编号 | 任务 | 状态 |
 | --- | --- | --- | --- |
+| P0 | B1-C1 | 简化端口覆盖为通用布尔裁剪（兼容单 UDP 及嵌套规则） | 待开发 |
 | P0 | B1-W2 | Windows 睡眠唤醒与启动无网络自动连接恢复 | 待开发 |
 | P1 | B1-R1 | 三平台安装、原位升级与发布验收 | 待验收 |
 | — | B1-W1 | Windows 内核服务兼容 Dashboard 模板目录写法 | 无限期推迟 |
+
+### B1-C1 简化端口覆盖规则
+
+- **背景**　旧版 [端口覆盖](../internal/configuration/ports.go) 强绑定 `DR`/`BR` 标签、必须同时含 TCP+UDP 分支及固定 `or` 嵌套层级；新版 sing-box 1.14 模板移除 TCP 端口白名单、仅保留 UDP（非 `443/8443`）且外层嵌套 `!clash_mode=global` 或使用独立顶层规则后，端口覆盖无法激活。
+- **拟议处理**　改为按出站类型（`direct` / Windows `bridge`）与 `action: bypass` 过滤目标规则，递归裁剪未取反 `logical and` 中的取反端口门控叶节点（`network` 为 `tcp`/`udp` + `invert: true` 的非空 `port` 列表 + 可选 `!clash_mode=global`），按布尔逻辑移除空分支并展平单分支 `or`。不再硬编码标签名或固定分支数，实现时同步更新 [开发规范](DEVELOPMENT.md#不限端口覆盖)。
+- **验收**　单元测试覆盖新版 `win` / `linux`（嵌套 `!clash_mode=global` + 单 UDP）、`momo`（顶层独立规则）以及旧版 TCP+UDP 模板回归，并验证非直连出站、非取反端口规则和 Linux 拒绝 Windows 桥接模板等负例。
 
 ### B1-W1 Windows Dashboard 模板兼容性（无限期推迟）
 
