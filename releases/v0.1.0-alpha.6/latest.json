@@ -1,9 +1,0 @@
-{
-  "version": "0.1.0-alpha.6",
-  "platforms": {
-    "windows-x86_64-nsis": {
-      "url": "https://github.com/Leovikii/sing-man/releases/download/v0.1.0-alpha.6/sing-man-windows-x64-0.1.0-alpha.6-setup.exe",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUQzdUdXlGaXFhWldxekI4cU5FOUxMb3B5VWdBYlJQUGFCa1dxVGYrU0RmRlQxaHU3SFZoS2d6ZzdOaEFIaE51ZXRpSDE5dCtLRTQ3MEUzNUZBbVdNSUtXQzEweHhjUkFNPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MjYyNzI0CWZpbGU6U2luZyBNYW5fMC4xLjAtYWxwaGEuNl94NjQtc2V0dXAuZXhlCmxja3o3aUlWT2RZWnJwS3AzVEY2K1NFYjF3RnZBL2pKdHJyYWsyLzJjc1dLc0pqTDRzM01WNEtRek5GZ2lUcEpseC9YTGtSTDBVM3VpVDNLTGtBMENnPT0K"
-    }
-  }
-}

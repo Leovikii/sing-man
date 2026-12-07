@@ -1,9 +1,0 @@
-{
-  "version": "0.1.0-alpha.8",
-  "platforms": {
-    "windows-x86_64-nsis": {
-      "url": "https://github.com/Leovikii/sing-man/releases/download/v0.1.0-alpha.8/sing-man-windows-x64-0.1.0-alpha.8-setup.exe",
-      "manifest": "sing-man-windows-x64-setup.exe.manifest"
-    }
-  }
-}
