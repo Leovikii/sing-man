@@ -118,15 +118,18 @@ func TestFirstSetupAndSessionLifecycle(t *testing.T) {
 	if !session.Expires.IsZero() || session.MaxAge != 0 {
 		t.Fatalf("unexpected session cookie: %s", session)
 	}
-	old := &http.Cookie{Name: cookieName, Value: initialized.sessionToken(time.Now().Add(rememberedSession-48*time.Hour), true)}
+	old := registeredTestSession(t, &web, time.Now().Add(rememberedSession-48*time.Hour), true)
 	for _, request := range [][2]string{{"GET", "snapshot"}, {"POST", "commands?background=1"}} {
 		if cookies := call(request[0], request[1], origin, "{}", old, 200).Result().Cookies(); len(cookies) != 0 {
 			t.Fatal("background request renewed the session")
 		}
 	}
-	if cookies := call("POST", "commands", origin, "{}", old, 200).Result().Cookies(); len(cookies) != 1 || time.Until(cookies[0].Expires) < rememberedSession-time.Minute {
+	renewed := call("POST", "commands", origin, "{}", old, 200).Result().Cookies()
+	if len(renewed) != 1 || time.Until(renewed[0].Expires) < rememberedSession-time.Minute {
 		t.Fatal("foreground command did not renew the remembered session")
 	}
+	call("POST", "logout", origin, "{}", old, 200)
+	call("GET", "snapshot", "", "", renewed[0], 401)
 	if cookie := call("POST", "logout", origin, "{}", cookie, 200).Result().Cookies()[0]; cookie.MaxAge >= 0 {
 		t.Fatal("logout did not remove the cookie")
 	}
@@ -180,6 +183,59 @@ func (send workerTransport) RoundTrip(request *http.Request) (*http.Response, er
 	return send(request)
 }
 
+func registeredTestSession(t *testing.T, web *Web, expiry time.Time, remember bool) *http.Cookie {
+	t.Helper()
+	id := newSessionID()
+	if !web.panelSessions.Register(id, expiry) {
+		t.Fatal("could not register fixture login")
+	}
+	return &http.Cookie{Name: cookieName, Value: web.currentSite().signSession(expiry, remember, id)}
+}
+
+func TestWebRestartRejectsOldSessionCookie(t *testing.T) {
+	site := Site{Username: "admin", Names: []string{"router.test"}, SessionKey: []byte(strings.Repeat("x", 32))}
+	original := &Web{Site: site}
+	restarted := &Web{Site: site}
+	cookie := registeredTestSession(t, original, time.Now().Add(time.Minute), false)
+	for _, test := range []struct {
+		web  *Web
+		want bool
+	}{{original, true}, {restarted, false}} {
+		request := httptest.NewRequest("GET", "http://router.test/api/v1/identity", nil)
+		request.AddCookie(cookie)
+		response := httptest.NewRecorder()
+		test.web.Handler().ServeHTTP(response, request)
+		var identity struct{ Authenticated bool }
+		if err := json.NewDecoder(response.Body).Decode(&identity); err != nil || identity.Authenticated != test.want {
+			t.Fatalf("identity = %+v, want %v (%v)", identity, test.want, err)
+		}
+	}
+}
+
+func TestPanelLimitsClonedStreamingRequest(t *testing.T) {
+	var received int64
+	web := &Web{Site: Site{Names: []string{"router.test"}}, PanelPort: "9092",
+		Worker: &http.Client{Transport: workerTransport(func(r *http.Request) (*http.Response, error) {
+			var err error
+			received, err = io.Copy(io.Discard, r.Body)
+			return nil, err
+		})},
+	}
+	web.panelSessions.Register("fixture", time.Now().Add(time.Minute))
+	link := web.panelSessions.LinkFor("router.test", "fixture")
+	response := httptest.NewRecorder()
+	web.panelSessions.Connect(response, httptest.NewRequest(http.MethodGet, link, nil), "router.test", "/ui/", false)
+	request := httptest.NewRequest(http.MethodPatch, "http://router.test:9092/configs", strings.NewReader(strings.Repeat("x", MaxRequestBody+8)))
+	request.ContentLength = -1
+	request.Header.Set("Origin", "http://router.test:9092")
+	request.AddCookie(response.Result().Cookies()[0])
+	response = httptest.NewRecorder()
+	web.PanelHandler().ServeHTTP(response, request)
+	if response.Code != http.StatusRequestEntityTooLarge || received != MaxRequestBody {
+		t.Fatalf("forwarded %d bytes and got status %d", received, response.Code)
+	}
+}
+
 func TestProfilePreviewForwardsID(t *testing.T) {
 	site := Site{Username: "admin", Names: []string{"router.test"}, SessionKey: []byte(strings.Repeat("x", 32))}
 	web := Web{Site: site, Worker: &http.Client{Transport: workerTransport(func(request *http.Request) (*http.Response, error) {
@@ -189,7 +245,7 @@ func TestProfilePreviewForwardsID(t *testing.T) {
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("null"))}, nil
 	})}}
 	request := httptest.NewRequest("GET", "http://router.test/api/v1/configuration?profileId=requested-id", nil)
-	request.AddCookie(&http.Cookie{Name: cookieName, Value: site.token(time.Now().Add(time.Minute))})
+	request.AddCookie(registeredTestSession(t, &web, time.Now().Add(time.Minute), false))
 	reply := httptest.NewRecorder()
 	web.Handler().ServeHTTP(reply, request)
 	if reply.Code != http.StatusOK || reply.Body.String() != "null" {
@@ -246,7 +302,7 @@ func TestDashboardUsesSeparatePanelOriginAndCredentials(t *testing.T) {
 	request := httptest.NewRequest(http.MethodPost, "http://router.test:9091/api/v1/dashboard?path=/ui/", strings.NewReader("{}"))
 	request.Header.Set("Origin", "http://router.test:9091")
 	request.Header.Set("Content-Type", "application/json")
-	admin := &http.Cookie{Name: cookieName, Value: site.token(time.Now().Add(time.Minute))}
+	admin := registeredTestSession(t, &web, time.Now().Add(time.Minute), false)
 	request.AddCookie(admin)
 	response := httptest.NewRecorder()
 	management.ServeHTTP(response, request)
@@ -287,6 +343,62 @@ func TestDashboardUsesSeparatePanelOriginAndCredentials(t *testing.T) {
 	management.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://router.test:9091/ui/", nil))
 	if response.Code != http.StatusNotFound {
 		t.Fatal("dashboard was served on the management origin")
+	}
+	issue := func(owner *http.Cookie) *http.Request {
+		t.Helper()
+		issue := httptest.NewRequest(http.MethodPost, "http://router.test:9091/api/v1/dashboard?path=/ui/", strings.NewReader("{}"))
+		issue.Header.Set("Origin", "http://router.test:9091")
+		issue.Header.Set("Content-Type", "application/json")
+		issue.AddCookie(owner)
+		reply := httptest.NewRecorder()
+		management.ServeHTTP(reply, issue)
+		var body struct{ URL string }
+		if err := json.NewDecoder(reply.Body).Decode(&body); err != nil || reply.Code != http.StatusOK {
+			t.Fatalf("issue panel link: %d %s, %v", reply.Code, reply.Body, err)
+		}
+		return httptest.NewRequest(http.MethodGet, body.URL, nil)
+	}
+	pending := issue(admin)
+	other := registeredTestSession(t, &web, time.Now().Add(time.Minute), false)
+	otherLink := issue(other)
+	response = httptest.NewRecorder()
+	panel.ServeHTTP(response, otherLink)
+	otherCookies := response.Result().Cookies()
+	if response.Code != http.StatusSeeOther || len(otherCookies) != 1 {
+		t.Fatal("second login did not receive a panel cookie")
+	}
+	active, release, ok := web.panelSessions.PanelRequest(page, "router.test")
+	defer release()
+	if !ok {
+		t.Fatal("first login could not start a panel connection")
+	}
+	logout := httptest.NewRequest(http.MethodPost, "http://router.test:9091/api/v1/logout", strings.NewReader("{}"))
+	logout.Header.Set("Origin", "http://router.test:9091")
+	logout.Header.Set("Content-Type", "application/json")
+	logout.AddCookie(admin)
+	response = httptest.NewRecorder()
+	management.ServeHTTP(response, logout)
+	if cleared := response.Result().Cookies(); len(cleared) != 2 || cleared[0].MaxAge >= 0 || cleared[1].MaxAge >= 0 {
+		t.Fatal("logout failed to clear both cookies")
+	}
+	select {
+	case <-active.Context().Done():
+	case <-time.After(time.Second):
+		t.Fatal("logout did not cancel the active dashboard connection")
+	}
+	otherPage := httptest.NewRequest(http.MethodGet, "http://router.test:9092/ui/", nil)
+	otherPage.AddCookie(otherCookies[0])
+	for _, check := range []struct {
+		request *http.Request
+		status  int
+	}{
+		{page, http.StatusNotFound}, {pending, http.StatusNotFound}, {otherPage, http.StatusOK},
+	} {
+		response = httptest.NewRecorder()
+		panel.ServeHTTP(response, check.request)
+		if response.Code != check.status {
+			t.Fatalf("after logout %s: status %d, want %d", check.request.URL, response.Code, check.status)
+		}
 	}
 }
 

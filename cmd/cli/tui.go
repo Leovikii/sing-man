@@ -126,6 +126,9 @@ func (s *tui) captureSnapshot() tuiSnapshot {
 
 func (s *tui) applySnapshot(snapshot tuiSnapshot) {
 	previous, hadState := s.state, s.hasState
+	if snapshot.preferences.Theme == "" {
+		snapshot.preferences = previous.preferences
+	}
 	if !hadState && !snapshot.initialized && !s.tabTouched {
 		s.selectTab(2)
 	}

@@ -65,6 +65,13 @@ async function checkSetupErrors(browser) {
   await password.fill('abc')
   await page.getByText('Use at least 4 characters').waitFor()
   await password.fill('correct password')
+  await confirmation.fill('different')
+  assert.equal(await confirmation.getAttribute('aria-invalid'), 'true')
+  const toggle = password.locator('..').getByRole('button', { name: 'Show password' })
+  await toggle.press('Enter')
+  assert.equal(await password.getAttribute('type'), 'text')
+  await password.locator('..').getByRole('button', { name: 'Hide password' }).press('Enter')
+  assert.equal(await password.getAttribute('type'), 'password')
   await confirmation.fill('correct password')
   for (let attempt = 0; attempt < 2; attempt++) {
     await confirmation.press('Enter')
@@ -90,6 +97,55 @@ async function checkSetupErrors(browser) {
   assert.equal(identityReads, 3)
   await page.close()
   console.log('PASS setup keeps focus on errors and setup/login switch in both directions after a conflict')
+}
+
+async function checkSignInLayout(browser) {
+  const root = path.resolve('cmd/cli/assets/dist')
+  for (const [width, colorScheme, forcedColors] of [[1040, 'light', 'none'], [320, 'dark', 'none'], [320, 'dark', 'active']]) {
+    const page = await browser.newPage({ viewport: { width, height: 640 }, locale: 'zh-CN', colorScheme, forcedColors })
+    let fail = true, setupRequired = false
+    await page.route('http://sing-man.test/**', route => {
+      const pathname = new URL(route.request().url()).pathname
+      if (pathname === '/api/v1/identity') {
+        if (fail) {
+          fail = false
+          return route.fulfill({ status: 503 })
+        }
+        return route.fulfill({ json: { authenticated: false, setupRequired, platform: 'Debian', version: '0.1.0-test.1' } })
+      }
+      return route.fulfill({ path: path.join(root, pathname === '/' ? 'index.html' : pathname.slice(1)) })
+    })
+    await page.goto('http://sing-man.test/')
+    const card = page.getByRole('region', { name: 'Sing Man' })
+    await card.getByRole('alert').waitFor()
+    const retry = card.getByRole('button', { name: '重试', exact: true })
+    await checkSignInCard(card, retry, width, forcedColors)
+    await retry.click()
+    const submit = card.getByRole('button', { name: '登录', exact: true })
+    await submit.waitFor()
+    assert.equal(await card.getByRole('button', { name: '显示密码', exact: true }).isVisible(), true)
+    await checkSignInCard(card, submit, width, forcedColors)
+    setupRequired = true
+    await page.reload()
+    const setup = page.getByRole('region', { name: '设置管理员账号与密码' })
+    const create = setup.getByRole('button', { name: '创建账号', exact: true })
+    await create.waitFor()
+    await checkSignInCard(setup, create, width, forcedColors)
+    await page.close()
+  }
+  console.log('PASS sign-in card at wide and narrow widths, light/dark/forced colors, localized password control and connection retry')
+}
+
+async function checkSignInCard(card, action, width, forcedColors) {
+  const [surface, form, button] = await Promise.all([
+    card.boundingBox(), card.locator('.server-sign-in-form').boundingBox(), action.boundingBox(),
+  ])
+  assert.ok(surface.width <= Math.min(380, width))
+  assert.ok(Math.abs((surface.x + surface.width / 2) - width / 2) < 1)
+  assert.ok(Math.abs(button.width - form.width) < 1)
+  if (forcedColors === 'active') {
+    assert.equal(await card.evaluate(el => getComputedStyle(el).boxShadow), 'none')
+  }
 }
 
 async function checkVersionRows(browser) {
@@ -359,6 +415,7 @@ async function main() {
     }
     console.log('PASS configuration override layout, 320–1040 px, English and Chinese, text scaling and keyboard focus')
     await checkSetupErrors(browser)
+    await checkSignInLayout(browser)
     await checkVersionRows(browser)
   } finally {
     await browser?.close()

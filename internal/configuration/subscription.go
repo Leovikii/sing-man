@@ -53,6 +53,33 @@ func PublicSubscriptionAddress(address netip.Addr) bool {
 	return true
 }
 
+// PublicDialer resolves and connects to the same validated address. Exceptions
+// belong to the caller, which can restrict them to an explicitly trusted origin.
+func PublicDialer(allowPrivate func(host, port string) bool) func(context.Context, string, string) (net.Conn, error) {
+	return func(ctx context.Context, network, destination string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(destination)
+		if err != nil {
+			return nil, err
+		}
+		ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		defer cancel()
+		addresses, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+		if err != nil {
+			return nil, err
+		}
+		dialer := net.Dialer{Timeout: 2 * time.Second}
+		for _, address := range addresses {
+			if !PublicSubscriptionAddress(address) && (allowPrivate == nil || !allowPrivate(host, port)) {
+				continue
+			}
+			if conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(address.String(), port)); err == nil {
+				return conn, nil
+			}
+		}
+		return nil, errors.New("host unavailable or outside the allowed address scope")
+	}
+}
+
 func DownloadSubscription(ctx context.Context, source string, roots *x509.CertPool, allowedHosts []string) ([]byte, error) {
 	address, err := SubscriptionURL(source)
 	if err != nil {
@@ -60,26 +87,7 @@ func DownloadSubscription(ctx context.Context, source string, roots *x509.CertPo
 	}
 	transport := &http.Transport{
 		TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
-		DialContext: func(ctx context.Context, network, destination string) (net.Conn, error) {
-			host, port, err := net.SplitHostPort(destination)
-			if err != nil {
-				return nil, err
-			}
-			addresses, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
-			if err != nil {
-				return nil, err
-			}
-			dialer := net.Dialer{Timeout: 8 * time.Second}
-			for _, address := range addresses {
-				if !PublicSubscriptionAddress(address) && !slices.Contains(allowedHosts, host) {
-					continue
-				}
-				if conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(address.String(), port)); err == nil {
-					return conn, nil
-				}
-			}
-			return nil, errors.New("subscription host unavailable or outside the allowed address scope")
-		},
+		DialContext:     PublicDialer(func(host, _ string) bool { return slices.Contains(allowedHosts, host) }),
 	}
 	defer transport.CloseIdleConnections()
 	client := http.Client{Transport: transport, Timeout: 25 * time.Second,

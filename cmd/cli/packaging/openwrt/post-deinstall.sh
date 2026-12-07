@@ -11,5 +11,6 @@ if [ -d /usr/lib/sing-man ]; then rmdir /usr/lib/sing-man 2>/dev/null || true; f
 for accounts in /etc/passwd /etc/shadow /etc/group /etc/gshadow; do
     if [ -f "$accounts" ] && grep -q '^sing-man:' "$accounts"; then
         sed -i '/^sing-man:/d' "$accounts"
+        if [ "$accounts" = /etc/shadow ]; then chmod 0600 "$accounts"; fi
     fi
 done

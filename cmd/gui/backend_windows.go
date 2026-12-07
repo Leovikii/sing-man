@@ -127,7 +127,13 @@ type Backend struct {
 	refreshTray        func()
 	context            context.Context
 	cancel             context.CancelFunc
-	cancelStartup      context.CancelFunc
+	cancelAutomatic    context.CancelFunc
+	autoGeneration     uint64
+	automaticRouteMu   sync.Mutex
+	automaticStarted   bool
+	autoStopped        bool
+	wakingCore         *coreProcess
+	lastResume         time.Time
 }
 
 func newBackend(dir string) (*Backend, error) {
@@ -460,7 +466,11 @@ func (b *Backend) notify() {
 	if b.refreshTray != nil {
 		b.refreshTray()
 	}
-	if b.app != nil {
+	b.notifyFrontend()
+}
+
+func (b *Backend) notifyFrontend() {
+	if b.app != nil && b.dashboardVisible.Load() {
 		b.app.Event.Emit("sing-man:snapshot")
 	}
 }
@@ -470,10 +480,20 @@ func (b *Backend) Execute(input Command) (map[string]any, error) {
 		return nil, errors.New("another operation is in progress")
 	}
 	b.mu.Lock()
-	if b.cancelStartup != nil && (input.Kind == "start" || input.Kind == "stop" || input.Kind == "restart" || input.Kind == "removeProfile" || input.Kind == "removeCore" || input.Kind == "saveSettings" && input.Settings.AutoConnect != nil) {
-		b.cancelStartup()
-		b.cancelStartup = nil
-		b.status = ""
+	if input.Kind == "stop" {
+		b.autoStopped = true
+		b.wakingCore = nil
+	}
+	if b.cancelAutomatic != nil && (input.Kind == "start" || input.Kind == "stop" || input.Kind == "restart" ||
+		input.Kind == "selectProfile" || input.Kind == "removeProfile" || input.Kind == "saveProfile" ||
+		input.Kind == "update" || input.Kind == "removeCore" || input.Kind == "saveSettings" && input.Settings.AutoConnect != nil) {
+		b.cancelAutomatic()
+		b.cancelAutomatic = nil
+		b.autoGeneration++
+		switch b.status {
+		case "detecting", "networkUnverified", "networkTimeout":
+			b.status = ""
+		}
 	}
 	b.mu.Unlock()
 	if input.Kind == "checkUpdate" || input.Kind == "installUpdate" {
@@ -514,6 +534,7 @@ func (b *Backend) Execute(input Command) (map[string]any, error) {
 	var err error
 	switch input.Kind {
 	case "retry":
+		b.wakeDashboard()
 		b.mu.Lock()
 		recovering := b.status == "recoveryFailed"
 		b.mu.Unlock()
@@ -523,6 +544,9 @@ func (b *Backend) Execute(input Command) (map[string]any, error) {
 				b.mu.Lock()
 				b.status = ""
 				b.mu.Unlock()
+				b.recordAppLog("INFO", "Sing Man restored the system proxy.")
+			} else {
+				b.recordAppLog("ERROR", "Sing Man could not restore the system proxy.")
 			}
 		} else {
 			var client *winservice.Client

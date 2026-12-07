@@ -463,7 +463,7 @@ export function ServiceDashboard({ panel, active, status, action, notice, preser
       message={t(message)}
       action={(retry || canOpen) && <div className="service-settings-actions">
         {retry && <Button appearance="primary" onClick={retry}>{t(retryDownload ? 'Restart and retry' : 'Check again')}</Button>}
-        {canOpen && <Button appearance={retry ? 'secondary' : 'primary'} onClick={() => onOpen?.()}>{t('Open in browser')}</Button>}
+        {canOpen && <Button appearance={retry ? 'secondary' : 'primary'} onClick={() => onOpen?.(panel.state === 'browserOnly' ? panel.url : undefined)}>{t('Open in browser')}</Button>}
       </div>} />
   }
   const content = serviceStatusContent(status)
@@ -510,21 +510,32 @@ function DashboardFrame({ url, onOpen, connect }: { url: string; onOpen?(): void
     return () => { active = false }
   }, [attempt, connect, url])
   const source = connect ? connection : url
+  const safeSource = source && dashboardFrameURL(source)
+  const failed = state === 'failed' || Boolean(source && !safeSource)
   useEffect(() => {
     if (state !== 'loading') return
     const timer = window.setTimeout(() => setState('failed'), 15000)
     return () => window.clearTimeout(timer)
   }, [state, attempt])
   return <div className="service-dashboard-frame">
-    {state !== 'failed' && source && <iframe key={attempt} title={t("sing-box Dashboard")} src={source} aria-hidden={state !== 'loaded' || undefined}
+    {!failed && safeSource && <iframe key={attempt} title={t("sing-box Dashboard")} src={safeSource} aria-hidden={state !== 'loaded' || undefined}
       onLoad={() => setState('loaded')} onError={() => setState('failed')}
       sandbox="allow-scripts allow-same-origin allow-forms allow-downloads" referrerPolicy="no-referrer" />}
-    {state === 'loading' && <DashboardPlaceholder loading message={t("Loading dashboard…")} />}
-    {state === 'failed' && <DashboardPlaceholder loading={false} message={t('Could not reach dashboard')} action={<div className="service-settings-actions">
+    {!failed && state === 'loading' && <DashboardPlaceholder loading message={t("Loading dashboard…")} />}
+    {failed && <DashboardPlaceholder loading={false} message={t('Could not reach dashboard')} action={<div className="service-settings-actions">
       <Button appearance="primary" onClick={() => { setConnection(undefined); setAttempt(value => value + 1); setState('loading') }}>{t('Retry')}</Button>
       {onOpen && <Button onClick={onOpen}>{t('Open in browser')}</Button>}
     </div>} />}
   </div>
+}
+
+function dashboardFrameURL(source: string) {
+  try {
+    const url = new URL(source)
+    if (['http:', 'https:'].includes(url.protocol) && url.origin !== window.location.origin && !url.username && !url.password) return url.href
+  } catch {
+    return undefined
+  }
 }
 
 function DashboardPlaceholder({ loading, message, description, action }: {

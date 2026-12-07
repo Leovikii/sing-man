@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -44,8 +45,8 @@ func (serviceHandler) Execute(_ []string, changes <-chan svc.ChangeRequest, stat
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	session := &controlSession{activity: make(chan struct{}, 1), logWake: make(chan struct{}, 1)}
-	go session.flushLogs(ctx)
+	session := &controlSession{activity: make(chan struct{}, 1), eventWake: make(chan struct{}, 1)}
+	go session.flushEvents(ctx)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -110,9 +111,9 @@ func (s *controlSession) waitForStop(done <-chan struct{}, changes <-chan svc.Ch
 			case svc.PowerEvent:
 				switch request.EventType {
 				case 4:
-					go s.event("suspend")
+					s.powerEvent("suspend")
 				case 18:
-					go s.event("resume")
+					s.powerEvent("resume")
 				}
 			}
 		}
@@ -121,7 +122,7 @@ func (s *controlSession) waitForStop(done <-chan struct{}, changes <-chan svc.Ch
 
 type controlSession struct {
 	activity  chan struct{}
-	logWake   chan struct{}
+	eventWake chan struct{}
 	current   atomic.Pointer[engine]
 	conn      atomic.Pointer[net.Conn]
 	writer    sync.Mutex
@@ -129,6 +130,12 @@ type controlSession struct {
 	busy      bool
 	stopping  bool
 	idleSince time.Time
+
+	eventMu      sync.Mutex
+	pending      []string
+	suspended    bool
+	backpressure bool
+	eventEpoch   uint64
 }
 
 func (s *controlSession) changed() {
@@ -185,43 +192,124 @@ func (s *controlSession) write(conn net.Conn, response Response) error {
 	return nil
 }
 
-func (s *controlSession) event(name string) {
-	if conn := s.conn.Load(); conn != nil {
-		s.write(*conn, Response{Event: name})
+func (s *controlSession) writeEvent(name string) bool {
+	s.writer.Lock()
+	defer s.writer.Unlock()
+	if name == "dashboard" {
+		s.eventMu.Lock()
+		paused := s.suspended
+		if paused {
+			s.queueEvent(name)
+		}
+		s.eventMu.Unlock()
+		if paused {
+			return true
+		}
 	}
+	peer := s.conn.Load()
+	if peer == nil {
+		return true
+	}
+	conn := *peer
+	if err := conn.SetWriteDeadline(time.Now().Add(250 * time.Millisecond)); err != nil {
+		conn.Close()
+		return true
+	}
+	response := Response{Event: name}
+	if engine := s.current.Load(); name == "dashboard" && engine != nil {
+		response.Status = engine.snapshot()
+	}
+	n, size, err := writeEventFrame(conn, response)
+	var failure net.Error
+	if n == 0 && errors.As(err, &failure) && failure.Timeout() {
+		return false
+	}
+	if n != size || err != nil {
+		conn.Close()
+	}
+	return true
 }
 
 func (s *controlSession) notify(name string) {
-	if name == "logs" {
-		select {
-		case s.logWake <- struct{}{}:
-		default:
-		}
-		return
+	if name == "coreExited" {
+		s.changed()
 	}
-	s.changed()
-	s.event(name)
+	s.eventMu.Lock()
+	defer s.eventMu.Unlock()
+	s.queueEvent(name)
 }
 
-func (s *controlSession) flushLogs(ctx context.Context) {
+// queueEvent and wakeEvents run with eventMu held.
+func (s *controlSession) queueEvent(name string) {
+	if !slices.Contains(s.pending, name) {
+		s.pending = append(s.pending, name)
+	}
+	s.wakeEvents()
+}
+
+func (s *controlSession) wakeEvents() {
+	if s.conn.Load() == nil || s.backpressure || len(s.pending) == 0 ||
+		(s.suspended && len(s.pending) == 1 && s.pending[0] == "dashboard") {
+		return
+	}
+	select {
+	case s.eventWake <- struct{}{}:
+	default:
+	}
+}
+
+func (s *controlSession) powerEvent(name string) {
+	s.eventMu.Lock()
+	defer s.eventMu.Unlock()
+	s.suspended = name == "suspend"
+	if !s.suspended {
+		s.backpressure = false
+		s.eventEpoch++
+	}
+	s.pending = slices.DeleteFunc(s.pending, func(event string) bool {
+		return event == "suspend" || event == "resume"
+	})
+	s.queueEvent(name)
+}
+
+func (s *controlSession) resumeEvents() {
+	s.eventMu.Lock()
+	defer s.eventMu.Unlock()
+	s.suspended, s.backpressure = false, false
+	s.eventEpoch++
+	s.pending = slices.DeleteFunc(s.pending, func(event string) bool { return event == "suspend" })
+	s.wakeEvents()
+}
+
+func (s *controlSession) flushEvents(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-s.logWake:
+		case <-s.eventWake:
 		}
-		timer := time.NewTimer(150 * time.Millisecond)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return
-		case <-timer.C:
+		for _, name := range []string{"suspend", "resume", "coreExited", "dashboard"} {
+			s.eventMu.Lock()
+			index := slices.Index(s.pending, name)
+			if s.backpressure || index < 0 || name == "dashboard" && s.suspended {
+				s.eventMu.Unlock()
+				continue
+			}
+			epoch := s.eventEpoch
+			s.pending = slices.Delete(s.pending, index, index+1)
+			s.eventMu.Unlock()
+			if s.writeEvent(name) {
+				continue
+			}
+			s.eventMu.Lock()
+			if epoch == s.eventEpoch {
+				s.backpressure = true
+			}
+			if name == "dashboard" || name == "coreExited" || name == "resume" && !s.suspended {
+				s.queueEvent(name)
+			}
+			s.eventMu.Unlock()
 		}
-		select {
-		case <-s.logWake:
-		default:
-		}
-		s.event("logs")
 	}
 }
 
@@ -302,8 +390,8 @@ func (s *controlSession) servePeer(ctx context.Context, conn net.Conn, root stri
 		}
 	}
 	e := &engine{root: root, run: run, work: work, user: peer.user, notify: s.notify}
+	e.refreshVersion()
 	s.current.Store(e)
-	s.conn.Store(&conn)
 	defer func() {
 		s.conn.Store(nil)
 		if err := errors.Join(e.restoreProxy(), e.stop()); err != nil {
@@ -312,9 +400,14 @@ func (s *controlSession) servePeer(ctx context.Context, conn net.Conn, root stri
 		s.current.Store(nil)
 	}()
 	conn.SetReadDeadline(time.Time{})
+	s.resumeEvents()
 	if err := s.write(conn, Response{Status: e.snapshot()}); err != nil {
 		return true
 	}
+	s.eventMu.Lock()
+	s.conn.Store(&conn)
+	s.wakeEvents()
+	s.eventMu.Unlock()
 	s.finishWork()
 	for peerContext.Err() == nil {
 		var request Request
@@ -324,10 +417,11 @@ func (s *controlSession) servePeer(ctx context.Context, conn net.Conn, root stri
 		if !s.beginWork() {
 			break
 		}
+		s.resumeEvents()
 		var result Response
 		var err error
 		if request.Operation == InstallCore {
-			err = e.installCore(peerContext, request.Version, request.Config, func(size int64, destination io.Writer) error {
+			err = e.installCore(peerContext, request, func(size int64, destination io.Writer) error {
 				if err := s.write(conn, Response{UploadSize: size}); err != nil {
 					return err
 				}
@@ -380,10 +474,9 @@ func (e *engine) execute(ctx context.Context, request Request) (Response, error)
 	switch request.Operation {
 	case Status:
 		return Response{}, nil
-	case Logs:
-		return Response{Logs: e.readLogs(request.LogAfter)}, nil
 	case VerifyListener:
-		return Response{Owned: OwnsListener(int(e.snapshot().PID), request.Listener)}, nil
+		core := e.snapshot()
+		return Response{Owned: OwnsListenerInstance(core.PID, core.Created, request.Listener)}, nil
 	case SyncProxyBackup:
 		if request.Proxy != nil && strings.TrimSpace(request.Proxy.Owned) == "" {
 			return Response{}, errors.New("system proxy backup has no owned address")

@@ -27,12 +27,14 @@ import (
 var validRequestID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 type coreProcess struct {
-	id        string
-	pid       int
-	exited    chan struct{}
-	logs      []string
-	mode      string
-	candidate coreCandidate
+	id                string
+	pid               int
+	created           int64
+	exited            chan struct{}
+	dashboardDownload map[string]dashboard.DownloadState
+	dashboardRevision uint64
+	mode              string
+	candidate         coreCandidate
 }
 
 func newID() string {
@@ -131,16 +133,33 @@ func (b *Backend) serviceConnection(ctx context.Context) (*winservice.Client, er
 	return client, nil
 }
 
-func (b *Backend) coreAction(ctx context.Context, action string) error {
+func (b *Backend) coreAction(ctx context.Context, action string) (result error) {
 	b.mu.Lock()
 	state, current := b.state, b.core
-	b.status = ""
+	recoveryFailed := b.status == "recoveryFailed"
 	b.mu.Unlock()
+	if current != nil && action == "start" && !recoveryFailed {
+		return nil
+	}
+	defer func() {
+		if result != nil {
+			b.recordAppLog("ERROR", "Sing Man could not "+action+" sing-box.")
+			return
+		}
+		switch action {
+		case "stop":
+			b.recordAppLog("INFO", "Sing Man stopped sing-box.")
+		case "restart":
+			b.recordAppLog("INFO", "Sing Man restarted sing-box.")
+		default:
+			b.recordAppLog("INFO", "Sing Man started sing-box.")
+		}
+	}()
 	if action == "stop" {
 		return b.stopCore()
 	}
-	if current != nil && action == "start" {
-		return nil
+	if recoveryFailed {
+		return errors.New("restore the system proxy before starting sing-box")
 	}
 	profile, ok := state.active()
 	if !ok {
@@ -150,64 +169,10 @@ func (b *Backend) coreAction(ctx context.Context, action string) error {
 	if err != nil {
 		return err
 	}
-	return b.startCore(ctx, candidate)
-}
-
-func (b *Backend) startAtLogin() {
 	b.mu.Lock()
-	_, configured := b.state.active()
-	mode := b.state.AutoConnect
-	canStart := mode != "off" && configured && b.coreVersion != "" && b.core == nil && b.status != "recoveryFailed"
-	ctx, cancel := context.WithCancel(b.context)
-	defer cancel()
-	if canStart && mode == "smart" {
-		b.cancelStartup = cancel
-		b.status = "detecting"
-	}
+	b.status = ""
 	b.mu.Unlock()
-	if !canStart {
-		return
-	}
-	if mode == "smart" {
-		b.notify()
-		decision := smartConnection(ctx)
-		b.action.Lock()
-		defer b.action.Unlock()
-		b.mu.Lock()
-		if ctx.Err() != nil {
-			b.mu.Unlock()
-			return
-		}
-		b.cancelStartup = nil
-		b.status = decision
-		b.mu.Unlock()
-		if decision != "" {
-			b.notify()
-			return
-		}
-	} else {
-		if !b.action.TryLock() {
-			return
-		}
-		defer b.action.Unlock()
-		b.mu.Lock()
-		_, configured = b.state.active()
-		canStart = b.state.AutoConnect == "always" && configured && b.coreVersion != "" && b.core == nil && b.status != "recoveryFailed"
-		b.mu.Unlock()
-		if !canStart {
-			return
-		}
-	}
-	start, cancelStart := context.WithTimeout(ctx, 40*time.Second)
-	defer cancelStart()
-	if err := b.coreAction(start, "start"); err != nil {
-		b.mu.Lock()
-		if b.status == "" {
-			b.status = "error"
-		}
-		b.mu.Unlock()
-	}
-	b.notify()
+	return b.startCore(ctx, candidate)
 }
 
 func (b *Backend) applyState(ctx context.Context, previous, next State, running bool) error {
@@ -252,6 +217,9 @@ func (b *Backend) applyState(ctx context.Context, previous, next State, running 
 		b.status = ""
 	}
 	b.mu.Unlock()
+	if configured && changed {
+		b.recordAppLog("INFO", "Sing Man applied the selected configuration.")
+	}
 	return nil
 }
 
@@ -286,7 +254,7 @@ func (b *Backend) startCore(ctx context.Context, candidate coreCandidate) error 
 	}
 	result, err := client.Call(ctx, winservice.Request{Operation: operation, Config: candidate.data, Mode: candidate.mode()})
 	if err != nil {
-		if result.Status.PID == 0 && old != nil {
+		if old != nil && result.ConfirmsStopped(err) {
 			b.setCore(nil)
 			restore, cancel := context.WithTimeout(b.context, 40*time.Second)
 			defer cancel()
@@ -326,7 +294,10 @@ func (b *Backend) adoptCore(ctx context.Context, client *winservice.Client, stat
 	if status.PID == 0 {
 		return errors.New("Sing Man service did not retain the kernel process")
 	}
-	process := &coreProcess{id: newID(), pid: int(status.PID), exited: make(chan struct{}), mode: status.Mode, candidate: candidate}
+	process := &coreProcess{
+		id: newID(), pid: int(status.PID), created: status.Created, exited: make(chan struct{}), mode: status.Mode, candidate: candidate,
+		dashboardDownload: status.Dashboard, dashboardRevision: status.DashboardRevision,
+	}
 	b.setCore(process)
 	if err := b.restoreProxyOrReport(); err != nil {
 		return errors.Join(err, b.stopCore())
@@ -357,23 +328,24 @@ func (b *Backend) stopCore() error {
 	b.mu.Lock()
 	client, running := b.service, b.core != nil
 	b.mu.Unlock()
-	err := b.restoreProxy()
 	var stopErr error
+	var ctx context.Context
 	if client != nil && running {
-		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.Background(), 8*time.Second)
 		defer cancel()
 		var result winservice.Response
 		result, stopErr = client.Call(ctx, winservice.Request{Operation: winservice.Stop})
-		if result.Status.PID != 0 {
-			b.reportProxyRecoveryFailure(err)
-			return errors.Join(err, stopErr)
-		}
-		if err == nil && stopErr == nil {
-			_, stopErr = client.Call(ctx, winservice.Request{Operation: winservice.SyncProxyBackup})
+		if !result.ConfirmsStopped(stopErr) {
+			return stopErr
 		}
 	}
 	b.setCore(nil)
-	b.reportProxyRecoveryFailure(err)
+	err := b.restoreProxyOrReport()
+	if ctx != nil && err == nil {
+		_, syncErr := client.Call(ctx, winservice.Request{Operation: winservice.SyncProxyBackup})
+		stopErr = errors.Join(stopErr, syncErr)
+	}
 	return errors.Join(err, stopErr)
 }
 

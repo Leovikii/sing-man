@@ -152,7 +152,7 @@ func main() {
 				client.Close()
 			}
 		}()
-	})
+	}, backend.resumeAutomaticConnection)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -286,6 +286,7 @@ func main() {
 	tray.SetMenu(menu)
 	var menuLanguage string
 	var trayMode string
+	trayTooltip := "Sing Man"
 	updateTray := func() {
 		backend.mu.Lock()
 		running := backend.core != nil
@@ -334,7 +335,10 @@ func main() {
 			tray.SetIcon(trayModeIcon(mode))
 			trayMode = mode
 		}
-		tray.SetTooltip(label)
+		if label != trayTooltip {
+			tray.SetTooltip(label)
+			trayTooltip = label
+		}
 	}
 	updateTray()
 	backend.refreshTray = func() { application.InvokeAsync(updateTray) }
@@ -347,10 +351,8 @@ func main() {
 		if !autostart {
 			show()
 		}
-		go func() {
-			backend.startAtLogin()
-			backend.checkAppInBackground()
-		}()
+		backend.startAutomaticConnection(false)
+		go backend.checkAppInBackground()
 	})
 	if err := app.Run(); err != nil {
 		log.Fatal(err)

@@ -8,11 +8,23 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestReleaseRedirectRejectsEmptyHostname(t *testing.T) {
+	client, err := New(Options{Platform: "windows", Arch: "amd64"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := &http.Request{URL: &url.URL{Scheme: "https", Host: ":443"}}
+	if err := client.http.CheckRedirect(request, nil); err == nil {
+		t.Fatal("accepted an HTTPS redirect without a hostname")
+	}
+}
 
 func fixture(t *testing.T, version, platform, arch, contents string) publication {
 	t.Helper()

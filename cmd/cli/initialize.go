@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Leovikii/sing-man/internal/manager"
 	"github.com/Leovikii/sing-man/internal/platform"
@@ -109,8 +110,10 @@ func configureWebUITo(ctx context.Context, enabled bool, bind string, credential
 				return err
 			}
 			restore := func(operation error) error {
-				return errors.Join(operation, manager.ApplyWebUIModeLocked(ctx, true),
-					platform.PanelAction(ctx, "enable"), platform.PanelAction(ctx, "start"))
+				rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 45*time.Second)
+				defer cancel()
+				return errors.Join(operation, manager.ApplyWebUIModeLocked(rollbackCtx, true),
+					platform.PanelAction(rollbackCtx, "enable"), platform.PanelAction(rollbackCtx, "start"))
 			}
 			if err := platform.PanelAction(ctx, "stop"); err != nil {
 				return restore(err)
@@ -201,18 +204,20 @@ func configureWebUITo(ctx context.Context, enabled bool, bind string, credential
 		err = store.WriteJSON(manager.CLIModePath, manager.CLIMode{WebUI: true})
 	}
 	if err != nil {
+		rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 45*time.Second)
+		defer cancel()
 		if changed {
 			rollback := store.Replace(file, saved)
 			if rollback == nil && previous.WebUI {
-				rollback = startWebUI(context.WithoutCancel(ctx), "restart")
+				rollback = startWebUI(rollbackCtx, "restart")
 			}
 			err = errors.Join(err, rollback)
 		}
 		if !previous.WebUI {
 			if reconciledOverrides {
-				err = errors.Join(err, manager.ApplyWebUIModeLocked(ctx, false))
+				err = errors.Join(err, manager.ApplyWebUIModeLocked(rollbackCtx, false))
 			}
-			err = errors.Join(err, platform.PanelAction(ctx, "stop"), platform.PanelAction(ctx, "disable"))
+			err = errors.Join(err, platform.PanelAction(rollbackCtx, "stop"), platform.PanelAction(rollbackCtx, "disable"))
 		}
 		if created {
 			err = removeNewSiteFiles(err, []string{file})

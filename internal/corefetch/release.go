@@ -9,13 +9,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Leovikii/sing-man/internal/configuration"
 )
 
 const repository = "https://api.github.com/repos/SagerNet/sing-box/releases"
@@ -54,7 +55,7 @@ func New(options Options) (*Client, error) {
 		return nil, err
 	}
 	transport := &http.Transport{
-		DialContext:           (&net.Dialer{Timeout: 8 * time.Second}).DialContext,
+		DialContext:           configuration.PublicDialer(nil),
 		TLSHandshakeTimeout:   8 * time.Second,
 		ResponseHeaderTimeout: 15 * time.Second,
 		IdleConnTimeout:       30 * time.Second,
@@ -66,7 +67,7 @@ func New(options Options) (*Client, error) {
 	return &Client{options: options, relay: relay, http: &http.Client{
 		Transport: transport,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 5 || req.URL.Scheme != "https" || req.URL.User != nil {
+			if len(via) >= 5 || req.URL.Scheme != "https" || req.URL.Hostname() == "" || req.URL.User != nil {
 				return errors.New("invalid HTTPS release redirect")
 			}
 			return nil
@@ -91,7 +92,7 @@ func (client *Client) open(ctx context.Context, address string) (*http.Response,
 		address = client.relay + "/" + address
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
-	if err != nil {
+	if err != nil || request.URL.Hostname() == "" {
 		return nil, errors.New("invalid release request")
 	}
 	request.Header.Set("User-Agent", "Sing-Man")

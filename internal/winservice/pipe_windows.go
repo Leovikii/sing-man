@@ -30,7 +30,10 @@ var (
 )
 
 func listen() (net.Listener, error) {
-	return winio.ListenPipe(Pipe, &winio.PipeConfig{SecurityDescriptor: pipeSDDL})
+	// Readers keep their byte-stream API, while each event Write is a pipe message.
+	return winio.ListenPipe(Pipe, &winio.PipeConfig{
+		SecurityDescriptor: pipeSDDL, MessageMode: true, OutputBufferSize: 8 << 10,
+	})
 }
 
 func pipePID(conn net.Conn, query *windows.LazyProc) (uint32, error) {

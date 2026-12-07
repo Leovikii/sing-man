@@ -1,18 +1,23 @@
 package winservice
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log"
+	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
+	"github.com/Leovikii/sing-man/internal/dashboard"
 	"golang.org/x/sys/windows"
 )
-
-const logCapacity = 256 << 10
 
 type engine struct {
 	root   string
@@ -23,27 +28,107 @@ type engine struct {
 
 	mu        sync.Mutex
 	core      *process
+	stopping  bool
+	diag      *coreDiagnostics
 	mode      string
+	version   string
 	lastError string
 	proxy     *ProxyBackup
-	logs      []Log
-	logSize   int
-	sequence  uint64
+}
+
+type coreDiagnostics struct {
+	mu       sync.Mutex
+	starting atomic.Bool
+	last     string
+	panel    map[string]dashboard.DownloadState
+	revision uint64
+}
+
+func newCoreDiagnostics(endpoints []dashboard.Endpoint) *coreDiagnostics {
+	d := &coreDiagnostics{}
+	d.starting.Store(true)
+	for _, endpoint := range endpoints {
+		if key := dashboard.DownloadKey(endpoint); key != "" {
+			if d.panel == nil {
+				d.panel = make(map[string]dashboard.DownloadState)
+			}
+			d.panel[key] = dashboard.DownloadPending
+		}
+	}
+	return d
+}
+
+func (d *coreDiagnostics) record(line string) bool {
+	key, state := dashboard.DownloadEvent(line)
+	if key == "" && !d.starting.Load() {
+		return false
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.starting.Load() {
+		d.last = diagnosticTail(line)
+	}
+	if previous, ok := d.panel[key]; ok && previous != state {
+		d.panel[key] = state
+		d.revision++
+		return true
+	}
+	return false
+}
+
+func diagnosticTail(line string) string {
+	if len(line) <= 750 {
+		return line
+	}
+	start := len(line) - 750
+	for start < len(line) && !utf8.RuneStart(line[start]) {
+		start++
+	}
+	return strings.Clone(line[start:])
+}
+
+func (d *coreDiagnostics) startupError() string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.last
+}
+
+func (d *coreDiagnostics) finishStartup() {
+	d.mu.Lock()
+	d.starting.Store(false)
+	d.last = ""
+	d.mu.Unlock()
+}
+
+func (d *coreDiagnostics) dashboard() (map[string]dashboard.DownloadState, uint64) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return maps.Clone(d.panel), d.revision
 }
 
 func (e *engine) executable() string { return filepath.Join(e.root, "core", "sing-box.exe") }
 
-func (e *engine) snapshot() Snapshot {
+func (e *engine) refreshVersion() {
 	version, _ := installedVersion(e.root)
-	result := Snapshot{Version: version}
+	e.mu.Lock()
+	e.version = version
+	e.mu.Unlock()
+}
+
+func (e *engine) snapshot() Snapshot {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	result := Snapshot{Version: e.version}
 	if e.core != nil {
 		select {
 		case <-e.core.done:
 		default:
 			result.PID = e.core.pid
+			result.Created = e.core.created
 			result.Mode = e.mode
+			if e.diag != nil {
+				result.Dashboard, result.DashboardRevision = e.diag.dashboard()
+			}
 		}
 	}
 	result.LastError = e.lastError
@@ -54,31 +139,6 @@ func (e *engine) isRunning() bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.core != nil
-}
-
-func (e *engine) appendLog(text string) {
-	e.mu.Lock()
-	e.sequence++
-	e.logs = append(e.logs, Log{Sequence: e.sequence, Text: text})
-	e.logSize += len(text) + 32
-	for e.logSize > logCapacity {
-		e.logSize -= len(e.logs[0].Text) + 32
-		e.logs[0] = Log{}
-		e.logs = e.logs[1:]
-	}
-	e.mu.Unlock()
-	e.notify("logs")
-}
-
-func (e *engine) readLogs(after uint64) []Log {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	for i, line := range e.logs {
-		if line.Sequence > after {
-			return append([]Log(nil), e.logs[i:]...)
-		}
-	}
-	return nil
 }
 
 func (e *engine) check(ctx context.Context, exe string, raw []byte) (string, error) {
@@ -116,10 +176,7 @@ func (e *engine) check(ctx context.Context, exe string, raw []byte) (string, err
 		logMu.Lock()
 		last := lastLine
 		logMu.Unlock()
-		if len(last) > 750 {
-			last = last[len(last)-750:]
-		}
-		return "", fmt.Errorf("sing-box rejected the configuration: %w %s", err, last)
+		return "", fmt.Errorf("sing-box rejected the configuration: %w %s", err, diagnosticTail(last))
 	}
 	return path, nil
 }
@@ -137,20 +194,30 @@ func (e *engine) start(ctx context.Context, checked, mode string) error {
 	if e.isRunning() {
 		return errors.New("sing-box is already running")
 	}
-	p, err := startProcess(e.executable(), e.work, []string{"run", "-c", checked, "-D", e.work}, true, e.appendLog)
+	config, err := os.ReadFile(checked)
 	if err != nil {
 		return err
 	}
-	if err := started(ctx, p, func() string {
-		e.mu.Lock()
-		defer e.mu.Unlock()
-		if len(e.logs) == 0 {
-			return ""
+	endpoints, _ := dashboard.DesktopEndpoints(config)
+	diag := newCoreDiagnostics(endpoints)
+	p, err := startProcess(e.executable(), e.work, []string{"run", "-c", checked, "-D", e.work}, true, func(line []byte) {
+		if (diag.starting.Load() || bytes.Contains(line, []byte("service/api[")) || bytes.Contains(line, []byte("clash-api: "))) &&
+			diag.record(string(line)) {
+			e.mu.Lock()
+			current := e.diag == diag
+			e.mu.Unlock()
+			if current {
+				e.notify("dashboard")
+			}
 		}
-		return e.logs[len(e.logs)-1].Text
-	}); err != nil {
+	})
+	if err != nil {
 		return err
 	}
+	if err := started(ctx, p, diag.startupError); err != nil {
+		return err
+	}
+	diag.finishStartup()
 	if err := ctx.Err(); err != nil {
 		return errors.Join(err, p.stopAndWait())
 	}
@@ -161,7 +228,7 @@ func (e *engine) start(ctx context.Context, checked, mode string) error {
 	}
 	keep = true
 	e.mu.Lock()
-	e.core = p
+	e.core, e.diag = p, diag
 	e.mode = mode
 	e.lastError = ""
 	e.mu.Unlock()
@@ -169,11 +236,16 @@ func (e *engine) start(ctx context.Context, checked, mode string) error {
 		<-p.done
 		os.Remove(checked)
 		e.mu.Lock()
-		unexpected := e.core == p
+		current := e.core == p
+		unexpected := current && !e.stopping
+		if current {
+			e.core, e.diag = nil, nil
+		}
 		if unexpected {
-			e.core = nil
 			e.lastError = "sing-box stopped unexpectedly"
-			_ = e.restoreProxyLocked()
+			if err := e.restoreProxyLocked(); err != nil {
+				log.Printf("restore proxy after sing-box exit: %v", err)
+			}
 		}
 		e.mu.Unlock()
 		if unexpected {
@@ -209,10 +281,19 @@ func (e *engine) restoreProxyLocked() error {
 func (e *engine) stop() error {
 	e.mu.Lock()
 	p := e.core
-	e.core = nil
+	e.stopping = p != nil
 	e.mu.Unlock()
 	if p == nil {
 		return nil
 	}
-	return p.stopAndWait()
+	err := p.stopAndWait()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.stopping = false
+	select {
+	case <-p.done:
+		e.core, e.diag = nil, nil
+	default:
+	}
+	return err
 }

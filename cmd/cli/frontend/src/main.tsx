@@ -1,14 +1,22 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
-import { Checkbox, Field, Input, Spinner } from '@fluentui/react-components'
-import { Button } from 'sing-ui/button'
-import { SettingsCard } from 'sing-ui/settings'
+import { Checkbox, Field, Input, Spinner, type InputProps } from '@fluentui/react-components'
+import { Button, PasswordVisibilityButton } from 'sing-ui/button'
 import { translate, useDisplayLanguage } from 'sing-ui/language'
 import { FrontendApp } from 'sing-ui'
 import { AppearanceProvider } from 'sing-ui/appearance'
 import { useSystemDark } from 'sing-ui/preferences'
 import { authenticate, getIdentity, makeHost } from './client'
+import logo from '../../../../ui/src/assets/sing-man.svg'
 import './sign-in.css'
+
+function PasswordInput({ showLabel, hideLabel, ...props }: InputProps & { showLabel: string; hideLabel: string }) {
+  const [visible, setVisible] = useState(false)
+  return <Input {...props} type={visible ? 'text' : 'password'} contentAfter={
+    <PasswordVisibilityButton visible={visible} label={visible ? hideLabel : showLabel}
+      onToggle={() => setVisible(value => !value)} />
+  } />
+}
 
 function BrowserEntry() {
   const [identity, setIdentity] = useState<Awaited<ReturnType<typeof getIdentity>>>()
@@ -24,8 +32,10 @@ function BrowserEntry() {
   const locale = useDisplayLanguage('system')
   const systemDark = useSystemDark()
   const t = (message: string) => translate(locale, message)
+  const passwordLabels = { showLabel: t('Show password'), hideLabel: t('Hide password') }
   const setup = identity?.setupRequired === true
   const shortPassword = setup && password !== '' && [...password].length < 4
+  const mismatch = confirmation !== '' && confirmation !== password
   const canSubmit = !busy && Boolean(username.trim() && password) && (!setup || (!shortPassword && confirmation === password))
   const refreshIdentity = useCallback(() => {
     identityRequest.current?.abort()
@@ -67,10 +77,15 @@ function BrowserEntry() {
   if (client) return <div className="server-signed-in"><FrontendApp client={client} /></div>
   return <AppearanceProvider mode="system" systemDark={systemDark} scheme="blue">
     <main className="server-sign-in" lang={locale}>
-      {loading ? <Spinner label={t('Connecting…')} /> : !identity
-        ? <><p role="alert">{t('Check your connection.')}</p>
-          <Button appearance="primary" onClick={refreshIdentity}>{t('Retry')}</Button></>
-        : <SettingsCard title={setup ? t('Set up administrator credentials') : 'Sing Man'} icon={null}>
+      <section className="settings-card server-sign-in-card" aria-labelledby="server-sign-in-title">
+        <header className="server-sign-in-heading">
+          <img src={logo} width={24} height={24} alt="" />
+          <h1 id="server-sign-in-title">{setup ? t('Set up administrator credentials') : 'Sing Man'}</h1>
+        </header>
+        {loading ? <Spinner label={t('Connecting…')} /> : !identity
+          ? <div className="server-sign-in-form"><p role="alert">{t('Check your connection.')}</p>
+            <Button className="server-sign-in-action" appearance="primary" onClick={refreshIdentity}>{t('Retry')}</Button></div>
+          :
           <form className="server-sign-in-form" onSubmit={submit}>
             <Field label={t('Administrator username')}>
               <Input autoComplete="username" required readOnly={busy} value={username}
@@ -78,19 +93,20 @@ function BrowserEntry() {
             </Field>
             <Field label={t('Admin password')} validationState={error || shortPassword ? 'error' : 'none'}
               validationMessage={shortPassword ? t('Use at least 4 characters') : error ? t(setup ? 'Could not set up credentials. Check the username and password.' : 'Sign-in failed. Try again.') : undefined}>
-              <Input type="password" autoComplete={setup ? 'new-password' : 'current-password'} value={password} readOnly={busy} required
+              <PasswordInput {...passwordLabels} autoComplete={setup ? 'new-password' : 'current-password'} value={password} readOnly={busy} required
                 onChange={(_, value) => { setPassword(value.value); setError(false) }} />
             </Field>
-            {setup && <Field label={t('Confirm password')} validationMessage={confirmation && confirmation !== password ? t('Passwords do not match') : undefined}>
-              <Input type="password" autoComplete="new-password" value={confirmation} readOnly={busy} required
+            {setup && <Field label={t('Confirm password')} validationState={mismatch ? 'error' : 'none'}
+              validationMessage={mismatch ? t('Passwords do not match') : undefined}>
+              <PasswordInput {...passwordLabels} autoComplete="new-password" value={confirmation} readOnly={busy} required
                 onChange={(_, value) => { setConfirmation(value.value); setError(false) }} />
             </Field>}
             <Checkbox label={t('Remember this device for 30 days')} checked={remember} disabled={busy}
               onChange={(_, value) => setRemember(value.checked === true)} />
-            <Button type="submit" appearance="primary" disabledFocusable={!canSubmit} aria-busy={busy}
+            <Button className="server-sign-in-action" type="submit" appearance="primary" disabledFocusable={!canSubmit} aria-busy={busy}
               icon={busy ? <Spinner size="tiny" aria-hidden="true" /> : undefined}>{t(setup ? 'Create account' : 'Sign in')}</Button>
-          </form>
-        </SettingsCard>}
+          </form>}
+      </section>
     </main>
   </AppearanceProvider>
 }

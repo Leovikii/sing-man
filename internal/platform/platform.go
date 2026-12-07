@@ -20,7 +20,7 @@ type Core = openwrt.Core
 var ID = func() string {
 	data, _ := os.ReadFile("/etc/os-release")
 	for _, line := range strings.Split(string(data), "\n") {
-		if value, ok := strings.CutPrefix(line, "ID="); ok {
+		if value, ok := strings.CutPrefix(strings.TrimSpace(line), "ID="); ok {
 			return strings.Trim(value, "\"'")
 		}
 	}

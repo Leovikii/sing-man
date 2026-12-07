@@ -5,9 +5,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
+	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unsafe"
 
@@ -16,6 +20,7 @@ import (
 
 type process struct {
 	pid      uint32
+	created  int64
 	job      windows.Handle
 	done     chan struct{}
 	stop     sync.Once
@@ -30,7 +35,7 @@ func (p *process) terminate() {
 	p.stop.Do(func() { windows.CloseHandle(p.job) })
 }
 
-func startProcess(exe, workingDir string, args []string, privateConsole bool, log func(string)) (*process, error) {
+func startProcess(exe, workingDir string, args []string, privateConsole bool, log func([]byte)) (*process, error) {
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
 		return nil, err
@@ -60,6 +65,9 @@ func startProcess(exe, workingDir string, args []string, privateConsole bool, lo
 			reader.Close()
 		}
 	}()
+	if err := windows.SetHandleInformation(read, windows.HANDLE_FLAG_INHERIT, 0); err != nil {
+		return nil, err
+	}
 	nul, _ := windows.UTF16PtrFromString("NUL")
 	stdin, err := windows.CreateFile(nul, windows.GENERIC_READ, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, &sa,
 		windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
@@ -112,6 +120,7 @@ func startProcess(exe, workingDir string, args []string, privateConsole bool, lo
 	windows.CloseHandle(info.Thread)
 	keep = true
 	p.pid = info.ProcessId
+	p.created, _ = creationTime(info.Process)
 	p.handle = info.Process
 	go func() {
 		drained := make(chan struct{})
@@ -124,7 +133,7 @@ func startProcess(exe, workingDir string, args []string, privateConsole bool, lo
 				if err != nil {
 					return
 				}
-				log(string(line))
+				log(line)
 				if !more {
 					continue
 				}
@@ -148,8 +157,33 @@ func startProcess(exe, workingDir string, args []string, privateConsole bool, lo
 	return p, nil
 }
 
+func creationTime(handle windows.Handle) (int64, error) {
+	var created, exited, kernel, user windows.Filetime
+	if err := windows.GetProcessTimes(handle, &created, &exited, &kernel, &user); err != nil {
+		return 0, err
+	}
+	return created.Nanoseconds(), nil
+}
+
+func OwnsListenerInstance(pid uint32, created int64, address string) bool {
+	if pid == 0 || created == 0 {
+		return false
+	}
+	handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.SYNCHRONIZE, false, pid)
+	if err != nil {
+		return false
+	}
+	defer windows.CloseHandle(handle)
+	start, err := creationTime(handle)
+	if err != nil || start != created || !OwnsListener(int(pid), address) {
+		return false
+	}
+	state, err := windows.WaitForSingleObject(handle, 0)
+	return err == nil && state == uint32(windows.WAIT_TIMEOUT)
+}
+
 func runProcess(ctx context.Context, exe, workingDir string, args []string, log func(string)) error {
-	p, err := startProcess(exe, workingDir, args, false, log)
+	p, err := startProcess(exe, workingDir, args, false, func(line []byte) { log(string(line)) })
 	if err != nil {
 		return err
 	}
@@ -177,14 +211,8 @@ func (p *process) wait(ctx context.Context) error {
 }
 
 func (p *process) stopAndWait() error {
-	if p.console && p.requestConsoleStop() {
-		timer := time.NewTimer(2 * time.Second)
-		defer timer.Stop()
-		select {
-		case <-p.done:
-			return nil
-		case <-timer.C:
-		}
+	if p.console && p.tryGracefulStop() {
+		return nil
 	}
 	p.terminate()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -192,35 +220,86 @@ func (p *process) stopAndWait() error {
 	return p.wait(ctx)
 }
 
-var consoleMu sync.Mutex
+func (p *process) tryGracefulStop() bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if p.requestConsoleStop(ctx) {
+		select {
+		case <-p.done:
+			return true
+		case <-ctx.Done():
+		}
+	}
+	return false
+}
+
+func (p *process) requestConsoleStop(ctx context.Context) bool {
+	executable, err := os.Executable()
+	if err != nil {
+		return false
+	}
+	p.handleMu.Lock()
+	if p.handle == 0 {
+		p.handleMu.Unlock()
+		return false
+	}
+	var target windows.Handle
+	self := windows.CurrentProcess()
+	err = windows.DuplicateHandle(self, p.handle, self, &target, windows.SYNCHRONIZE|windows.PROCESS_QUERY_LIMITED_INFORMATION, true, 0)
+	p.handleMu.Unlock()
+	if err != nil {
+		return false
+	}
+	defer windows.CloseHandle(target)
+	command := exec.CommandContext(ctx, executable, "--interrupt-core", strconv.FormatUint(uint64(target), 10))
+	command.SysProcAttr = &syscall.SysProcAttr{
+		CreationFlags:              windows.CREATE_NO_WINDOW,
+		AdditionalInheritedHandles: []syscall.Handle{syscall.Handle(target)},
+	}
+	output, err := command.CombinedOutput()
+	if err != nil {
+		log.Printf("graceful sing-box stop: %v %s", err, strings.TrimSpace(string(output)))
+	}
+	return err == nil
+}
+
 var ignorePrivateConsoleEvent = windows.NewCallback(func(uintptr) uintptr { return 1 })
 
-func (p *process) requestConsoleStop() bool {
-	consoleMu.Lock()
-	defer consoleMu.Unlock()
-	// Keep the process handle open while attaching so the PID cannot be reused.
-	p.handleMu.Lock()
-	defer p.handleMu.Unlock()
-	if p.handle == 0 {
-		return false
+// InterruptPrivateConsole is executed by the short-lived, detached helper.
+func InterruptPrivateConsole(argument string) error {
+	value, err := strconv.ParseUint(argument, 10, strconv.IntSize)
+	if err != nil {
+		return err
 	}
-	if ok, _, _ := kernel.NewProc("AttachConsole").Call(uintptr(p.pid)); ok == 0 {
-		return false
+	target := windows.Handle(value)
+	pid, err := windows.GetProcessId(target)
+	if err != nil {
+		return fmt.Errorf("resolve console target: %w", err)
 	}
-	defer kernel.NewProc("FreeConsole").Call()
+	state, err := windows.WaitForSingleObject(target, 0)
+	if err != nil || state != uint32(windows.WAIT_TIMEOUT) {
+		return errors.New("console target has exited or is unavailable")
+	}
+	// CREATE_NO_WINDOW can still give a console-subsystem image a console
+	// handle. Detach the helper before joining the target's private console.
+	kernel.NewProc("FreeConsole").Call()
+	if ok, _, err := kernel.NewProc("AttachConsole").Call(uintptr(pid)); ok == 0 {
+		return fmt.Errorf("attach private console: %w", err)
+	}
 	var pids [2]uint32
 	count, _, _ := kernel.NewProc("GetConsoleProcessList").Call(uintptr(unsafe.Pointer(&pids[0])), uintptr(len(pids)))
 	self := uint32(os.Getpid())
-	if count != 2 || !((pids[0] == p.pid && pids[1] == self) || (pids[1] == p.pid && pids[0] == self)) {
-		return false
+	if count != 2 || !((pids[0] == pid && pids[1] == self) || (pids[1] == pid && pids[0] == self)) {
+		return fmt.Errorf("expected a private console, found %d processes", count)
 	}
 	handler := kernel.NewProc("SetConsoleCtrlHandler")
-	if ok, _, _ := handler.Call(ignorePrivateConsoleEvent, 1); ok == 0 {
-		return false
+	if ok, _, err := handler.Call(ignorePrivateConsoleEvent, 1); ok == 0 {
+		return fmt.Errorf("protect console helper: %w", err)
 	}
-	// Attaching and freeing a console reset the handler table.
-	ok, _, _ := kernel.NewProc("GenerateConsoleCtrlEvent").Call(0, 0)
-	return ok != 0
+	if ok, _, err := kernel.NewProc("GenerateConsoleCtrlEvent").Call(0, 0); ok == 0 {
+		return fmt.Errorf("signal private console: %w", err)
+	}
+	return nil
 }
 
 func started(ctx context.Context, p *process, lastLog func() string) error {

@@ -20,6 +20,9 @@ func WorkerListener(path string, uid, gid int) (net.Listener, error) {
 	if err := os.Chown(filepath.Dir(path), -1, gid); err != nil {
 		return nil, err
 	}
+	if err := os.Chmod(filepath.Dir(path), 0o750); err != nil {
+		return nil, err
+	}
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}

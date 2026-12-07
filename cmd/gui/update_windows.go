@@ -26,6 +26,12 @@ func (b *Backend) setUpdate(target, state, version, detail string, progress int)
 		b.updates[target]["error"] = detail
 	}
 	b.mu.Unlock()
+	switch state {
+	case "checkError", "installError":
+		b.recordAppLog("ERROR", "Sing Man update failed ("+target+").")
+	case "success":
+		b.recordAppLog("INFO", "Sing Man completed the "+target+" update.")
+	}
 	b.notify()
 }
 
@@ -83,15 +89,9 @@ func (b *Backend) update(ctx context.Context, input Command, next State, current
 	if err != nil {
 		return err
 	}
-	keep := false
-	defer func() {
-		if !keep {
-			os.RemoveAll(work)
-		}
-	}()
+	defer os.RemoveAll(work)
 	if input.Target == "app" {
-		keep, err = b.updateApp(ctx, work, install, next.AppPreview)
-		return err
+		return b.updateApp(ctx, work, install, next.AppPreview)
 	}
 	client, err := corefetch.New(corefetch.Options{Platform: "windows", Arch: "amd64", Direct: next.Direct, Preview: next.Preview})
 	if err != nil {
@@ -143,7 +143,7 @@ func (b *Backend) update(ctx context.Context, input Command, next State, current
 	}
 	defer body.Close()
 	result, installErr := service.Upload(ctx, winservice.Request{
-		Operation: winservice.InstallCore, Version: asset.Version, Config: candidate.data,
+		Operation: winservice.InstallCore, Version: asset.Version, Config: candidate.data, Direct: next.Direct, Preview: next.Preview,
 	}, body, asset.Size)
 	if old != nil && int(result.Status.PID) != old.pid {
 		if result.Status.PID == 0 {
@@ -184,6 +184,15 @@ func (b *Backend) checkAppInBackground() {
 	if !eligible {
 		return
 	}
+	b.setUpdate("app", "checking", "", "", 0)
+	defer func() {
+		b.mu.Lock()
+		checking := b.updates["app"]["state"] == "checking"
+		b.mu.Unlock()
+		if checking {
+			b.setUpdate("app", "idle", "", "", 0)
+		}
+	}()
 	work, err := os.MkdirTemp(b.dir, "update-")
 	if err != nil {
 		return
@@ -192,6 +201,10 @@ func (b *Backend) checkAppInBackground() {
 	ctx, cancel := context.WithTimeout(b.context, 8*time.Second)
 	defer cancel()
 	release, err := fetchWindowsRelease(ctx, work, preview)
+	if errors.Is(err, apprelease.ErrOlderRelease) {
+		b.setUpdate("app", "latest", version, "", 0)
+		return
+	}
 	if err != nil {
 		log.Printf("automatic application update check: %v", err)
 		return
@@ -201,7 +214,7 @@ func (b *Backend) checkAppInBackground() {
 	}
 	defer b.action.Unlock()
 	b.mu.Lock()
-	eligible = b.state.AppPreview == preview && b.updates["app"]["state"] == "idle"
+	eligible = b.state.AppPreview == preview && b.updates["app"]["state"] == "checking"
 	b.mu.Unlock()
 	if !eligible {
 		return
@@ -213,40 +226,55 @@ func (b *Backend) checkAppInBackground() {
 	}
 }
 
-func (b *Backend) updateApp(ctx context.Context, work string, install, preview bool) (bool, error) {
+func (b *Backend) updateApp(ctx context.Context, work string, install, preview bool) error {
 	release, err := fetchWindowsRelease(ctx, work, preview)
+	if errors.Is(err, apprelease.ErrOlderRelease) && !install {
+		b.setUpdate("app", "latest", version, "", 0)
+		return nil
+	}
 	if err != nil {
-		return false, err
+		return err
 	}
 	if apprelease.Compare(release.Version, version) <= 0 {
 		b.setUpdate("app", "latest", release.Version, "", 0)
-		return false, nil
+		return nil
 	}
 	if !install {
 		b.setUpdate("app", "available", release.Version, release.Notes, 0)
-		return false, nil
+		return nil
 	}
 	name := filepath.Join(work, release.Asset)
 	if err := release.Download(ctx, name, b.downloadReporter("app", release.Version, release.Size)); err != nil {
-		return false, err
+		return err
 	}
 	b.setUpdate("app", "updating", release.Version, "", 100)
+	helper, err := winservice.InstalledHelper()
+	if err != nil {
+		return err
+	}
 	b.action.Lock()
-	defer b.action.Unlock()
 	if err := ctx.Err(); err != nil {
-		return false, err
+		b.action.Unlock()
+		return err
 	}
-	exe, err := os.Executable()
+	process, err := launchElevatedProcess(helper, windows.ComposeCommandLine([]string{"--install-app-update", work}), 0)
+	b.action.Unlock()
 	if err != nil {
-		return false, err
+		return err
 	}
-	process, err := launchElevatedProcess(name, "/S /UPDATE /D="+filepath.Dir(exe), 1)
-	if err != nil {
-		return false, err
+	defer windows.CloseHandle(process)
+	if _, err := windows.WaitForSingleObject(process, windows.INFINITE); err != nil {
+		return err
 	}
-	windows.CloseHandle(process)
-	go b.quit()
-	return true, nil
+	var status uint32
+	if err := windows.GetExitCodeProcess(process, &status); err != nil {
+		return err
+	}
+	if status != 0 {
+		return errors.New("elevated application update failed")
+	}
+	b.setUpdate("app", "success", release.Version, "", 100)
+	return nil
 }
 
 func (b *Backend) removeCore() error {

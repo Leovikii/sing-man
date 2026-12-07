@@ -103,16 +103,8 @@ func configDigest(data []byte) string {
 }
 
 func safeConfig(path string) error {
-	parent := filepath.Dir(path)
-	resolved, err := filepath.EvalSymlinks(parent)
-	if err != nil || resolved != parent {
-		return errors.New("configuration directory is unavailable or symlinked")
-	}
-	for dir := parent; dir != "/"; dir = filepath.Dir(dir) {
-		info, err := os.Stat(dir)
-		if err != nil || !info.IsDir() || info.Mode().Perm()&0o022 != 0 || info.Sys().(*syscall.Stat_t).Uid != 0 {
-			return errors.New("configuration directory must be controlled by root")
-		}
+	if err := safeConfigDirectory(filepath.Dir(path)); err != nil {
+		return err
 	}
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -121,6 +113,20 @@ func safeConfig(path string) error {
 	if err != nil || !info.Mode().IsRegular() || info.Size() > configuration.MaxSize || info.Mode().Perm()&0o022 != 0 ||
 		info.Sys().(*syscall.Stat_t).Uid != 0 {
 		return errors.New("unsafe active configuration file")
+	}
+	return nil
+}
+
+func safeConfigDirectory(dir string) error {
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil || !filepath.IsAbs(dir) || resolved != dir {
+		return errors.New("configuration directory is unavailable or symlinked")
+	}
+	for ; dir != "/"; dir = filepath.Dir(dir) {
+		info, err := os.Stat(dir)
+		if err != nil || !info.IsDir() || info.Mode().Perm()&0o022 != 0 || info.Sys().(*syscall.Stat_t).Uid != 0 {
+			return errors.New("configuration directory must be controlled by root")
+		}
 	}
 	return nil
 }
@@ -372,15 +378,23 @@ func removeActiveConfiguration(ctx context.Context, core platform.Core, before, 
 	if err != nil {
 		return err
 	}
+	undo, boot, err := prepareConfigurationRemoval(core, before, old)
+	if err != nil {
+		return err
+	}
+	return replaceConfiguration(ctx, core, undo, nil, nil, after, boot)
+}
+
+func prepareConfigurationRemoval(core platform.Core, before State, old []byte) (configurationUndo, *configurationBoot, error) {
 	if before.Hash != "" && before.Hash != configDigest(old) {
-		return errors.New("active configuration was modified outside Sing Man")
+		return configurationUndo{}, nil, errors.New("active configuration was modified outside Sing Man")
 	}
 	undo := configurationUndo{Config: core.Config, Content: old, State: before}
 	var boot *configurationBoot
-	if core.Package {
+	if core.Version != "" {
 		boot = &configurationBoot{}
 	}
-	return replaceConfiguration(ctx, core, undo, nil, nil, after, boot)
+	return undo, boot, nil
 }
 
 func replaceConfiguration(ctx context.Context, core platform.Core, undo configurationUndo, data []byte, cache *profileCache, state State, boot *configurationBoot) (result error) {

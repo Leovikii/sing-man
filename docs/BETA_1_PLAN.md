@@ -6,15 +6,21 @@
 
 | 优先级 | 编号 | 任务 | 状态 |
 | --- | --- | --- | --- |
-| P0 | B1-C1 | 简化端口覆盖为通用布尔裁剪（兼容单 UDP 及嵌套规则） | 待开发 |
-| P0 | B1-W2 | Windows 睡眠唤醒与启动无网络自动连接恢复 | 待开发 |
+| P0 | B1-C1 | 简化端口覆盖为通用布尔裁剪（兼容单 UDP 及嵌套规则） | 已完成 |
+| P0 | B1-W2 | Windows 睡眠唤醒与启动无网络自动连接恢复 | 已实现，待 S0 实机验收 |
+| P0 | B1-U1 | 共享前端状态守卫、更新并发锁与安全渲染加固 | 已完成 |
+| P0 | B1-S1 | Linux/OpenWrt 服务端会话安全与生命周期边界修复 | 已完成 |
+| P0 | B1-W3 | Windows 笔记本能耗优化、低频更新与服务稳定性收口 | 已实现，待补齐复审项并实机能耗验收 |
+| P0 | B1-S2 | 复审回归与跨平台边界收口 | 待补齐复审项 |
+| P1 | B1-C2 | 共享更新安全、Windows 下载加速策略对齐与服务细节加固 | 已完成 |
+| P1 | B1-U2 | WebUI 登录与首次设密页视觉及异常态优化 | 已完成 |
 | P1 | B1-R1 | 三平台安装、原位升级与发布验收 | 待验收 |
 | — | B1-W1 | Windows 内核服务兼容 Dashboard 模板目录写法 | 无限期推迟 |
 
 ### B1-C1 简化端口覆盖规则
 
 - **背景**　旧版 [端口覆盖](../internal/configuration/ports.go) 强绑定 `DR`/`BR` 标签、必须同时含 TCP+UDP 分支及固定 `or` 嵌套层级；新版 sing-box 1.14 模板移除 TCP 端口白名单、仅保留 UDP（非 `443/8443`）且外层嵌套 `!clash_mode=global` 或使用独立顶层规则后，端口覆盖无法激活。
-- **拟议处理**　改为按出站类型（`direct` / Windows `bridge`）与 `action: bypass` 过滤目标规则，递归裁剪未取反 `logical and` 中的取反端口门控叶节点（`network` 为 `tcp`/`udp` + `invert: true` 的非空 `port` 列表 + 可选 `!clash_mode=global`），按布尔逻辑移除空分支并展平单分支 `or`。不再硬编码标签名或固定分支数，实现时同步更新 [开发规范](DEVELOPMENT.md#不限端口覆盖)。
+- **实现**　按出站类型（`direct` / Windows `bridge`）识别目标规则，接受省略动作、`route` 和 `bypass`。递归裁剪未取反 `logical and` 中的端口旁路组合（`network` 为 `tcp`/`udp`、`invert: true` 的非空 `port` 列表及可选 `!clash_mode=global`），移除空分支并展平单分支 `or`。保留地域和私网等其他匹配。 [开发规范](DEVELOPMENT.md#不限端口覆盖)
 - **验收**　单元测试覆盖新版 `win` / `linux`（嵌套 `!clash_mode=global` + 单 UDP）、`momo`（顶层独立规则）以及旧版 TCP+UDP 模板回归，并验证非直连出站、非取反端口规则和 Linux 拒绝 Windows 桥接模板等负例。
 
 ### B1-W1 Windows Dashboard 模板兼容性（无限期推迟）
@@ -33,8 +39,8 @@
   3. **GUI 缺少独立电源与路由唤醒**：[会话窗口](../cmd/gui/session_windows.go) 仅监听关机/注销消息，不监听 `WM_POWERBROADCAST`；服务未连接或待机断管时 GUI 收不到 `resume`，即使收到 `resume` 也只刷新 Dashboard，不触发自动连接恢复。
 - **设计方案（性能与续航优先，零周期轮询）**
   1. **服务侧区分 RPC 响应与异步通知（保核、防待机唤醒）**：
-     - 异步通知（`logs`、`suspend`、`resume`、`coreExited`）采用尽力投递：写超时（`net.Error.Timeout()`）时**禁止关闭控制管道**，仅丢弃本次通知并置位待补发标记（待收到下一次 GUI RPC 或恢复事件时合并补发一次 `logs` / 状态同步）；仅在真实断管（如 `ERROR_BROKEN_PIPE`）或 `watchPeer` 检测到 GUI 进程退出时才清理内核与系统代理。
-     - 收到 `PBT_APMSUSPEND`（事件 4）时暂停向管道推送 `logs`，直到收到 `PBT_APMRESUMEAUTOMATIC`（事件 18）或下一次 RPC 到达时恢复并补发一次 `logs`，避免待机期间无效唤醒管道与 CPU。
+     - 异步通知（`logs`、`suspend`、`resume`、`coreExited`）以一条命名管道消息写入完整 IPC 帧。未写入数据即超时时保留控制管道，等下一次 GUI RPC 或恢复事件再合并补发日志与状态变化。真实断管或 `watchPeer` 检测到 GUI 进程退出时仍清理内核与系统代理。
+     - B1-W2 初版暂停并补发 `logs`；B1-W3 已移除内核日志转发，异步状态通知继续沿用完整帧、超时保留管道与恢复补发的规则。
      - 命名管道输出缓冲适当放大（如 8 KiB），保持无周期性定时器。
   2. **GUI 侧复用现有窗口监听电源唤醒（0 额外线程/内存）**：
      - 复用 [会话窗口](../cmd/gui/session_windows.go) 已有的 `GetMessageW` 线程处理 `WM_POWERBROADCAST`（`PBT_APMRESUMEAUTOMATIC` / `PBT_APMRESUMESUSPEND`），唤醒后刷新 Dashboard 并在处于可恢复的自动连接状态时触发一次防抖恢复检查。
@@ -44,7 +50,75 @@
      - 一旦内核启动成功、进入 `standby`、或用户执行任何手动操作（启动/停止/切换配置/关闭自动连接），立即调用 `CancelMibChangeNotify2` 注销监听。同一路由环境下探测失败不循环重试，防止无外网局域网或强制门户反复探测耗电。
 - **验收**
   - 单元测试覆盖：服务侧异步事件写超时不断管且不杀内核、待机暂停与恢复补发日志、真实对端退出仍清理内核；GUI 侧断网启动 -> 路由就绪事件触发自动连接、用户手动停止后立即取消监听、相同网络失败不循环重试。
+  - **审计补丁**　唤醒后通过短时 `Status` 确认内核是否在线，超时保留控制管道并继续接收迟到回复。唤醒后的恢复窗口内，确认目标内核退出或控制管道断开后仅安排一次自动恢复。手动操作同步清除挂起任务并使用代际标识，旧任务退出时只清除自己的状态。 [唤醒探测](../cmd/gui/automatic_windows.go) · [控制客户端](../internal/winservice/client_windows.go)
   - 物理机验收（Modern Standby 笔记本）：运行中合盖待机并断网唤醒，确认 `sing-box` 不被服务误杀且无误报 `error`；断网冷启动或断网唤醒后恢复 Wi-Fi，确认无需手动干预即可自动连接；核对空闲期服务私有工作集 ≤ 10 MB、CPU 接近 0%、无周期性定时器唤醒。[Windows 验收基线](DEVELOPMENT.md#windows)
+
+### B1-U1 共享前端状态守卫、更新并发锁与安全渲染加固
+
+- **问题来源**　Beta 1 全面审计。
+- **修复项**
+  1. **不可启动状态电源开关保护（High）**：[ServiceHostWindow.tsx](../ui/src/ui/ServiceHostWindow.tsx) 的 `powerBusy` 未包含 `!canStart && status !== 'running'`，导致 `recoveryFailed`、`coreMissing`、`configMissing`、`kernelServiceUnavailable` 状态下仍可点击顶栏电源开关；同时 [core_windows.go](../cmd/gui/core_windows.go) 的 `coreAction` 在校验前无条件清空 `b.status`，会直接抹除 `recoveryFailed`（系统代理恢复失败）状态。需在前端禁用开关并在 Windows 后端拒绝 `recoveryFailed` 下的启动/重启且校验后再清状态。
+  2. **异步更新检查并发锁（Medium）**：Windows 端 `checkUpdate` 立即返回 `state: "checking"` 并在后台持有 `b.download` 锁，但前端 `installing` 未计入 `checking`，并发操作会触发后端互斥报错。需在 `ServiceHostWindow.tsx` 将 `checking` 纳入更新忙碌状态。
+  3. **面板与更新说明纵深防御（Medium）**：[ServiceShell.tsx](../ui/src/ui/ServiceShell.tsx) 的 `DashboardFrame` 在渲染 `sandbox="allow-scripts allow-same-origin ..."` 的 iframe 前校验 URL 协议为 `http:`/`https:` 且与管理端不同源；[UpdateAction.tsx](../ui/src/ui/UpdateAction.tsx) 与 [changelog.ts](../ui/src/ui/changelog.ts) 对未签名的远程 Release Notes 增加 DOM 级白名单净化，并在 `window.open` 前二次校验协议。
+  4. **异步队列与契约细节（Medium / Low）**：[useAppearance.ts](../ui/src/ui/useAppearance.ts) 异步保存队列增加卸载与 `store` 切换守卫；补齐 `ServiceHostWindow.tsx` 配置覆盖区 `ipv6Override !== undefined` 守卫、`browserOnly` 路径传递，以及 `takeUpdateRollback`、`LoopbackSettings.save` 与 `cmd/cli/frontend/src/client.ts` 轮询定时器的中止清理。
+- **验收**　前端 `tsc --noEmit` 与 `pnpm test` 覆盖不可启动状态开关禁用、`recoveryFailed` 保护及更新检查锁定。
+
+### B1-S1 Linux/OpenWrt 服务端会话安全与生命周期边界修复
+
+- **问题来源**　Beta 1 全面审计。
+- **修复项**
+  1. **WebUI 登出同步撤销 Dashboard 会话（Medium）**：[http.go](../internal/server/http.go) 的 `POST /api/v1/logout` 仅清除 `sing-man-session`，未撤销 [session.go](../internal/dashboard/session.go) 中的 `sing-man-dashboard` 服务端令牌与浏览器 Cookie（12 小时内仍可操作代理面板）。需新增 `Revoke` 并在登出时同步撤销与清除。
+  2. **独立二进制删除生效配置同步关自启（Medium）**：[configuration.go](../internal/manager/configuration.go) 的 `removeActiveConfiguration` 仅在 `core.Package` 为真时关闭自启，导致独立二进制模式下删配置后重启反复拉起无配置的 `sing-box`。需改为只要 `core.Version != ""` 即统一关闭自启。
+  3. **WebUI 切换回滚脱离已取消上下文（Medium）**：[initialize.go](../cmd/cli/initialize.go) 的 `configureWebUITo` 回滚路径复用外部 `ctx`，中断时回滚会因 `context.Canceled` 失败。需改用 `context.WithoutCancel(ctx)` 并附带独立超时。
+  4. **OpenWrt 内核卸载与重装边界（Medium）**：[core_update.go](../internal/manager/core_update.go) 卸载内核后回写保留配置前未重建可能被 `apk del` 删除的配置目录（`/etc/sing-box`）；卸载保留配置后重装内核因 `config != nil` 跳过 `state.Boot` 恢复分支。需回写前 `os.MkdirAll` 并将自启恢复条件移出 `config == nil` 分支。
+  5. **低危稳定性与边界收敛（Low）**：`preferences.json` 读写（`manager.go` / `tui_pages.go`）加 `manager.Lock()`；`platform.go` 解析 `/etc/os-release` 前先 `strings.TrimSpace`；`setupCredentials` 透传 worker 静态校验错误；`updates.go` 异步更新等锁增加超时及已消亡 `"updating"` 任务恢复；`WorkerListener` 显式收紧父目录权限 `0750`；OpenWrt 卸载脚本修改 `/etc/shadow` 后确保权限 `0600`。
+- **验收**　Linux `go test -race ./...` 与 `go vet ./...` 通过，新增单元测试覆盖登出撤销 Dashboard Cookie、独立二进制删配置关自启及 OpenWrt 卸载重建配置目录与重装恢复自启。
+
+### B1-W3 Windows 笔记本能耗优化、低频更新与服务稳定性收口
+
+- **背景**　全面复审与笔记本能耗专项审计发现：托盘常驻跑代理流量时，日志每 `150ms` 经管道推送并复用 `b.notify()`，持续触发服务读盘 `core/version`、GUI 同步与 `Shell_NotifyIconW` 唤醒 `explorer.exe`；窗口可见时 Dashboard `ready` 态每 `15s` 做双端全量 TCP 表扫描；日志切片头部前移造成高频重分配；`requestConsoleStop` 的异步 `CTRL_C_EVENT` 与 `defer` 反注册存在误杀服务自身的竞态。
+- **最佳性能方案与修复项**
+  1. **移除内核日志转发**：Windows GUI 的「日志」页只记录 Sing Man 程序自身的启停、配置应用、更新失败、代理恢复等事件，复用现有日志界面。sing-box 运行日志从嵌入的 Dashboard 查看。同步删除 Windows 管道的 `Logs` RPC、`logs` 事件与增量读取、供转发使用的 256 KiB 缓冲、GUI 的内核日志副本，以及对应的合并与补拉逻辑。程序日志按事件刷新界面，独立于托盘刷新。 [服务端](../internal/winservice/engine_windows.go) · [GUI](../cmd/gui/service_windows.go)
+  2. **保留必要诊断与面板状态**：服务侧继续读取子进程输出，仅保留有界的当前内核启动诊断和 Dashboard 下载状态。复用现有下载状态判定，将状态按内核会话保存，只在状态变化时通知 GUI，重连时通过状态快照同步。GUI 继续显示等待、下载、失败和就绪，内核输出留在服务侧。Dashboard 的原生日志通道照常运行。 [启动诊断](../internal/winservice/engine_windows.go) · [面板状态](../internal/dashboard/dashboard.go)
+  3. **Tooltip 去重与版本缓存**：[main_windows.go](../cmd/gui/main_windows.go) 仅在提示文字变化时调用 `tray.SetTooltip`。[engine_windows.go](../internal/winservice/engine_windows.go) 在服务启动时读取一次 `installedVersion`，在内核安装、卸载或回滚后更新缓存，状态 RPC 直接使用缓存。
+  4. **Dashboard 低频保底与内存回收**：[dashboard_windows.go](../cmd/gui/dashboard_windows.go) 将 `ready` 态探测周期由 `15s` 放宽至 `60s`，唤醒、窗口恢复和重试仍即时触发，`dashboard.Probe` 使用 GUI 生命周期上下文。程序日志保留有界内存队列。[install_windows.go](../internal/winservice/install_windows.go) 在大包解压安装结束后调用一次 `debug.FreeOSMemory()`，实测服务私有工作集是否达到 ≤ 10 MB。
+  5. **控制台停止与 RPC 超时**：[process_windows.go](../internal/winservice/process_windows.go) 使用短命的隐藏辅助进程附加到目标内核的私有控制台并发送 `CTRL+C`，主服务留在目标控制台之外。温和停止失败时沿用 Job Object 终止内核。[client_windows.go](../internal/winservice/client_windows.go) 仅在已发出的只读请求持续占用通道、超过独立的硬超时后才断开。普通排队超时返回调用者，进行中的安装和配置检查继续执行。唤醒状态探测的短超时继续保留会话并接收迟到回复。
+- **验收**　Windows 原生回归覆盖 GUI 日志只含 Sing Man 事件、代理流量不触发内核日志 IPC、原有启动诊断与 Dashboard 状态和原生日志仍可用、温和停止与超时回退、只读请求硬超时与正常慢操作排队。物理机用相同代理流量对比托盘、最小化和窗口可见三态的跨进程唤醒及服务私有工作集，核对空闲与稳态 ≤ 10 MB，并回归 B1-W2 的睡眠唤醒。
+- **复审补齐项**
+  1. **停止和重启超时保留运行状态（Medium）**：[core_windows.go](../cmd/gui/core_windows.go) 区分服务确认退出和 RPC 未获回应。排队超时或退出未确认时保留运行状态、Dashboard 和系统代理，管道断开由原有清理流程处理。重启失败且服务确认原内核已退出时回滚原配置。
+  2. **低危边角（Low）**：[service_windows.go](../internal/winservice/service_windows.go) 在握手响应前清除先前的暂停状态，握手后即可发送待处理事件。[engine_windows.go](../internal/winservice/engine_windows.go) 的启动和配置检查诊断共用 750 字节上限，按 UTF-8 字符边界截取。
+
+### B1-S2 复审回归与跨平台边界收口
+
+- **背景**　Beta 1 修复复审检出的新引入回归与残余防御性边界项。
+- **修复项**
+  1. **`PanelHandler` `MaxBytesReader` 回归（Medium）**：[http.go](../internal/server/http.go) 第 220 行将 `r.Body` 改为 `request.Body`，修复 `PanelRequest` 返回副本后 chunked 面板请求绕过请求体上限的问题。
+  2. **登出撤销的会话期限与容量（Medium）**：[http.go](../internal/server/http.go) 与 [session.go](../internal/dashboard/session.go) 使用有界的内存会话表，按登录 ID 跟踪最近一次签发的有效期。续期与登出使用同一份会话状态，登出立即删除当前登录并撤销其 Dashboard 链接、Cookie 和活动连接。先裁剪过期会话，容量仍满时暂拒新登录；有效会话继续使用。WebUI 进程重启后需重新登录。
+  3. **防御性边界小修（Low）**：[core_update.go](../internal/manager/core_update.go) 的 `recoverCore` 独立二进制回滚前重建配置父目录、`reinstalledCoreBoot` 仅在 `hasConfig` 为真时恢复自启；[client.ts](../cmd/cli/frontend/src/client.ts) 异步 job 结束后检查 `signal.aborted`；[useAppearance.ts](../ui/src/ui/useAppearance.ts) 切换 `store` 读失败时重置 `desired`/`saved`；[corefetch/release.go](../internal/corefetch/release.go) 显式拦截空 Hostname；[shell/common/release.sh](../shell/common/release.sh) 补 `--max-redirs 5` 并同步重建 `shell/downloads/install-sing-man.sh`；[main.go](../cmd/cli/main.go) 与 [updates.go](../internal/manager/updates.go) 回滚上下文统一超时与脱离取消。
+- **验收**　Linux `go test -race ./...`、`go vet ./...`、前端 `pnpm test` 及 Shell 脚本产物比对与验签回归全部通过。补测分块面板请求体限额、生效续期与登出的并发、容量耗尽和过期释放、重启后旧会话失效。
+- **复审补齐项**
+  1. **配置父目录缺失时继续回滚（Medium）**：[core_update.go](../internal/manager/core_update.go) 在卸载和回滚时共用配置恢复逻辑。路径安全且无备份时跳过缺失目录。有备份时先校验现存祖先目录，再创建缺失目录并校验配置路径后写入。
+  2. **低危边角（Low）**：[shell/build.sh](../shell/build.sh) 复用发布的版本校验并拒绝多行版本号。[release_test.go](../internal/corefetch/release_test.go) 覆盖重定向目标主机名为空的情形。
+
+### B1-C2 共享更新安全、Windows 下载加速策略对齐与服务细节加固
+
+- **问题来源**　Beta 1 全面审计。
+- **修复项**
+  1. **Windows 内核下载加速策略对齐（Medium）**：[install_windows.go](../internal/winservice/install_windows.go) 硬编码 `Direct: true` 直连 `api.github.com` 校验摘要，与 GUI 默认开启 `gh-proxy`（[update_windows.go](../cmd/gui/update_windows.go)）存在冲突，受限网络下即使开启加速也会安装失败。需明确并统一受限网络策略或文档/错误提示（注：`corefetch` 开启 `gh-proxy` 时元数据与包同源属于 [开发规范](DEVELOPMENT.md#内核下载与更新) 已记录的已知权衡，持续追踪）。
+  2. **Windows 应用更新提权 TOCTOU 收敛（Medium）**：[update_windows.go](../cmd/gui/update_windows.go) 在普通用户可写目录校验安装包后先等 `b.action.Lock()` 再 `runas` 提权执行，存在同用户进程替换窗口。需优先交由受保护服务目录暂存，或先持锁校验并收紧文件共享写权限。
+  3. **共享更新防降级与防内网重定向（Medium）**：[apprelease/release.go](../internal/apprelease/release.go) 的 `Fetch` 补齐使用 `current` 的防降级校验及 `!Preview` 拒绝预发行校验；[corefetch/release.go](../internal/corefetch/release.go) 与 `apprelease` 重定向复用公网 IP 校验拦截内网/环回 SSRF，并拒绝内嵌凭据。
+  4. **低危兼容与 Windows 服务细节（Low）**：[ports.go](../internal/configuration/ports.go) 的 `isPortGate` 兼容单端口标量 `uint16`；[engine_windows.go](../internal/winservice/engine_windows.go) 记录异常退出代理恢复错误并确保 WinINet 刷新；[process_windows.go](../internal/winservice/process_windows.go) 清除匿名管道读端继承标志并对称注销 `SetConsoleCtrlHandler`；[dashboard_windows.go](../cmd/gui/dashboard_windows.go) 本地 PID 校验增加进程创建时间防 PID 复用；[uwp_windows.go](../cmd/gui/uwp_windows.go) 跳过单个 `ERROR_ACCESS_DENIED` 子键并记录超时残留进程；[shell/build.sh](../shell/build.sh) 与 [shell/common/release.sh](../shell/common/release.sh) 补齐引号、单行 manifest 与防八进制 `size` 校验。
+- **验收**　Windows 与 Linux Go 单元测试覆盖防降级、内网重定向拦截、单端口标量规则与服务边界用例，Shell 脚本重新构建并与 `shell/downloads/install-sing-man.sh` 保持一致。
+
+### B1-U2 WebUI 登录与首次设密页视觉及异常态优化
+
+- **范围**　登录页实现位于 [main.tsx](../cmd/cli/frontend/src/main.tsx) 与 [sign-in.css](../cmd/cli/frontend/src/sign-in.css)。[共享词表](../ui/src/ui/translations.ts) 增加「显示密码」和「隐藏密码」两条，显隐复用 [共享图标按钮](../ui/src/ui/Button.tsx)。复用现有设计令牌与 Fluent UI 公开组件。
+- **优化项**
+  1. **品牌锚点与标题层级**：卡片顶部放置 `24×24` 品牌图标（复用 [sing-man.svg](../ui/src/assets/sing-man.svg)）与页面级标题（`--ui-title-size` / `--ui-title-line`，即 `20/28`、`font-weight: 600`），不添加冗余副标题。
+  2. **浮面层次与留白**：居中卡片宽度调整为 `min(100%, 380px)`，内距改用 `var(--ui-dialog-padding)`（宽窗 `24px`、窄屏 `16px`），背景使用 `var(--colorNeutralBackground1)` 并在 `@media (forced-colors: none)` 下增加 `box-shadow: var(--shadow8)`，卡片入场复用 `250ms cubic-bezier(0,0,0,1)` 上浮淡入（尊重 `prefers-reduced-motion`）。
+  3. **操作重心与密码显隐**：登录、首次设密和连接失败卡片的主按钮采用通栏样式。密码输入框通过 Fluent `<Input contentAfter={...} />` 和共享图标按钮提供显隐切换，图标与本地化可访问名称随状态更新。
+  4. **状态瑕疵修复**：连接失败提示与「重试」按钮收进居中卡片内，避免在 `100dvh` 网格中被上下撑开；首次设密的确认密码字段补齐 `validationState={confirmation && confirmation !== password ? 'error' : 'none'}`。
+- **验收**　`pnpm build:webui` 与 `pnpm test` 通过；在宽窗/窄屏及浅色/深色/高对比度主题下核对登录、首次设密与连接失败三态排版、密码显隐与无障碍名称。
 
 ### B1-R1 发布验收
 

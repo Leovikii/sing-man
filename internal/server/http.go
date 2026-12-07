@@ -43,8 +43,10 @@ func (web *Web) Handler() http.Handler {
 	routes.HandleFunc("GET /api/v1/identity", web.identity)
 	routes.HandleFunc("POST /api/v1/login", web.login)
 	routes.HandleFunc("POST /api/v1/setup", web.setupCredentials)
-	routes.HandleFunc("POST /api/v1/logout", func(w http.ResponseWriter, _ *http.Request) {
+	routes.HandleFunc("POST /api/v1/logout", func(w http.ResponseWriter, r *http.Request) {
+		_, _, id := web.currentSite().session(r)
 		http.SetCookie(w, &http.Cookie{Name: cookieName, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: -1})
+		web.panelSessions.Revoke(w, id)
 		writeJSON(w, map[string]bool{"authenticated": false})
 	})
 	routes.HandleFunc("GET /api/v1/health", web.health)
@@ -132,7 +134,8 @@ func httpDestination(authority string) (host, port string) {
 }
 
 func (web *Web) connectDashboard(w http.ResponseWriter, r *http.Request) {
-	if !web.currentSite().authorized(r) {
+	_, _, id := web.currentSite().session(r)
+	if id == "" {
 		http.Error(w, "sign-in required", http.StatusUnauthorized)
 		return
 	}
@@ -146,7 +149,12 @@ func (web *Web) connectDashboard(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	location := url.URL{Scheme: "http", Host: net.JoinHostPort(host, web.PanelPort), Path: web.panelSessions.Link(strings.ToLower(host)), RawQuery: url.Values{"path": {path}}.Encode()}
+	link := web.panelSessions.LinkFor(strings.ToLower(host), id)
+	if link == "" {
+		http.Error(w, "sign-in required", http.StatusUnauthorized)
+		return
+	}
+	location := url.URL{Scheme: "http", Host: net.JoinHostPort(host, web.PanelPort), Path: link, RawQuery: url.Values{"path": {path}}.Encode()}
 	writeJSON(w, map[string]string{"url": location.String()})
 }
 
@@ -190,7 +198,9 @@ func (web *Web) PanelHandler() http.Handler {
 		if (path == "/dashboard/" || path == "/ui/") && web.panelSessions.Connect(w, r, scope, path, false) {
 			return
 		}
-		if !web.panelSessions.Authorized(r, scope) || !(dashboard.AllowedPath("/dashboard/", r.Method, r.URL.Path) || dashboard.AllowedPath("/ui/", r.Method, r.URL.Path)) {
+		request, release, allowed := web.panelSessions.PanelRequest(r, scope)
+		defer release()
+		if !allowed || !(dashboard.AllowedPath("/dashboard/", r.Method, r.URL.Path) || dashboard.AllowedPath("/ui/", r.Method, r.URL.Path)) {
 			http.NotFound(w, r)
 			return
 		}
@@ -207,14 +217,15 @@ func (web *Web) PanelHandler() http.Handler {
 				http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
 				return
 			}
-			r.Body = http.MaxBytesReader(w, r.Body, MaxRequestBody)
+			request.Body = http.MaxBytesReader(w, request.Body, MaxRequestBody)
 		}
-		proxy.ServeHTTP(w, r)
+		proxy.ServeHTTP(w, request)
 	})
 }
 
 func (web *Web) identity(w http.ResponseWriter, r *http.Request) {
-	web.writeIdentity(w, web.currentSite().authorized(r))
+	_, _, id := web.currentSite().session(r)
+	web.writeIdentity(w, web.panelSessions.Active(id))
 }
 
 func (web *Web) writeIdentity(w http.ResponseWriter, authenticated bool) {
@@ -264,8 +275,7 @@ func (web *Web) login(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid credentials", http.StatusUnauthorized)
 		return
 	}
-	setSessionCookie(w, site, form.Remember)
-	web.writeIdentity(w, true)
+	web.startSession(w, site, form.Remember)
 }
 
 func (web *Web) setupCredentials(w http.ResponseWriter, r *http.Request) {
@@ -292,6 +302,11 @@ func (web *Web) setupCredentials(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer reply.Body.Close()
+	if reply.StatusCode == http.StatusBadRequest {
+		w.WriteHeader(reply.StatusCode)
+		io.Copy(w, io.LimitReader(reply.Body, 1024))
+		return
+	}
 	if reply.StatusCode != http.StatusOK && reply.StatusCode != http.StatusConflict {
 		w.WriteHeader(reply.StatusCode)
 		return
@@ -306,17 +321,25 @@ func (web *Web) setupCredentials(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, ErrCredentialsExist.Error(), http.StatusConflict)
 		return
 	}
-	setSessionCookie(w, site, form.Remember)
-	web.writeIdentity(w, true)
+	web.startSession(w, site, form.Remember)
 }
 
-func setSessionCookie(w http.ResponseWriter, site Site, remember bool) {
+func (web *Web) startSession(w http.ResponseWriter, site Site, remember bool) {
 	lifetime := sessionDuration
 	if remember {
 		lifetime = rememberedSession
 	}
-	expiry := time.Now().Add(lifetime)
-	cookie := &http.Cookie{Name: cookieName, Value: site.sessionToken(expiry, remember), Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode}
+	expiry, id := time.Now().Add(lifetime).Truncate(time.Second), newSessionID()
+	if !web.panelSessions.Register(id, expiry) {
+		http.Error(w, "too many active sessions", http.StatusTooManyRequests)
+		return
+	}
+	setSessionCookie(w, site, remember, id, expiry)
+	web.writeIdentity(w, true)
+}
+
+func setSessionCookie(w http.ResponseWriter, site Site, remember bool, id string, expiry time.Time) {
+	cookie := &http.Cookie{Name: cookieName, Value: site.signSession(expiry, remember, id), Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode}
 	if remember {
 		cookie.Expires = expiry
 	}
@@ -403,8 +426,8 @@ func (web *Web) worker(r *http.Request, method, path string, body io.Reader) (*h
 
 func (web *Web) forward(w http.ResponseWriter, r *http.Request) {
 	site := web.currentSite()
-	expires, remembered := site.session(r)
-	if expires.IsZero() {
+	expires, remembered, id := site.session(r)
+	if !web.panelSessions.Active(id) {
 		http.Error(w, "sign-in required", http.StatusUnauthorized)
 		return
 	}
@@ -418,7 +441,10 @@ func (web *Web) forward(w http.ResponseWriter, r *http.Request) {
 	}
 	defer reply.Body.Close()
 	if remembered && r.Method != http.MethodGet && reply.StatusCode < 300 && reply.Header.Get("X-Sing-Man-Background") == "" && time.Until(expires) < rememberedSession-24*time.Hour {
-		setSessionCookie(w, site, true)
+		expiry := time.Now().Add(rememberedSession).Truncate(time.Second)
+		if web.panelSessions.Renew(id, expiry) {
+			setSessionCookie(w, site, true, id, expiry)
+		}
 	}
 	w.Header().Set("Content-Type", reply.Header.Get("Content-Type"))
 	w.WriteHeader(reply.StatusCode)

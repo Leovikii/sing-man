@@ -77,7 +77,8 @@ func TestSessionWindowRestoresProxyOnlyOnConfirmedEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	ended := make(chan error, 1)
-	stop, err := watchSessionEnd(func() { ended <- backend.endSession() })
+	resumed := make(chan struct{}, 2)
+	stop, err := watchSessionEnd(func() { ended <- backend.endSession() }, func() { resumed <- struct{}{} })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,6 +90,16 @@ func TestSessionWindowRestoresProxyOnlyOnConfirmedEnd(t *testing.T) {
 		t.Fatalf("find hidden session window: %v", err)
 	}
 	send := user.NewProc("SendMessageW")
+	for _, event := range []uintptr{18, 7} {
+		if accept, _, _ := send.Call(hwnd, 0x0218, event, 0); accept != 1 {
+			t.Fatalf("session window did not handle power resume %d", event)
+		}
+		select {
+		case <-resumed:
+		default:
+			t.Fatalf("power resume %d did not trigger its callback", event)
+		}
+	}
 	if accept, _, _ := send.Call(hwnd, 0x0011, 0, 0); accept != 1 {
 		t.Fatal("session window rejected WM_QUERYENDSESSION")
 	}
@@ -118,6 +129,15 @@ func TestSessionWindowRestoresProxyOnlyOnConfirmedEnd(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(backend.dir, "proxy.json")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("proxy backup was not removed: %v", err)
+	}
+}
+
+func TestCoreActionPreservesProxyRecoveryFailure(t *testing.T) {
+	b := &Backend{status: "recoveryFailed"}
+	for _, action := range []string{"start", "restart"} {
+		if err := b.coreAction(t.Context(), action); err == nil || b.status != "recoveryFailed" {
+			t.Fatalf("%s crossed recovery failure: %v, %s", action, err, b.status)
+		}
 	}
 }
 
@@ -287,6 +307,8 @@ func TestDesktopLocalProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(b.shutdown)
+	// Local profile persistence is independent of the host's installed service.
+	b.coreVersion = ""
 	raw := "{\n  \"inbounds\": [],\n  \"outbounds\": [{ \"type\": \"direct\" }]\n}\n"
 	input := Command{Kind: "saveProfile", Name: "Local profile", Content: raw, RequestID: "baf0f1d1-5555-4000-8000-000000000001"}
 	for range 2 {
@@ -305,6 +327,17 @@ func TestDesktopLocalProfile(t *testing.T) {
 	candidate, err := prepareProfile(next.state.Profiles[0], false)
 	if err != nil || !bytes.Contains(candidate, []byte("sing-man-dashboard")) {
 		t.Fatalf("desktop panel was not added with optional overrides off: %s %v", candidate, err)
+	}
+}
+
+func TestProgramLogDoesNotRefreshTray(t *testing.T) {
+	refreshes := 0
+	b := &Backend{refreshTray: func() { refreshes++ }}
+	for range 305 {
+		b.recordAppLog("INFO", "Sing Man applied a configuration.")
+	}
+	if len(b.logs) != 300 || b.logs[0]["sequence"] != uint64(6) || refreshes != 0 {
+		t.Fatalf("program events retained = %d, tray refreshes = %d", len(b.logs), refreshes)
 	}
 }
 

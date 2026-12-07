@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -19,6 +18,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Leovikii/sing-man/internal/configuration"
 )
 
 const releaseRepository = "https://github.com/Leovikii/sing-man/releases/download/"
@@ -96,7 +97,7 @@ func comparePart(left, right string) int {
 	}
 }
 
-func releaseClient(extra []byte) (*http.Client, error) {
+func releaseClient(extra []byte, privateSource *url.URL) (*http.Client, error) {
 	roots, err := x509.SystemCertPool()
 	if err != nil {
 		return nil, err
@@ -106,13 +107,22 @@ func releaseClient(extra []byte) (*http.Client, error) {
 	}
 	return &http.Client{
 		Transport: &http.Transport{
-			TLSClientConfig:       &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
-			DialContext:           (&net.Dialer{Timeout: 8 * time.Second}).DialContext,
+			TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
+			DialContext: configuration.PublicDialer(func(host, port string) bool {
+				if privateSource == nil || !strings.EqualFold(host, privateSource.Hostname()) {
+					return false
+				}
+				expected := privateSource.Port()
+				if expected == "" {
+					expected = "443"
+				}
+				return port == expected
+			}),
 			TLSHandshakeTimeout:   8 * time.Second,
 			ResponseHeaderTimeout: 15 * time.Second,
 		},
 		CheckRedirect: func(request *http.Request, via []*http.Request) error {
-			if request.URL.Scheme != "https" || len(via) >= 6 {
+			if request.URL.Scheme != "https" || request.URL.Hostname() == "" || request.URL.User != nil || len(via) >= 6 {
 				return errors.New("release redirect rejected")
 			}
 			return nil
@@ -124,6 +134,9 @@ func releaseRead(ctx context.Context, client *http.Client, address string, limit
 	request, err := http.NewRequestWithContext(ctx, "GET", address, nil)
 	if err != nil {
 		return err
+	}
+	if request.URL.Scheme != "https" || request.URL.Hostname() == "" || request.URL.User != nil {
+		return errors.New("invalid HTTPS release request")
 	}
 	request.Header.Set("User-Agent", "Sing-Man")
 	response, err := client.Do(request)
@@ -235,6 +248,8 @@ func releaseBase(ctx context.Context, client *http.Client, expected, mirror stri
 	return prefix + releaseRepository + best.Tag + "/", strings.TrimSpace(best.Body), nil
 }
 
+var ErrOlderRelease = errors.New("signed release is older than the installed version")
+
 func Fetch(ctx context.Context, target Target, current, expected, mirror, directory string) (Release, error) {
 	ctx, cancel := context.WithTimeout(ctx, 70*time.Second)
 	defer cancel()
@@ -244,7 +259,11 @@ func Fetch(ctx context.Context, target Target, current, expected, mirror, direct
 	if expected != "" && !ValidVersion(expected) {
 		return Release{}, errors.New("invalid release version")
 	}
-	client, err := releaseClient(target.ExtraCA)
+	var source *url.URL
+	if target.Source != nil && mirror == "" && validUpdateMirror(*target.Source) {
+		source, _ = url.Parse(*target.Source)
+	}
+	client, err := releaseClient(target.ExtraCA, source)
 	if err != nil {
 		return Release{}, err
 	}
@@ -286,6 +305,12 @@ func Fetch(ctx context.Context, target Target, current, expected, mirror, direct
 	record := Release{Manifest: manifest, Base: base, Notes: notes, client: client}
 	if (expected != "" && record.Version != expected) || (tag != "" && tag != "v"+record.Version) {
 		return Release{}, errors.New("unexpected signed release version")
+	}
+	if !target.Preview && strings.Contains(record.Version, "-") {
+		return Release{}, errors.New("signed release is a prerelease")
+	}
+	if ValidVersion(current) && Compare(record.Version, current) < 0 {
+		return Release{}, ErrOlderRelease
 	}
 	return record, nil
 }

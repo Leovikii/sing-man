@@ -281,8 +281,11 @@ func (wait *Wait) Progress(pid int, now time.Time, result map[string]any) map[st
 }
 
 func Probe(ctx context.Context, client *http.Client, endpoint Endpoint, pid int, logs []string) map[string]any {
+	return ProbePrepared(ctx, client, endpoint, pid, Preparing(endpoint, pid, logs))
+}
+
+func ProbePrepared(ctx context.Context, client *http.Client, endpoint Endpoint, pid int, progress map[string]any) map[string]any {
 	unavailable := map[string]any{"state": "unavailable", "canOpenInBrowser": false}
-	progress := Preparing(endpoint, pid, logs)
 	if progress["reason"] == "download" {
 		return progress
 	}
@@ -322,26 +325,65 @@ func Preparing(endpoint Endpoint, pid int, logs []string) map[string]any {
 		return map[string]any{"state": "pending"}
 	}
 	pidPrefix := fmt.Sprintf("sing-box[%d]: ", pid)
-	servicePrefix := "service/api[" + endpoint.LogTag + "]: "
-	if endpoint.Path == "/ui/" {
-		servicePrefix = "clash-api: "
-	}
 	for i := len(logs) - 1; i >= 0; i-- {
 		_, message, current := strings.Cut(logs[i], pidPrefix)
-		_, event, native := strings.Cut(message, servicePrefix)
-		if !current || !native {
-			continue
-		}
-		switch {
-		case strings.HasPrefix(event, "updating dashboard from URL: "), strings.HasPrefix(event, "downloading external ui using outbound/"):
-			return map[string]any{"state": "downloading"}
-		case strings.HasPrefix(event, "update dashboard: "), strings.HasPrefix(event, "download external ui error: "):
-			return map[string]any{"state": "unavailable", "canOpenInBrowser": false, "reason": "download"}
-		case event == "dashboard: updated":
-			return map[string]any{"state": "pending"}
+		if key, state := DownloadEvent(message); current && key == DownloadKey(endpoint) {
+			return DownloadPreparation(state)
 		}
 	}
 	return map[string]any{"state": "pending"}
+}
+
+type DownloadState string
+
+const (
+	DownloadPending DownloadState = ""
+	Downloading     DownloadState = "downloading"
+	DownloadFailed  DownloadState = "failed"
+)
+
+func DownloadKey(endpoint Endpoint) string {
+	if endpoint.LogTag == "" {
+		return ""
+	}
+	if endpoint.Path == "/ui/" {
+		return "clash-api"
+	}
+	return "service/api[" + endpoint.LogTag + "]"
+}
+
+// DownloadEvent classifies panel lifecycle messages without retaining log text.
+func DownloadEvent(line string) (string, DownloadState) {
+	key, event, ok := strings.Cut(line, "service/api[")
+	if ok {
+		key, event, ok = strings.Cut(event, "]: ")
+		key = "service/api[" + key + "]"
+	} else {
+		_, event, ok = strings.Cut(line, "clash-api: ")
+		key = "clash-api"
+	}
+	if ok {
+		switch {
+		case strings.HasPrefix(event, "updating dashboard from URL: "), strings.HasPrefix(event, "downloading external ui using outbound/"):
+			return key, Downloading
+		case strings.HasPrefix(event, "update dashboard: "), strings.HasPrefix(event, "download external ui error: "):
+			return key, DownloadFailed
+		case event == "dashboard: updated":
+			return key, DownloadPending
+		}
+	}
+	return "", DownloadPending
+}
+
+func DownloadPreparation(state DownloadState) map[string]any {
+	switch state {
+	case Downloading:
+		return map[string]any{"state": "downloading"}
+	case DownloadFailed:
+		return map[string]any{"state": "unavailable", "canOpenInBrowser": false, "reason": "download"}
+	default:
+		return map[string]any{"state": "pending"}
+	}
 }
 
 func dashboardAPIReady(ctx context.Context, client *http.Client, endpoint Endpoint) bool {

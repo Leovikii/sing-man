@@ -81,11 +81,12 @@ func TestManagementSetupAndPasswordChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	expiry := time.Now().Add(time.Hour)
-	before := site.token(expiry)
+	const id = "0123456789012345678901"
+	before := site.signSession(expiry, false, id)
 	if err := site.SetCredentials(Credentials{Username: "admin", Password: "another-example-password"}); err != nil {
 		t.Fatal(err)
 	}
-	if site.Bind != bind || len(site.Names) != 2 || site.token(expiry) == before {
+	if site.Bind != bind || len(site.Names) != 2 || site.signSession(expiry, false, id) == before {
 		t.Fatal("password reset changed listener settings or retained existing session")
 	}
 	_, port, err := net.SplitHostPort(bind)

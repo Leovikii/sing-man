@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -67,7 +68,7 @@ func uwpApps(ctx context.Context) ([]UWPApp, error) {
 			continue
 		}
 		app, err := registry.OpenKey(key, sid, registry.QUERY_VALUE)
-		if errors.Is(err, registry.ErrNotExist) {
+		if errors.Is(err, registry.ErrNotExist) || errors.Is(err, windows.ERROR_ACCESS_DENIED) {
 			continue
 		}
 		if err != nil {
@@ -235,6 +236,10 @@ func runElevatedAndWait(path, args string) error {
 	}
 	defer windows.CloseHandle(process)
 	if state, err := windows.WaitForSingleObject(process, 65000); err != nil || state != windows.WAIT_OBJECT_0 {
+		if state == uint32(windows.WAIT_TIMEOUT) {
+			pid, _ := windows.GetProcessId(process)
+			log.Printf("UWP helper PID %d did not exit within 65 seconds", pid)
+		}
 		return errors.New("could not confirm the UWP loopback change")
 	}
 	var code uint32

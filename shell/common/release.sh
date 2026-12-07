@@ -3,8 +3,8 @@ DEFAULT_MIRROR='https://gh-proxy.org'
 
 die() { printf '%s\n' "$*" >&2; exit 1; }
 download() {
-    http_status=$(curl -fsL --proto '=https' --proto-redir '=https' --connect-timeout 8 \
-        --max-time "$3" --max-filesize "$4" -w '%{http_code}' -o "$2" "$1")
+    http_status=$(curl -fsL --max-redirs 5 --proto '=https' --proto-redir '=https' --connect-timeout 8 \
+        --max-time "$3" --max-filesize "$4" -w '%{http_code}' -o "$2" -- "$1")
 }
 
 valid_version() {
@@ -41,10 +41,11 @@ verify_manifest() {
 }
 
 read_manifest() {
+    [ "$(awk 'END { print NR }' "$1")" = 1 ] || return 1
     read -r release target name digest size extra < "$1" || return 1
     [ -z "$extra" ] && [ "$target" = "$2" ] || return 1
     [ -z "$version" ] || [ "$release" = "$version" ] || return 1
-    case "$size" in *[!0-9]*|'') return 1 ;; esac
+    case "$size" in 0*|*[!0-9]*|'') return 1 ;; esac
     case "$digest" in *[!a-f0-9]*|'') return 1 ;; esac
     [ "${#digest}" = 64 ]
 }

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Checkbox, Input, Spinner } from '@fluentui/react-components'
 import { Button } from './Button'
 import type { FrontendHost, LoopbackApp, LoopbackChange } from './host'
@@ -33,6 +33,7 @@ function LoopbackDialog({ client, open, close }: {
   const [readFailed, setReadFailed] = useState(false)
   const [saveFailed, setSaveFailed] = useState(false)
   const [search, setSearch] = useState('')
+  const epoch = useRef(0)
   const visibleApps = useMemo(() => {
     const query = search.trim().toLocaleLowerCase()
     return (apps ?? []).filter(app => `${app.name} ${app.packageName ?? ''}`.toLocaleLowerCase().includes(query))
@@ -41,18 +42,19 @@ function LoopbackDialog({ client, open, close }: {
 
   useEffect(() => {
     if (!open) return
-    let active = true
+    const current = ++epoch.current
+    setSaving(false)
     setApps(undefined)
     setSelection({})
     setReadFailed(false)
     setSaveFailed(false)
     setSearch('')
     client.read().then(value => {
-      if (active) setApps(value)
+      if (epoch.current === current) setApps(value)
     }, () => {
-      if (active) setReadFailed(true)
+      if (epoch.current === current) setReadFailed(true)
     })
-    return () => { active = false }
+    return () => { epoch.current++ }
   }, [client, open, revision])
 
   const changes: LoopbackChange[] = (apps ?? []).flatMap(app => {
@@ -64,15 +66,16 @@ function LoopbackDialog({ client, open, close }: {
   }
   const selectVisible = (exempt: boolean) => setSelection(previous => ({ ...previous, ...Object.fromEntries(visibleApps.map(app => [app.sid, exempt])) }))
   const save = async () => {
+    const current = epoch.current
     setSaving(true)
     setSaveFailed(false)
     try {
       await client.save(changes)
-      close()
+      if (epoch.current === current) close()
     } catch {
-      setSaveFailed(true)
+      if (epoch.current === current) setSaveFailed(true)
     } finally {
-      setSaving(false)
+      if (epoch.current === current) setSaving(false)
     }
   }
 

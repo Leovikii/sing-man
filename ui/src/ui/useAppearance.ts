@@ -21,41 +21,48 @@ export function useAppearance(store: PreferenceStore, systemLocale?: Locale, ini
   const [error, setError] = useState('')
   const desired = useRef(preferences)
   const saved = useRef(preferences)
+  const fallback = useRef(initial)
   const writes = useRef(Promise.resolve())
+  const epoch = useRef(0)
   const systemDark = useSystemDark()
   const { themeMode: theme, colorScheme: scheme, language } = preferences
   const locale = useDisplayLanguage(language, systemLocale)
   const dark = theme === 'dark' || (theme === 'system' && systemDark)
 
   useEffect(() => {
-    let active = true
+    const current = ++epoch.current
+    writes.current = Promise.resolve()
     setReady(false)
     void store.read().then(value => {
-      if (!active) return
+      if (epoch.current !== current) return
       desired.current = saved.current = value
       setPreferences(value)
       setReady(true)
       setError('')
     }).catch(() => {
-      if (!active) return
+      if (epoch.current !== current) return
+      desired.current = saved.current = fallback.current
+      setPreferences(fallback.current)
       setReady(true)
       setError('Could not load appearance settings')
     })
-    return () => { active = false }
+    return () => { epoch.current++ }
   }, [store])
 
   const save = useCallback((change: Partial<AppearancePreferences>) => {
     if (!ready) return
+    const current = epoch.current
     const next = { ...desired.current, ...change }
     desired.current = next
     setPreferences(next)
     setError('')
     writes.current = writes.current.then(async () => {
+      if (epoch.current !== current) return
       try {
         await store.save(next)
-        saved.current = next
+        if (epoch.current === current) saved.current = next
       } catch {
-        if (desired.current !== next) return
+        if (epoch.current !== current || desired.current !== next) return
         desired.current = saved.current
         setPreferences(saved.current)
         setError('Could not save appearance settings')

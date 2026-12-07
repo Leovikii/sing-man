@@ -521,7 +521,9 @@ func changeSiteTo(ctx context.Context, change func(*server.Site) error, allowUni
 		if rollback := store.Replace(file, previous); rollback != nil {
 			return errors.Join(err, rollback)
 		}
-		return errors.Join(err, startWebUI(context.WithoutCancel(ctx), "restart"))
+		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), 45*time.Second)
+		defer cancel()
+		return errors.Join(err, startWebUI(rollback, "restart"))
 	}
 	return printSiteURLTo(out, site)
 }
@@ -666,6 +668,10 @@ func worker() error {
 	routes.HandleFunc("POST /setup-credentials", func(w http.ResponseWriter, r *http.Request) {
 		credentials, ok := server.ReadCredentials(w, r)
 		if !ok {
+			return
+		}
+		if err := server.ValidateCredentials(credentials); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		lock, err := manager.Lock()

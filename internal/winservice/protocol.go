@@ -7,12 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+
+	"github.com/Leovikii/sing-man/internal/dashboard"
 )
 
 const (
 	Name     = "sing-man-service"
 	Pipe     = `\\.\pipe\sing-man-service`
-	Protocol = 1
+	Protocol = 2
 	maxFrame = 8 << 20
 )
 
@@ -25,7 +27,6 @@ const (
 	Start           Operation = "start"
 	Stop            Operation = "stop"
 	Restart         Operation = "restart"
-	Logs            Operation = "logs"
 	VerifyListener  Operation = "verifyListener"
 	SyncProxyBackup Operation = "syncProxyBackup"
 	InstallCore     Operation = "installCore"
@@ -46,29 +47,32 @@ type Request struct {
 	Listener  string          `json:"listener,omitempty"`
 	Proxy     *ProxyBackup    `json:"proxy,omitempty"`
 	Version   string          `json:"version,omitempty"`
+	Direct    bool            `json:"direct,omitempty"`
+	Preview   bool            `json:"preview,omitempty"`
 	Mode      string          `json:"mode,omitempty"`
-	LogAfter  uint64          `json:"logAfter,omitempty"`
-}
-
-type Log struct {
-	Sequence uint64 `json:"sequence"`
-	Text     string `json:"text"`
 }
 
 type Snapshot struct {
-	Version   string `json:"version,omitempty"`
-	PID       uint32 `json:"pid,omitempty"`
-	Mode      string `json:"mode,omitempty"`
-	LastError string `json:"lastError,omitempty"`
+	Version           string                             `json:"version,omitempty"`
+	PID               uint32                             `json:"pid,omitempty"`
+	Created           int64                              `json:"created,omitempty"`
+	Mode              string                             `json:"mode,omitempty"`
+	LastError         string                             `json:"lastError,omitempty"`
+	Dashboard         map[string]dashboard.DownloadState `json:"dashboard,omitempty"`
+	DashboardRevision uint64                             `json:"dashboardRevision,omitempty"`
 }
 
 type Response struct {
 	UploadSize int64    `json:"uploadSize,omitempty"`
 	Error      string   `json:"error,omitempty"`
 	Status     Snapshot `json:"status"`
-	Logs       []Log    `json:"logs,omitempty"`
 	Owned      bool     `json:"owned,omitempty"`
 	Event      string   `json:"event,omitempty"`
+}
+
+// ConfirmsStopped distinguishes a service snapshot from an unanswered call.
+func (r Response) ConfirmsStopped(err error) bool {
+	return r.Status.PID == 0 && (err == nil || r.Error != "")
 }
 
 // A package install follows its request frame with the official archive bytes.
@@ -107,4 +111,18 @@ func WriteFrame(writer io.Writer, value any) error {
 		return io.ErrShortWrite
 	}
 	return err
+}
+
+// A Windows message-mode pipe can cancel an event without leaving its length
+// header in the stream. Submit the full frame in one write.
+func writeEventFrame(writer io.Writer, response Response) (int, int, error) {
+	data, err := json.Marshal(response)
+	if err != nil {
+		return 0, 0, err
+	}
+	frame := make([]byte, 4, 4+len(data))
+	binary.LittleEndian.PutUint32(frame, uint32(len(data)))
+	frame = append(frame, data...)
+	n, err := writer.Write(frame)
+	return n, len(frame), err
 }

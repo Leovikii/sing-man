@@ -3,6 +3,8 @@ import managementChinese from '../../management.zh-Hans.json'
 
 const chinese: Readonly<Record<string, string>> = {
   "Admin password": "管理密码",
+  "Show password": "显示密码",
+  "Hide password": "隐藏密码",
   "Administrator username": "管理员账号",
   "Set up administrator credentials": "设置管理员账号与密码",
   "Confirm password": "确认密码",
