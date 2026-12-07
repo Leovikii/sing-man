@@ -1,6 +1,7 @@
 package winservice
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -15,6 +16,17 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+func TestMain(m *testing.M) {
+	if len(os.Args) == 3 && os.Args[1] == "--interrupt-core" {
+		if err := InterruptPrivateConsole(os.Args[2]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	os.Exit(m.Run())
+}
+
 func TestManagedProcessStopsThroughPrivateConsole(t *testing.T) {
 	if os.Getenv("SING_MAN_TEST_NO_CONSOLE") != "1" {
 		command := exec.Command(os.Args[0], "-test.run=^TestManagedProcessStopsThroughPrivateConsole$")
@@ -25,14 +37,24 @@ func TestManagedProcessStopsThroughPrivateConsole(t *testing.T) {
 		}
 		return
 	}
+	t.Run("graceful", func(t *testing.T) { checkPrivateConsoleStop(t, "TestPrivateConsoleChild", true) })
+	t.Run("forced", func(t *testing.T) { checkPrivateConsoleStop(t, "TestUnresponsivePrivateConsoleChild", false) })
+}
+
+func checkPrivateConsoleStop(t *testing.T, child string, graceful bool) {
+	t.Helper()
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	ready := make(chan struct{}, 1)
-	p, err := startProcess(exe, t.TempDir(), []string{"-test.run=^TestPrivateConsoleChild$"}, true, func(line string) {
-		if line == "private console ready" {
+	var interrupted bool
+	p, err := startProcess(exe, t.TempDir(), []string{"-test.run=^" + child + "$"}, true, func(line []byte) {
+		if bytes.Equal(line, []byte("private console ready")) {
 			ready <- struct{}{}
+		}
+		if bytes.Equal(line, []byte("private console interrupted")) {
+			interrupted = true
 		}
 	})
 	if err != nil {
@@ -47,12 +69,21 @@ func TestManagedProcessStopsThroughPrivateConsole(t *testing.T) {
 	if err := p.stopAndWait(); err != nil {
 		t.Fatal(err)
 	}
-	if p.waitErr != nil || p.exitCode != 0 {
-		t.Fatalf("expected a graceful kernel exit, got %d (%v)", p.exitCode, p.waitErr)
+	if p.waitErr != nil || interrupted != graceful || graceful && p.exitCode != 0 {
+		t.Fatalf("graceful = %t, interrupt handled = %t, exit status %d (%v)", graceful, interrupted, p.exitCode, p.waitErr)
 	}
 }
 
 func TestPrivateConsoleChild(t *testing.T) {
+	privateConsoleChild(t, true)
+}
+
+func TestUnresponsivePrivateConsoleChild(t *testing.T) {
+	privateConsoleChild(t, false)
+}
+
+func privateConsoleChild(t *testing.T, graceful bool) {
+	t.Helper()
 	if os.Getenv("SING_MAN_TEST_NO_CONSOLE") != "1" {
 		t.Skip("private console fixture")
 	}
@@ -60,8 +91,14 @@ func TestPrivateConsoleChild(t *testing.T) {
 	signal.Notify(interrupt, os.Interrupt)
 	defer signal.Stop(interrupt)
 	fmt.Println("private console ready")
+	if !graceful {
+		// Stay alive even when the helper delivers the signal.
+		time.Sleep(12 * time.Second)
+		t.Fatal("job object did not stop the process")
+	}
 	select {
 	case <-interrupt:
+		fmt.Println("private console interrupted")
 	case <-time.After(12 * time.Second):
 		t.Fatal("did not receive the shutdown interrupt")
 	}
@@ -91,7 +128,7 @@ func TestPeerWaitReceivesProcessExit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := startProcess(filepath.Join(system, "ping.exe"), system, []string{"-n", "10", "127.0.0.1"}, false, func(string) {})
+	p, err := startProcess(filepath.Join(system, "ping.exe"), system, []string{"-n", "10", "127.0.0.1"}, false, func([]byte) {})
 	if err != nil {
 		t.Fatal(err)
 	}

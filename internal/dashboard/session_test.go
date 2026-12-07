@@ -4,16 +4,46 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 )
 
+func TestSessionCapacityExpiryAndRevocation(t *testing.T) {
+	var sessions Sessions
+	now := time.Now()
+	for i := range sessionLimit {
+		if !sessions.Register(strconv.Itoa(i), now.Add(time.Hour)) {
+			t.Fatalf("login %d rejected before capacity", i)
+		}
+	}
+	if sessions.Register("extra", now.Add(time.Hour)) || !sessions.Active("0") {
+		t.Fatal("capacity displaced an active login")
+	}
+	sessions.active["0"] = now.Add(-time.Second)
+	if !sessions.Register("extra", now.Add(time.Hour)) || sessions.Active("0") {
+		t.Fatal("expired login did not release capacity")
+	}
+	renewing := make(chan struct{})
+	go func() {
+		defer close(renewing)
+		for range 10 {
+			sessions.Renew("extra", now.Add(2*time.Hour))
+		}
+	}()
+	sessions.Revoke(httptest.NewRecorder(), "extra")
+	<-renewing
+	if sessions.Active("extra") || sessions.Renew("extra", now.Add(2*time.Hour)) || sessions.LinkFor("host", "extra") != "" {
+		t.Fatal("renewal or dashboard link resurrected a revoked login")
+	}
+}
+
 func TestPanelLinksExpireAndCookiesFollowCoreSession(t *testing.T) {
 	var sessions Sessions
 	expired := sessions.Link("core-a")
-	sessions.links[strings.TrimPrefix(expired, "/connect/")] = grant{"core-a", time.Now().Add(-time.Second)}
+	sessions.links[strings.TrimPrefix(expired, "/connect/")] = grant{scope: "core-a", expires: time.Now().Add(-time.Second)}
 	for _, test := range []struct{ path, scope string }{{expired, "core-a"}, {sessions.Link("core-a"), "core-b"}} {
 		response := httptest.NewRecorder()
 		if !sessions.Connect(response, httptest.NewRequest(http.MethodGet, test.path, nil), test.scope, "/ui/", true) || response.Code != http.StatusNotFound {

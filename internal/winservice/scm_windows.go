@@ -63,16 +63,23 @@ func StopService(ctx context.Context) error {
 	}
 }
 
+func InstalledHelper() (string, error) {
+	programFiles, err := windows.KnownFolderPath(windows.FOLDERID_ProgramFilesX64, 0)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(programFiles, "Sing Man", "sing-man-service.exe"), nil
+}
+
 func Register() error {
 	binary, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	programFiles, err := windows.KnownFolderPath(windows.FOLDERID_ProgramFilesX64, 0)
+	expected, err := InstalledHelper()
 	if err != nil {
 		return err
 	}
-	expected := filepath.Join(programFiles, "Sing Man", "sing-man-service.exe")
 	if !strings.EqualFold(binary, expected) {
 		return fmt.Errorf("service must be registered from %s", expected)
 	}

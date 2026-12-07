@@ -6,16 +6,37 @@
   background: var(--colorNeutralBackground2);
 }
 
-.server-sign-in > .settings-card { inline-size: min(100%, 360px); }
+.server-sign-in > .server-sign-in-card {
+  display: grid;
+  gap: var(--ui-section-gap);
+  inline-size: min(100%, 380px);
+  padding: var(--ui-dialog-padding);
+  background: var(--colorNeutralBackground1);
+}
+
+@media (forced-colors: none) {
+  .server-sign-in > .server-sign-in-card { box-shadow: var(--shadow8); }
+}
+
+.server-sign-in-heading { display: flex; align-items: center; gap: var(--ui-gap); }
+.server-sign-in-heading img { flex: none; }
+.server-sign-in-heading h1 {
+  margin: 0;
+  font-size: var(--ui-title-size);
+  line-height: var(--ui-title-line);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
 
 .server-sign-in-form {
   display: grid;
   gap: var(--ui-section-gap);
 }
 
-.server-sign-in-form button { justify-self: end; }
+.server-sign-in-form p { margin: 0; }
+.server-sign-in-action { inline-size: 100%; }
 .server-signed-in { overflow: clip; }
 @media (prefers-reduced-motion: no-preference) {
-  .server-signed-in .app-shell { animation: server-enter 250ms cubic-bezier(0, 0, 0, 1); }
+  .server-signed-in .app-shell, .server-sign-in-card { animation: server-enter 250ms cubic-bezier(0, 0, 0, 1); }
 }
 @keyframes server-enter { from { opacity: 0; transform: translateY(16px); } }

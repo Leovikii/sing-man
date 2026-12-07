@@ -7,11 +7,28 @@ import (
 	"time"
 
 	"github.com/Leovikii/sing-man/internal/winservice"
+	"golang.org/x/sys/windows"
 )
 
 func main() {
 	if len(os.Args) == 1 {
 		if err := winservice.Run(); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if len(os.Args) == 3 && os.Args[1] == "--install-app-update" {
+		if err := installApplicationUpdate(os.Args[2]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if len(os.Args) == 3 && os.Args[1] == "--interrupt-core" {
+		token, err := windows.GetCurrentProcessToken().GetTokenUser()
+		if err != nil || !token.User.Sid.IsWellKnown(windows.WinLocalSystemSid) {
+			log.Fatal("console helper requires the kernel service identity")
+		}
+		if err := winservice.InterruptPrivateConsole(os.Args[2]); err != nil {
 			log.Fatal(err)
 		}
 		return

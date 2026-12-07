@@ -28,6 +28,21 @@ async function connectDashboard(path: string) {
   return url
 }
 
+function waitForJob(signal: AbortSignal) {
+  return new Promise<void>((resolve, reject) => {
+    const stop = () => {
+      window.clearTimeout(timer)
+      reject(signal.reason)
+    }
+    const timer = window.setTimeout(() => {
+      signal.removeEventListener('abort', stop)
+      resolve()
+    }, 1000)
+    if (signal.aborted) stop()
+    else signal.addEventListener('abort', stop, { once: true })
+  })
+}
+
 export function makeHost(identity: Identity): FrontendHost {
   let awaitingUpdate = false
   let dashboardWaitSince: number | undefined
@@ -92,10 +107,11 @@ export function makeHost(identity: Identity): FrontendHost {
           const job = await request<{ state: string; error?: string }>(`jobs/${encodeURIComponent(result.jobId)}`, { signal })
           if (job.state !== 'updating') {
             const snapshot = await request<HostSnapshot>('snapshot', { signal })
+            signal.throwIfAborted()
             if (job.error) snapshot.notice = { intent: 'error', message: { text: job.error } }
             return track(snapshot)
           }
-          await new Promise(resolve => window.setTimeout(resolve, 1000))
+          await waitForJob(signal)
         }
         throw signal.reason
       } catch (error) {

@@ -4,6 +4,7 @@ import { Button, IconButton } from './Button'
 import { Delete16Regular } from '@fluentui/react-icons'
 import { hostMessage, type FrontendHost, type HostCommand } from './host'
 import { ConfigPortOverride, ServiceDashboard, ServiceWindow, ServiceStatusNotice, serviceStatusContent, serviceStatusLabel, type ServiceIssue, type ServiceStatus, type SettingsTab } from './ServiceShell'
+import { powerActionState, updateLocksActions } from './serviceStatus'
 import { ConfigurationPage, ConfigurationDialog, useConfigurationDialog, useProfileUpdate } from './ProfileConfiguration'
 import { ApplicationSettings, StartupSettings } from './ApplicationSettings'
 import { SettingsRow, SettingsSwitch } from './SettingsLayout'
@@ -88,8 +89,7 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
   const busy = status === 'loading' || status === 'unavailable' || Boolean(pending)
   const portPending = pending?.kind === 'mode' && (pending.value === 'config' || pending.value === 'all')
   const pendingMode = pending?.kind === 'mode' && !portPending ? pending.value : undefined
-  const canStart = status === 'stopped' || status === 'standby' || status === 'error' || status === 'networkTimeout' || status === 'detecting' || status === 'networkUnverified'
-  const powerBusy = busy && !(pending?.kind === 'mode' && canStart)
+  const { canStart, powerBusy } = powerActionState(status, busy, pending?.kind === 'mode')
   const executeOrThrow = async (command: HostCommand) => {
     if (!await execute(command)) throw new Error(command.kind === 'selectProfile' ? 'Could not switch profile' : 'Operation failed')
   }
@@ -111,16 +111,22 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
   const showInboundSettings = inboundOverride?.editable
   const { autostart, startupDelay, autoConnect, closeAction } = snapshot.settings
   const saveSettings = (settings: typeof snapshot.settings) => void execute({ kind: 'saveSettings', settings })
-  const installing = snapshot.coreRemovalPending || Object.values(snapshot.updates ?? {}).some(update => update.state === 'updating')
+  const updates = Object.values(snapshot.updates ?? {})
+  const installing = snapshot.coreRemovalPending || updates.some(update => update.state === 'updating')
+  const updateBusy = Boolean(snapshot.coreRemovalPending) || updates.some(update => updateLocksActions(update.state))
   const coreUpdate = snapshot.updates?.core
   const appUpdate = snapshot.updates?.app
   const updateTarget = pending?.kind === 'checkUpdate' || pending?.kind === 'installUpdate' ? pending.target : undefined
   const previousUpdate = useRef({ updates: snapshot.updates, target: updateTarget })
   const [updateFailure, setUpdateFailure] = useState('')
+  const rollbackCheck = useRef<{ client: typeof client; result?: Promise<boolean> }>(undefined)
   useEffect(() => {
-    void client.takeUpdateRollback?.().then(rolledBack => {
-      if (rolledBack) setUpdateFailure('The application update failed. The previous version has been restored.')
+    let active = true
+    if (rollbackCheck.current?.client !== client) rollbackCheck.current = { client, result: client.takeUpdateRollback?.() }
+    void rollbackCheck.current.result?.then(rolledBack => {
+      if (active && rolledBack) setUpdateFailure('The application update failed. The previous version has been restored.')
     }).catch(() => undefined)
+    return () => { active = false }
   }, [client])
   useEffect(() => {
     const previous = previousUpdate.current
@@ -140,7 +146,7 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
   const selectedKernelPreview = coreUpdate?.preview ?? false
   const coreOptions = { coreDirect: selectedKernelDirect, corePreview: selectedKernelPreview }
   const installingCore = status === 'coreMissing' && coreUpdate?.state === 'updating'
-  const updatePrompt = useUpdatePrompt(availableAppVersion, installing || serviceControlsOpen || Boolean(pending || configuration.request?.open))
+  const updatePrompt = useUpdatePrompt(availableAppVersion, updateBusy || serviceControlsOpen || Boolean(pending || configuration.request?.open))
   const portOverride = snapshot.portOverride === undefined ? undefined : {
     enabled: snapshot.portOverride, disabled: status === 'unavailable' || installing || Boolean(pending && pending.kind !== 'mode'),
     busy: portPending, error: '', onChange: (enabled: boolean) => void execute({ kind: 'mode', value: enabled ? 'all' : 'config' }),
@@ -161,7 +167,7 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
         : update.state,
       progress: update.progress ?? 0, remoteVersion: update.version ?? '', onUpdate: target === 'app' ? updatePrompt.show : install,
       onRetry: install, onCheck: () => runUpdate(target, 'checkUpdate'),
-      disabled: busy || installing, restartOnSuccess: false,
+      disabled: busy || updateBusy, restartOnSuccess: false,
     } }
   }
   const logLines = useMemo(() => settings === 'logs' ? snapshot.logs.map(log => [
@@ -214,7 +220,7 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
       ? <Button appearance="primary" disabled={powerBusy} onClick={() => void execute({ kind: 'start' })}>{t('Start')}</Button>
       : status === 'configMissing' ? <Button appearance="primary" disabled={busy} onClick={() => setSettings('profiles')}>{t('Open settings')}</Button>
         : status === 'coreMissing' && coreUpdate
-          ? <Button appearance="primary" disabled={busy || installing} onClick={() => runUpdate('core', 'installUpdate')}>
+          ? <Button appearance="primary" disabled={busy || updateBusy} onClick={() => runUpdate('core', 'installUpdate')}>
             {t(coreUpdate.state === 'installError' ? 'Retry download' : 'Download sing-box')}</Button> : undefined
   const persistent = status === 'unavailable' || status === 'kernelServiceUnavailable' || status === 'recoveryFailed' || status === 'error'
   const restartNotice = status === 'running' && inboundOverride?.restartRequired && <ServiceStatusNotice
@@ -252,18 +258,18 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
     tab={settings} onTab={setSettings}
     settingsNotice={statusNotice}
     settingsContent={tab => tab === 'app' ? <ApplicationSettings platform={client.platform === 'windows' ? 'Windows' : client.platform} appVersion={versionInfo('app', snapshot.appVersion ?? client.appVersion)}
-          aboutExtra={appUpdate && <SettingsSwitch label={t('Include prereleases')} aria-label={`${t('Include prereleases')} · Sing Man`} checked={Boolean(appUpdate.preview)} disabled={busy || installing || pending?.kind === 'setUpdatePreview' && pending.target === 'app'}
+          aboutExtra={appUpdate && <SettingsSwitch label={t('Include prereleases')} aria-label={`${t('Include prereleases')} · Sing Man`} checked={Boolean(appUpdate.preview)} disabled={busy || updateBusy || pending?.kind === 'setUpdatePreview' && pending.target === 'app'}
             onChange={(_, data) => void execute({ kind: 'setUpdatePreview', target: 'app', corePreview: data.checked })} />}
           coreVersion={versionInfo('core', snapshot.coreVersion)}
-          coreActions={snapshot.canRemoveCore && <IconButton icon={<Delete16Regular />} label={t('Uninstall sing-box')} disabled={busy || installing}
+          coreActions={snapshot.canRemoveCore && <IconButton icon={<Delete16Regular />} label={t('Uninstall sing-box')} disabled={busy || updateBusy}
             onClick={() => setConfirmRemoveCore(true)} />}
           appearance={{ theme, scheme, language, onTheme, onScheme, onLanguage, disabled: !ready, error }}
           coreControls={<>{autoConnect === undefined && autostart !== undefined && <StartupSettings enabled={autostart} disabled={busy} onChange={autostart => saveSettings({ autostart })}
               delay={startupDelay !== undefined ? { enabled: startupDelay, onChange: startupDelay => saveSettings({ startupDelay }) } : undefined} />}
             {coreUpdate && <>
-              <SettingsSwitch label={t('Include prereleases')} aria-label={`${t('Include prereleases')} · sing-box`} checked={selectedKernelPreview} disabled={busy || installing || pending?.kind === 'setUpdatePreview' && pending.target === 'core'}
+              <SettingsSwitch label={t('Include prereleases')} aria-label={`${t('Include prereleases')} · sing-box`} checked={selectedKernelPreview} disabled={busy || updateBusy || pending?.kind === 'setUpdatePreview' && pending.target === 'core'}
                 onChange={(_, data) => void execute({ kind: 'setUpdatePreview', target: 'core', corePreview: data.checked })} />
-              <SettingsSwitch label={t('Download acceleration')} checked={!selectedKernelDirect} disabled={busy || installing || pending?.kind === 'setCoreDirect'}
+              <SettingsSwitch label={t('Download acceleration')} checked={!selectedKernelDirect} disabled={busy || updateBusy || pending?.kind === 'setCoreDirect'}
                 onChange={(_, data) => void execute({ kind: 'setCoreDirect', coreDirect: !data.checked })} />
             </>}
           </>}
@@ -331,7 +337,7 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
     <ProductDialog open={confirmRemoveCore} onOpenChange={setConfirmRemoveCore} title={t('Uninstall sing-box?')} closeLabel={t('Close')} busy={removingCore}
       footer={<>
         <Button data-initial-focus disabled={removingCore} onClick={() => setConfirmRemoveCore(false)}>{t('Cancel')}</Button>
-        <Button appearance="primary" className="ui-destructive-button" disabled={busy || installing || removingCore} aria-busy={removingCore}
+        <Button appearance="primary" className="ui-destructive-button" disabled={busy || updateBusy || removingCore} aria-busy={removingCore}
           icon={removingCore ? <Spinner size="tiny" aria-hidden="true" /> : undefined} onClick={async () => {
           if (await execute({ kind: 'removeCore' })) setConfirmRemoveCore(false)
         }}>{t('Uninstall sing-box')}</Button>
@@ -340,7 +346,7 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
     </ProductDialog>
     <AppUpdateDialog open={updatePrompt.open} onOpenChange={updatePrompt.setOpen}
       version={snapshot.appVersion ?? client.appVersion} nextVersion={availableAppVersion} notes={snapshot.updates?.app?.notes}
-      disabled={busy || installing || !availableAppVersion}
+      disabled={busy || updateBusy || !availableAppVersion}
       onUpdate={() => { updatePrompt.setOpen(false); setSettings('app'); runUpdate('app', 'installUpdate') }} />
   </ServiceWindow>
 }

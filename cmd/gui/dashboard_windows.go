@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strings"
 	"time"
 
@@ -61,7 +60,7 @@ func (b *Backend) serveDashboard(w http.ResponseWriter, r *http.Request) {
 	b.mu.Lock()
 	process, endpoint := b.core, b.endpoint
 	b.mu.Unlock()
-	if process == nil || endpoint.Address == "" || !winservice.OwnsListener(process.pid, endpoint.Address) {
+	if process == nil || endpoint.Address == "" || !winservice.OwnsListenerInstance(uint32(process.pid), process.created, endpoint.Address) {
 		http.NotFound(w, r)
 		return
 	}
@@ -101,6 +100,8 @@ func (b *Backend) watchDashboard(process *coreProcess, data []byte) {
 	for {
 		for !b.dashboardVisible.Load() {
 			select {
+			case <-b.context.Done():
+				return
 			case <-process.exited:
 				return
 			case <-b.dashboardWake:
@@ -108,12 +109,13 @@ func (b *Backend) watchDashboard(process *coreProcess, data []byte) {
 		}
 		var selected dashboard.Endpoint
 		b.mu.Lock()
-		logs := slices.Clone(process.logs)
+		download := process.dashboardDownload
 		b.mu.Unlock()
-		result := dashboard.Preparing(options[0], pid, logs)
+		result := dashboard.DownloadPreparation(download[dashboard.DownloadKey(options[0])])
 		for _, endpoint := range options {
 			if b.serviceOwnsListener(process, endpoint.Address) {
-				result = dashboard.Probe(context.Background(), client, endpoint, pid, logs)
+				preparation := dashboard.DownloadPreparation(download[dashboard.DownloadKey(endpoint)])
+				result = dashboard.ProbePrepared(b.context, client, endpoint, pid, preparation)
 				selected = endpoint
 				break
 			}
@@ -126,11 +128,14 @@ func (b *Backend) watchDashboard(process *coreProcess, data []byte) {
 			if strings.HasPrefix(result["url"].(string), "http://"+b.panelHost+"/") {
 				result["managed"] = true
 			}
-			delay = 15 * time.Second
+			delay = 60 * time.Second
 		}
 		b.setDashboard(process, selected, result)
 		timer := time.NewTimer(delay)
 		select {
+		case <-b.context.Done():
+			timer.Stop()
+			return
 		case <-process.exited:
 			timer.Stop()
 			return
@@ -142,8 +147,13 @@ func (b *Backend) watchDashboard(process *coreProcess, data []byte) {
 }
 
 func (b *Backend) setDashboardVisible(visible bool) {
-	b.dashboardVisible.Store(visible)
+	if b.dashboardVisible.Swap(visible) == visible {
+		return
+	}
 	b.wakeDashboard()
+	if visible {
+		b.notifyFrontend()
+	}
 }
 
 func (b *Backend) wakeDashboard() {
@@ -161,7 +171,7 @@ func (b *Backend) setDashboard(process *coreProcess, endpoint dashboard.Endpoint
 	}
 	b.mu.Unlock()
 	if changed {
-		b.notify()
+		b.notifyFrontend()
 	}
 }
 
@@ -181,13 +191,13 @@ func (b *Backend) serviceOwnsListener(process *coreProcess, address string) bool
 	b.mu.Lock()
 	client := b.service
 	b.mu.Unlock()
-	if client == nil || !winservice.OwnsListener(process.pid, address) {
+	if client == nil || !winservice.OwnsListenerInstance(uint32(process.pid), process.created, address) {
 		return false
 	}
 	ctx, cancel := context.WithTimeout(b.context, 2*time.Second)
 	defer cancel()
-	result, err := client.Call(ctx, winservice.Request{Operation: winservice.VerifyListener, Listener: address})
-	return err == nil && result.Owned && int(result.Status.PID) == process.pid
+	result, err := client.Observe(ctx, winservice.Request{Operation: winservice.VerifyListener, Listener: address})
+	return err == nil && result.Owned && int(result.Status.PID) == process.pid && result.Status.Created == process.created
 }
 
 func (b *Backend) openDashboard() error {

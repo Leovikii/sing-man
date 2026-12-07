@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -54,7 +55,9 @@ func writeInstalledVersion(file, version string) error {
 		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil)
 }
 
-func (e *engine) installCore(ctx context.Context, version string, config []byte, receive func(int64, io.Writer) error) error {
+func (e *engine) installCore(ctx context.Context, request Request, receive func(int64, io.Writer) error) error {
+	defer e.refreshVersion()
+	version, config := request.Version, request.Config
 	if !apprelease.ValidVersion(version) {
 		return errors.New("invalid sing-box version")
 	}
@@ -62,7 +65,7 @@ func (e *engine) installCore(ctx context.Context, version string, config []byte,
 	if current.Version != "" && corefetch.Compare(version, current.Version) <= 0 {
 		return errors.New("installed sing-box is already at this release or newer")
 	}
-	client, err := corefetch.New(corefetch.Options{Platform: "windows", Arch: "amd64", Direct: true, Preview: true, Version: version})
+	client, err := corefetch.New(corefetch.Options{Platform: "windows", Arch: "amd64", Direct: request.Direct, Preview: request.Preview, Version: version})
 	if err != nil {
 		return err
 	}
@@ -80,6 +83,7 @@ func (e *engine) installCore(ctx context.Context, version string, config []byte,
 	if err := receiveCoreArchive(archive, asset, receive); err != nil {
 		return err
 	}
+	defer debug.FreeOSMemory()
 	extracted := filepath.Join(stage, "core")
 	if err := extractCore(archive, extracted); err != nil {
 		return err
@@ -265,6 +269,7 @@ func renameCore(from, to string) error {
 }
 
 func (e *engine) removeCore() error {
+	defer e.refreshVersion()
 	if err := errors.Join(e.restoreProxy(), e.stop()); err != nil {
 		return err
 	}

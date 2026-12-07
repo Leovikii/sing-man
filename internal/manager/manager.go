@@ -319,6 +319,12 @@ func fileExists(name string) bool {
 }
 
 func (m Manager) readPreferences(w http.ResponseWriter, r *http.Request) {
+	lock, err := Lock()
+	if err != nil {
+		http.Error(w, "preferences unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	defer lock.Close()
 	prefs, err := store.Read[Preferences](filepath.Join(ConfigDir, "preferences.json"))
 	if errors.Is(err, os.ErrNotExist) {
 		prefs, err = m.Defaults, nil
@@ -341,6 +347,12 @@ func (m Manager) savePreferences(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid preferences", http.StatusBadRequest)
 		return
 	}
+	lock, err := Lock()
+	if err != nil {
+		http.Error(w, "preferences unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	defer lock.Close()
 	if err := store.WriteJSON(filepath.Join(ConfigDir, "preferences.json"), prefs); err != nil {
 		http.Error(w, "preferences unavailable", http.StatusServiceUnavailable)
 		return
@@ -422,6 +434,9 @@ func queueCoreRemoval() (string, error) {
 		return "", err
 	}
 	defer lock.Close()
+	if err := reconcileQueuedUpdates(); err != nil {
+		return "", err
+	}
 	if current := readUpdate("remove-core"); current.State == "updating" {
 		return current.ID, nil
 	}

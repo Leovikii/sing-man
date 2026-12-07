@@ -4,7 +4,8 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 output=${1:-"$root/output/shell"}
 version=$(<"$root/shell/installer/VERSION")
-[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ ]]
+source "$root/shell/common/release.sh"
+[[ "$version" != *$'\n'* ]] && valid_version "$version" || exit 1
 mkdir -p "$output"
 installer="$output/install-sing-man.sh"
 {

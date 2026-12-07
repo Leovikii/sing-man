@@ -40,8 +40,11 @@ type tuiSnapshot struct {
 
 func readTUISnapshot(ctx context.Context) tuiSnapshot {
 	var state tuiSnapshot
-	prefs, prefsErr := readPreferences()
-	state.preferences = prefs
+	var prefsErr error
+	if lock, err := manager.Lock(); err == nil {
+		state.preferences, prefsErr = readPreferences()
+		lock.Close()
+	}
 	mode, modeErr := store.Read[manager.CLIMode](manager.CLIModePath)
 	state.initialized, state.web = modeErr == nil, mode.WebUI
 	state.site, state.err = store.Read[server.Site](filepath.Join(manager.ConfigDir, "host.json"))
@@ -428,23 +431,13 @@ func (s *tui) systemRows() []tuiRow {
 		s.selectValue("Language", s.state.preferences.Language,
 			[]string{"system", "en", "zh-Hans"}, []string{"Follow system", "English", "简体中文"}, func(value string) {
 				s.execute("Saving language…", func(context.Context) error {
-					prefs, err := readPreferences()
-					if err != nil {
-						return err
-					}
-					prefs.Language = value
-					return store.WriteJSON(preferencesFile, prefs)
+					return changePreferences(func(prefs *manager.Preferences) { prefs.Language = value })
 				})
 			}),
 		s.selectValue("Color scheme", s.state.preferences.Color,
 			[]string{"pink", "mauve", "blue"}, []string{"Pink", "Purple", "Blue"}, func(value string) {
 				s.execute("Saving color scheme…", func(context.Context) error {
-					prefs, err := readPreferences()
-					if err != nil {
-						return err
-					}
-					prefs.Color = value
-					return store.WriteJSON(preferencesFile, prefs)
+					return changePreferences(func(prefs *manager.Preferences) { prefs.Color = value })
 				})
 			}),
 		s.section("Program management"),

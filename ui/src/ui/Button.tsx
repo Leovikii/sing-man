@@ -1,4 +1,5 @@
 import { Button as FluentButton, mergeClasses, Tooltip, type ButtonProps } from '@fluentui/react-components'
+import { Eye20Regular, EyeOff20Regular } from '@fluentui/react-icons'
 import type { Ref } from 'react'
 
 export function Button({ appearance = 'secondary', className, ...props }: ButtonProps & { ref?: Ref<HTMLButtonElement> }) {
@@ -14,4 +15,13 @@ export function IconButton({ label, description, className, ...props }: Omit<Ext
   return <Tooltip content={description ?? label} relationship={description ? 'description' : 'label'}>
     <Button {...props} className={mergeClasses('ui-icon-button', className)} aria-label={label} />
   </Tooltip>
+}
+
+export function PasswordVisibilityButton({ visible, label, onToggle }: {
+  visible: boolean
+  label: string
+  onToggle(): void
+}) {
+  return <IconButton type="button" appearance="subtle" size="small" label={label}
+    icon={visible ? <EyeOff20Regular /> : <Eye20Regular />} onClick={onToggle} />
 }

@@ -4,7 +4,7 @@ import { Button } from './Button'
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useLanguage } from './LanguageProvider'
 import { ProductDialog } from './ProductDialog'
-import { renderChangelog } from './changelog'
+import { httpURL, renderChangelog } from './changelog'
 
 export type UpdateState = 'idle' | 'checking' | 'available' | 'updating' | 'success' | 'latest' | 'checkError' | 'installError'
 
@@ -65,7 +65,8 @@ export function AppUpdateDialog({ open, onOpenChange, version, nextVersion, note
         const link = (event.target as Element).closest('a')
         if (!link) return
         event.preventDefault()
-        window.open(link.href, '_blank', 'noopener,noreferrer')
+        const url = httpURL(link.getAttribute('href') ?? '')
+        if (url) window.open(url.href, '_blank', 'noopener,noreferrer')
       }} />
     </div> : <p>{t('Release notes unavailable')}</p>}
   </ProductDialog>

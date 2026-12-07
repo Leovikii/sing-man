@@ -18,7 +18,63 @@ import (
 
 	"github.com/Leovikii/sing-man/internal/configuration"
 	"github.com/Leovikii/sing-man/internal/dashboard"
+	"github.com/Leovikii/sing-man/internal/platform"
 )
+
+func TestRemovingActiveConfigDisablesStandaloneCoreBoot(t *testing.T) {
+	config := []byte(`{"route":{}}`)
+	core := platform.Core{Config: "/etc/sing-box/config.json", Version: "1.14.8", Boot: true}
+	undo, boot, err := prepareConfigurationRemoval(core, State{Hash: configDigest(config)}, config)
+	if err != nil || boot == nil || boot.Enabled || !bytes.Equal(undo.Content, config) {
+		t.Fatalf("standalone removal lost its config backup or boot change: %+v, %+v, %v", undo, boot, err)
+	}
+}
+
+func TestRestoreCoreConfigurationAfterPackageRemoval(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("requires a root-owned configuration directory")
+	}
+	root, err := os.MkdirTemp("/run", "sing-man-config-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(root) })
+	dir := filepath.Join(root, "removed-by-package")
+	path := filepath.Join(dir, "nested", "config.json")
+	if err := restoreCoreConfiguration(path, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+		t.Fatalf("empty backup should leave the directory absent: %v", err)
+	}
+	want := []byte(`{"route":{}}`)
+	if err := restoreCoreConfiguration(path, want); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("restored configuration = %q, %v", got, err)
+	}
+	link := filepath.Join(root, "linked")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, content := range [][]byte{nil, want} {
+		if err := restoreCoreConfiguration(filepath.Join(link, "missing", "config.json"), content); err == nil {
+			t.Fatal("rollback accepted a symlinked ancestor")
+		}
+	}
+}
+
+func TestReinstallRestoresRetainedCoreBoot(t *testing.T) {
+	enabled := true
+	state := State{Boot: &enabled, Delayed: true}
+	if boot := reinstalledCoreBoot(&state, true); boot == nil || !boot.Enabled || !boot.Delayed || state.ProfileRequired {
+		t.Fatalf("retained configuration did not restore delayed boot: %+v, %+v", state, boot)
+	}
+	if boot := reinstalledCoreBoot(&state, false); boot != nil || !state.ProfileRequired {
+		t.Fatalf("missing configuration was allowed to boot: %+v, %+v", state, boot)
+	}
+}
 
 func TestStartupDelayUsesObservedBootMode(t *testing.T) {
 	for _, test := range []struct {
@@ -125,8 +181,9 @@ func TestPortTemplate(t *testing.T) {
 		!strings.Contains(string(replaced), `"hijack-dns"`) || !strings.Contains(string(replaced), `"listen_port": 1080`) {
 		t.Fatalf("unexpected generated config: %s", replaced)
 	}
-	if _, err := configuration.WithoutPortLimits([]byte(strings.Replace(linuxTemplate, `"udp"`, `"tcp"`, 1)), false); err == nil {
-		t.Fatal("accepted an incomplete port gate")
+	single := strings.Replace(linuxTemplate, `{"type":"logical","mode":"and","rules":[{"network":"udp"},{"invert":true,"port":[443]}]},`, "", 1)
+	if result, err := configuration.WithoutPortLimits([]byte(single), false); err != nil || strings.Contains(string(result), `"network"`) {
+		t.Fatalf("single TCP gate was not removed: %s, %v", result, err)
 	}
 	if _, err := configuration.WithoutPortLimits([]byte(strings.ReplaceAll(linuxTemplate, `"DR"`, `"\u0044R"`)), false); err != nil {
 		t.Fatalf("escaped route tag was rejected: %v", err)

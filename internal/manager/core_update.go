@@ -285,7 +285,9 @@ func uninstallCoreLocked(ctx context.Context, direct bool) (result error) {
 	}
 	defer func() {
 		if result != nil {
-			result = errors.Join(result, recoverCore(context.WithoutCancel(ctx)))
+			rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+			defer cancel()
+			result = errors.Join(result, recoverCore(rollback))
 		}
 	}()
 	if err := platform.SetBoot(ctx, false, false); err != nil {
@@ -303,7 +305,7 @@ func uninstallCoreLocked(ctx context.Context, direct bool) (result error) {
 	if platform.Installed(ctx, "sing-box") {
 		return errors.New("sing-box is still installed")
 	}
-	if err := restoreFile(core.Config, config); err != nil {
+	if err := restoreCoreConfiguration(core.Config, config); err != nil {
 		return err
 	}
 	state.ProfileRequired = state.needsConfiguration()
@@ -414,7 +416,9 @@ func installCorePackage(ctx context.Context, version string, direct, preview boo
 	}
 	defer func() {
 		if result != nil {
-			result = errors.Join(result, recoverCore(context.WithoutCancel(ctx)))
+			rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+			defer cancel()
+			result = errors.Join(result, recoverCore(rollback))
 		}
 	}()
 	if undo.NewOrigin {
@@ -461,26 +465,29 @@ func installCorePackage(ctx context.Context, version string, direct, preview boo
 		if err != nil || installed.Config != core.Config || installed.WorkDir != core.WorkDir {
 			return errors.New("the new service does not preserve the existing configuration paths")
 		}
+	}
+	if config != nil {
 		installedConfig, err := readConfig(core.Config)
 		if err != nil {
 			return err
 		}
-		if config != nil && configDigest(config) != configDigest(installedConfig) {
+		if configDigest(config) != configDigest(installedConfig) {
 			if err := restoreFile(core.Config, config); err != nil {
 				return err
 			}
 		}
 	}
-	if err := restoreCoreService(ctx, core, undo.Delayed); err != nil {
+	restore, delayed := core, undo.Delayed
+	if core.Version == "" && config == nil {
+		restore.Boot, restore.Running, delayed = false, false, false
+	}
+	if err := restoreCoreService(ctx, restore, delayed); err != nil {
 		return err
 	}
 	state.Managed = true
-	if core.Version == "" && config == nil {
-		state.ProfileRequired = state.Hash == ""
-		if state.Boot == nil {
-			state.Delayed = true
-		} else if *state.Boot && state.Hash != "" {
-			if err := platform.SetBoot(ctx, true, state.Delayed); err != nil {
+	if core.Version == "" {
+		if boot := reinstalledCoreBoot(&state, config != nil); boot != nil {
+			if err := platform.SetBoot(ctx, boot.Enabled, boot.Delayed); err != nil {
 				return err
 			}
 		}
@@ -492,6 +499,19 @@ func installCorePackage(ctx context.Context, version string, direct, preview boo
 		return err
 	}
 	return os.Remove(corePending)
+}
+
+func reinstalledCoreBoot(state *State, hasConfig bool) *configurationBoot {
+	if !hasConfig {
+		state.ProfileRequired = state.Hash == ""
+		if state.Boot == nil {
+			state.Delayed = true
+		}
+	}
+	if hasConfig && state.Boot != nil && *state.Boot {
+		return &configurationBoot{Enabled: true, Delayed: state.Delayed}
+	}
+	return nil
 }
 
 func restoreCoreService(ctx context.Context, core platform.Core, delayed bool) error {
@@ -635,6 +655,39 @@ func nativeRollbackPackage(ctx context.Context, directory string, matches func(s
 	return ""
 }
 
+func restoreCoreConfiguration(path string, content []byte) error {
+	dir := filepath.Dir(path)
+	if !filepath.IsAbs(dir) {
+		return errors.New("configuration directory must be absolute")
+	}
+	ancestor := dir
+	for {
+		_, err := os.Lstat(ancestor)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, os.ErrNotExist) || filepath.Dir(ancestor) == ancestor {
+			return err
+		}
+		ancestor = filepath.Dir(ancestor)
+	}
+	if ancestor != dir {
+		if err := safeConfigDirectory(ancestor); err != nil {
+			return err
+		}
+		if content == nil {
+			return nil
+		}
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+	}
+	if err := safeConfig(path); err != nil {
+		return err
+	}
+	return restoreFile(path, content)
+}
+
 func restoreFile(path string, content []byte) error {
 	if content != nil {
 		return store.Replace(path, content)
@@ -678,10 +731,7 @@ func recoverCore(ctx context.Context) error {
 			}
 		}
 	}
-	if err := safeConfig(undo.Core.Config); err != nil {
-		return err
-	}
-	if err := restoreFile(undo.Core.Config, undo.Config); err != nil {
+	if err := restoreCoreConfiguration(undo.Core.Config, undo.Config); err != nil {
 		return err
 	}
 	if !platform.Debian() {

@@ -31,7 +31,7 @@ export interface ModeControl { label: string; options: readonly Mode[]; requires
 export type DashboardStatus = { state: 'ready'; url: string; session?: number; managed?: boolean; address?: string; canOpenInBrowser?: boolean }
   | { state: 'loading' | 'downloading' }
   | { state: 'disabled' }
-  | { state: 'browserOnly' }
+  | { state: 'browserOnly'; url?: string }
   | { state: 'unavailable'; canOpenInBrowser: boolean; reason?: 'download' | 'api' | 'timeout' | 'unapplied' | 'unconfigured' }
 
 export function hostMessage(message: HostMessage, text: UiText) {

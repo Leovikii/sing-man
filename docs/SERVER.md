@@ -12,7 +12,7 @@ The installation script invokes `sing-man` in an interactive terminal and `sing-
 
 ## WebUI management
 
-The WebUI serves HTTP on `[::]:9091` by default. Sing Man prints the management URL when it enables the WebUI. Open the URL on a trusted management network and create the administrator username and password. Until setup succeeds, any client that can reach the WebUI directly can submit the initial credentials. For Alpha 9, uninstall the old version completely before installing and setting up the WebUI again. To choose a specific address, run `sing-man init --webui=true --bind 192.168.1.1:9091`. [Implementation status](ALPHA_9_PROGRESS.md)
+The WebUI serves HTTP on `[::]:9091` by default. Sing Man prints the management URL when it enables the WebUI. Open the URL on a trusted management network and create the administrator username and password. Until setup succeeds, any client that can reach the WebUI directly can submit the initial credentials. To choose a specific address, run `sing-man init --webui=true --bind 192.168.1.1:9091`.
 
 The TUI **WebUI** tab shows the bind address, port and management URL. Use `sing-man passwd --username NAME` to change the account and password, or `sing-man passwd --reset` to restore browser setup. Both invalidate existing sessions. Automation can initialize credentials with `sing-man init --webui=true --username NAME --password-stdin`. A failed active listener change restores the previous bind.
 
@@ -45,5 +45,4 @@ For private HTTPS subscriptions, authorize the hostname in `/etc/sing-man/subscr
 - Update the application and kernel in the WebUI or from the TUI **System** and **Kernel** tabs. Turn on each product's preview setting to include its prereleases. To install a specific newer signed application release over SSH, run `sing-man update app VERSION` and check `sing-man update-status app`.
 - For SSH recovery, run `sing-man recover-app` to check an interrupted update. Reinstall a verified local package with `sh install-sing-man.sh install --file PACKAGE` if needed.
 - Run `sh install-sing-man.sh uninstall` or `sing-man uninstall` to remove Sing Man and clear its settings, WebUI credentials, caches and recovery files. An active maintenance operation must release its lock before uninstall can proceed. The system sing-box package has its own removal command.
-- For a clean Alpha 9 install, uninstall Alpha 8 and check for leftover data in `/etc/sing-man`, `/var/lib/sing-man` on Debian, or `/usr/lib/sing-man/state` on OpenWrt. Removing those leftovers clears the previous profiles and WebUI credentials.
 - Before an OpenWrt firmware upgrade, use `sysupgrade -l` to check the saved paths. Reinstall Sing Man after reboot and verify the sing-box package and configuration before starting it.

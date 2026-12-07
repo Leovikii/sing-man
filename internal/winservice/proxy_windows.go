@@ -10,6 +10,13 @@ import (
 
 const InternetSettings = `Software\Microsoft\Windows\CurrentVersion\Internet Settings`
 
+var internetOption = windows.NewLazySystemDLL("wininet.dll").NewProc("InternetSetOptionW")
+
+func RefreshProxy() {
+	internetOption.Call(0, 39, 0, 0)
+	internetOption.Call(0, 37, 0, 0)
+}
+
 func ReadProxy(key registry.Key) (ProxyBackup, error) {
 	var snapshot ProxyBackup
 	if value, _, err := key.GetStringValue("ProxyServer"); err == nil {
@@ -58,6 +65,9 @@ func RestoreProxy(root registry.Key, path string, snapshot ProxyBackup) (bool, e
 }
 
 func restorePeerProxy(user *windows.SID, snapshot ProxyBackup) error {
-	_, err := RestoreProxy(registry.USERS, user.String()+`\`+InternetSettings, snapshot)
+	changed, err := RestoreProxy(registry.USERS, user.String()+`\`+InternetSettings, snapshot)
+	if changed {
+		RefreshProxy()
+	}
 	return err
 }

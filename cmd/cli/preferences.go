@@ -8,10 +8,25 @@ import (
 	"strings"
 
 	"github.com/Leovikii/sing-man/internal/manager"
+	"github.com/Leovikii/sing-man/internal/store"
 	shared "github.com/Leovikii/sing-man/ui"
 )
 
 var preferencesFile = filepath.Join(manager.ConfigDir, "preferences.json")
+
+func changePreferences(change func(*manager.Preferences)) error {
+	lock, err := manager.Lock()
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	prefs, err := readPreferences()
+	if err != nil {
+		return err
+	}
+	change(&prefs)
+	return store.WriteJSON(preferencesFile, prefs)
+}
 
 var managementChinese = func() map[string]string {
 	var glossary map[string]string

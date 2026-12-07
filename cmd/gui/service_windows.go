@@ -1,37 +1,29 @@
 package main
 
 import (
-	"context"
-	"fmt"
-	"strings"
 	"time"
 
 	"github.com/Leovikii/sing-man/internal/winservice"
 )
 
 func (b *Backend) watchService(client *winservice.Client) {
-	var sequence uint64
 	for event := range client.Events() {
-		switch event {
-		case "logs":
-			ctx, cancel := context.WithTimeout(b.context, 8*time.Second)
-			result, err := client.Call(ctx, winservice.Request{Operation: winservice.Logs, LogAfter: sequence})
-			cancel()
-			if err == nil && len(result.Logs) != 0 {
-				sequence = result.Logs[len(result.Logs)-1].Sequence
-				b.publishServiceLogs(client, result.Logs)
-			}
+		switch event.Event {
+		case "dashboard":
+			b.updateDashboardDownload(client, event.Status)
 		case "coreExited":
-			b.serviceExited(client, false)
+			b.mu.Lock()
+			process := b.core
+			b.mu.Unlock()
+			b.checkServiceCore(b.context, client, process)
 		case "resume":
-			b.wakeDashboard()
-			b.notify()
+			b.resumeAutomaticConnection()
 		}
 	}
-	b.serviceExited(client, true)
+	b.serviceExited(client, nil, true)
 }
 
-func (b *Backend) serviceExited(client *winservice.Client, disconnected bool) {
+func (b *Backend) serviceExited(client *winservice.Client, expected *coreProcess, disconnected bool) {
 	b.action.Lock()
 	defer b.action.Unlock()
 	b.mu.Lock()
@@ -41,16 +33,8 @@ func (b *Backend) serviceExited(client *winservice.Client, disconnected bool) {
 		b.service = nil
 	}
 	b.mu.Unlock()
-	if !current || process == nil {
+	if !current || process == nil || !disconnected && expected != process {
 		return
-	}
-	if !disconnected {
-		ctx, cancel := context.WithTimeout(b.context, 3*time.Second)
-		result, err := client.Call(ctx, winservice.Request{Operation: winservice.Status})
-		cancel()
-		if err == nil && result.Status.PID != 0 {
-			return
-		}
 	}
 	b.setCore(nil)
 	restore := b.restoreProxy()
@@ -59,38 +43,54 @@ func (b *Backend) serviceExited(client *winservice.Client, disconnected bool) {
 	if restore != nil {
 		b.status = "recoveryFailed"
 	}
+	recoverOnWake := b.wakingCore == process && time.Since(b.lastResume) <= resumeRecoveryWindow && b.automaticAllowed()
+	if recoverOnWake {
+		b.wakingCore = nil
+		if b.cancelAutomatic != nil {
+			b.cancelAutomatic()
+			b.cancelAutomatic = nil
+			b.autoGeneration++
+		}
+	}
 	b.mu.Unlock()
+	b.recordAppLog("ERROR", "Sing Man lost its running kernel.")
+	if restore != nil {
+		b.recordAppLog("ERROR", "Sing Man could not restore the system proxy.")
+	}
 	b.notify()
+	if recoverOnWake {
+		b.startAutomaticConnection(false)
+	}
 }
 
-func (b *Backend) publishServiceLogs(client *winservice.Client, lines []winservice.Log) {
+func (b *Backend) updateDashboardDownload(client *winservice.Client, status winservice.Snapshot) {
+	b.action.Lock()
+	defer b.action.Unlock()
 	b.mu.Lock()
-	if client != b.service {
-		b.mu.Unlock()
-		return
-	}
 	process := b.core
-	for _, item := range lines {
-		line := publicLog(item.Text)
-		level := "INFO"
-		switch {
-		case strings.Contains(line, "ERROR"), strings.Contains(line, "FATAL"):
-			level = "ERROR"
-		case strings.Contains(line, "WARN"):
-			level = "WARN"
-		}
-		if len(b.logs) >= 300 {
-			b.logs = b.logs[1:]
-		}
-		if process != nil {
-			if len(process.logs) >= 150 {
-				process.logs = process.logs[1:]
-			}
-			process.logs = append(process.logs, fmt.Sprintf("sing-box[%d]: %s", process.pid, line))
-		}
-		b.logSequence++
-		b.logs = append(b.logs, map[string]any{"sequence": b.logSequence, "time": time.Now().Format(time.RFC3339), "level": level, "message": map[string]string{"text": line}})
+	changed := client == b.service && process != nil && int(status.PID) == process.pid &&
+		status.Created == process.created && status.DashboardRevision > process.dashboardRevision
+	if changed {
+		process.dashboardDownload, process.dashboardRevision = status.Dashboard, status.DashboardRevision
 	}
 	b.mu.Unlock()
-	b.notify()
+	if changed {
+		b.wakeDashboard()
+	}
+}
+
+func (b *Backend) recordAppLog(level, message string) {
+	b.mu.Lock()
+	if len(b.logs) == 300 {
+		copy(b.logs, b.logs[1:])
+		b.logs[len(b.logs)-1] = nil
+		b.logs = b.logs[:len(b.logs)-1]
+	}
+	b.logSequence++
+	b.logs = append(b.logs, map[string]any{
+		"sequence": b.logSequence, "time": time.Now().Format(time.RFC3339),
+		"level": level, "message": map[string]string{"text": message},
+	})
+	b.mu.Unlock()
+	b.notifyFrontend()
 }

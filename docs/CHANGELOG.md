@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.0-beta.1
+
+- Recover Windows automatic connections after startup without a network and after sleep.
+- Reduce Windows background activity and show only Sing Man events in the app log. View sing-box logs in the Dashboard.
+- Support more configuration layouts for inbound port overrides.
+- Revoke Dashboard access on WebUI sign-out and improve the sign-in and initial password screens.
+- Verify Windows update packages in the kernel service and improve kernel configuration rollback on Linux.
+
 ## 0.1.0-alpha.10
 
 - Run the Windows GUI as the desktop user and all sing-box modes in one demand-start kernel service.

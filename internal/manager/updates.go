@@ -35,7 +35,10 @@ type updateState struct {
 	Preview   bool   `json:"preview,omitempty"`
 	Direct    bool   `json:"direct,omitempty"`
 	CheckedAt int64  `json:"checkedAt,omitempty"`
+	QueuedAt  int64  `json:"queuedAt,omitempty"`
 }
+
+const updateLockWait = 30 * time.Second
 
 func updatePath(target string) string {
 	return filepath.Join(StateDir, "update-"+target+".json")
@@ -111,14 +114,56 @@ func setCoreDirect(direct bool) error {
 }
 
 func CheckMaintenance() error {
-	if fileExists(corePending) || fileExists(configTransaction) || fileExists(appPending) ||
-		readUpdate("app").State == "updating" || readUpdate("core").State == "updating" || readUpdate("remove-core").State == "updating" {
+	if fileExists(corePending) || fileExists(configTransaction) || fileExists(appPending) {
 		return errBusy
+	}
+	if err := reconcileQueuedUpdates(); err != nil {
+		return err
+	}
+	for _, target := range []string{"app", "core", "remove-core"} {
+		if readUpdate(target).State == "updating" {
+			return errBusy
+		}
 	}
 	return nil
 }
 
+// A live worker owns the device lock for the whole update. With the lock
+// held here, only a recently queued worker can still be about to start.
+func reconcileQueuedUpdates() error {
+	for _, target := range []string{"app", "core", "remove-core"} {
+		job := readUpdate(target)
+		if !staleUpdate(job) {
+			continue
+		}
+		job.State, job.Error, job.Progress = "installError", "update worker stopped before completing the update", 0
+		if err := setUpdate(target, job); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func staleUpdate(job updateState) bool {
+	return job.State == "updating" && time.Since(time.Unix(job.QueuedAt, 0)) >= 2*updateLockWait
+}
+
+func refreshQueuedUpdates() {
+	if !staleUpdate(readUpdate("app")) && !staleUpdate(readUpdate("core")) && !staleUpdate(readUpdate("remove-core")) {
+		return
+	}
+	lock, err := Lock()
+	if err != nil {
+		return
+	}
+	defer lock.Close()
+	if err := reconcileQueuedUpdates(); err != nil {
+		log.Print(err)
+	}
+}
+
 func (m Manager) updates(core platform.Core, readable bool) map[string]updateState {
+	refreshQueuedUpdates()
 	updates := make(map[string]updateState)
 	if fileExists(trustedReleaseKey) {
 		updates["app"] = readUpdate("app")
@@ -176,6 +221,9 @@ func (m Manager) checkUpdate(ctx context.Context, target string, background, dir
 		}
 		defer os.RemoveAll(directory)
 		record, fetchErr := fetchRelease(lookup, m.Version, "", "", directory)
+		if errors.Is(fetchErr, apprelease.ErrOlderRelease) {
+			record.Version, fetchErr = m.Version, nil
+		}
 		version, current, err = record.Version, m.Version, fetchErr
 		notes = record.Notes
 	case "core":
@@ -242,6 +290,7 @@ func WriteUpdateStatus(w io.Writer, target string) error {
 	if !oneOf(target, "app", "core") {
 		return errors.New("unsupported update target")
 	}
+	refreshQueuedUpdates()
 	return json.NewEncoder(w).Encode(readUpdate(target))
 }
 
@@ -254,6 +303,7 @@ func ReadUpdateProgress(target string) UpdateProgress {
 	if !oneOf(target, "app", "core") {
 		return UpdateProgress{}
 	}
+	refreshQueuedUpdates()
 	job := readUpdate(target)
 	return UpdateProgress{ID: job.ID, State: job.State, Version: job.Version, Error: job.Error, Percent: job.Progress}
 }
@@ -297,6 +347,9 @@ func UpdateExistingCore(ctx context.Context) error {
 func startUpdate(target, version, mirror string, preview, direct *bool) error {
 	if !oneOf(target, "app", "core") {
 		return errors.New("unsupported update target")
+	}
+	if err := reconcileQueuedUpdates(); err != nil {
+		return err
 	}
 	if readUpdate("remove-core").State == "updating" {
 		return errBusy
@@ -348,13 +401,16 @@ func launchUpdate(target string, current updateState) error {
 	rand.Read(bytes[:])
 	current.ID = hex.EncodeToString(bytes[:])
 	current.State, current.Error, current.Progress = "updating", "", 0
+	current.QueuedAt = time.Now().Unix()
 	if err := setUpdate(target, current); err != nil {
 		return err
 	}
 	cmd := exec.Command(executable, "apply-update", target, current.ID)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if platform.Debian() {
-		cmd = exec.Command("/usr/bin/systemd-run", "--quiet", "--collect", "--unit=sing-man-update-"+current.ID, executable, "apply-update", target, current.ID)
+		ctx, cancel := context.WithTimeout(context.Background(), updateLockWait/2)
+		defer cancel()
+		cmd = exec.CommandContext(ctx, "/usr/bin/systemd-run", "--quiet", "--collect", "--unit=sing-man-update-"+current.ID, executable, "apply-update", target, current.ID)
 		if err := cmd.Run(); err != nil {
 			current.State, current.Error = "installError", err.Error()
 			return errors.Join(err, setUpdate(target, current))
@@ -375,6 +431,10 @@ func RunUpdate(ctx context.Context, target, id, appVersion string) error {
 	}
 	var lock *os.File
 	var err error
+	lockCtx, cancelLock := context.WithTimeout(ctx, updateLockWait)
+	defer cancelLock()
+	retry := time.NewTicker(100 * time.Millisecond)
+	defer retry.Stop()
 	for {
 		lock, err = Lock()
 		if err == nil {
@@ -384,11 +444,13 @@ func RunUpdate(ctx context.Context, target, id, appVersion string) error {
 			return err
 		}
 		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(100 * time.Millisecond):
+		case <-lockCtx.Done():
+			return lockCtx.Err()
+		case <-retry.C:
 		}
 	}
+	retry.Stop()
+	cancelLock()
 	defer lock.Close()
 	job := readUpdate(target)
 	if job.ID != id || job.State != "updating" {
@@ -438,6 +500,7 @@ func RunUpdate(ctx context.Context, target, id, appVersion string) error {
 }
 
 func (m Manager) job(w http.ResponseWriter, r *http.Request) {
+	refreshQueuedUpdates()
 	id := r.PathValue("id")
 	for _, target := range []string{"app", "core", "remove-core"} {
 		update := readUpdate(target)
@@ -543,17 +606,19 @@ func restoreCoreConfigOnUninstall(ctx context.Context, core platform.Core, state
 		return false, err
 	}
 	if original != nil && core.Running {
-		restart := func() error {
+		restart := func(ctx context.Context) error {
 			if err := platform.Action(ctx, "restart"); err != nil {
 				return err
 			}
 			return platform.Wait(ctx, true)
 		}
-		if err := restart(); err != nil {
+		if err := restart(ctx); err != nil {
 			if rollback := restoreFile(core.Config, active); rollback != nil {
 				return false, errors.Join(err, rollback)
 			}
-			return false, errors.Join(err, restart())
+			rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), 45*time.Second)
+			defer cancel()
+			return false, errors.Join(err, restart(rollback))
 		}
 	}
 	return original == nil, nil

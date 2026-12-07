@@ -18,12 +18,12 @@ var ErrUnavailable = errors.New("Sing Man kernel service is unavailable. Run the
 
 type Client struct {
 	conn      net.Conn
-	mu        sync.Mutex
+	rpc       chan struct{}
 	responses chan Response
-	events    chan string
+	events    chan Response
 	done      chan struct{}
 	eventMu   sync.Mutex
-	pending   []string
+	pending   []Response
 	eventWake chan struct{}
 }
 
@@ -51,7 +51,7 @@ func Connect(ctx context.Context) (*Client, error) {
 		conn, err := dial(ctx, pid)
 		if err == nil {
 			client := &Client{
-				conn: conn, responses: make(chan Response, 1), events: make(chan string),
+				conn: conn, rpc: make(chan struct{}, 1), responses: make(chan Response, 1), events: make(chan Response),
 				done: make(chan struct{}), eventWake: make(chan struct{}, 1),
 			}
 			go client.deliverEvents()
@@ -105,7 +105,7 @@ func (c *Client) read() {
 			return
 		}
 		if response.Event != "" {
-			c.queueEvent(response.Event)
+			c.queueEvent(response)
 			continue
 		}
 		select {
@@ -116,14 +116,16 @@ func (c *Client) read() {
 	}
 }
 
-func (c *Client) queueEvent(event string) {
-	switch event {
-	case "logs", "coreExited", "suspend", "resume":
+func (c *Client) queueEvent(event Response) {
+	switch event.Event {
+	case "dashboard", "coreExited", "suspend", "resume":
 	default:
 		return
 	}
 	c.eventMu.Lock()
-	if !slices.Contains(c.pending, event) {
+	if i := slices.IndexFunc(c.pending, func(pending Response) bool { return pending.Event == event.Event }); i >= 0 {
+		c.pending[i] = event
+	} else {
 		c.pending = append(c.pending, event)
 	}
 	c.eventMu.Unlock()
@@ -161,9 +163,76 @@ func (c *Client) deliverEvents() {
 
 func (c *Client) Close() error { return c.conn.Close() }
 
+func (c *Client) reserveRPC(ctx context.Context) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-c.done:
+		return io.ErrUnexpectedEOF
+	case c.rpc <- struct{}{}:
+		if err := ctx.Err(); err != nil {
+			<-c.rpc
+			return err
+		}
+		return nil
+	}
+}
+
+// Observe leaves a sent request in the RPC slot until its reply is
+// consumed. The observer's deadline does not disconnect a sleeping peer.
+func (c *Client) Observe(ctx context.Context, request Request) (Response, error) {
+	return c.observe(ctx, request, 30*time.Second)
+}
+
+func (c *Client) observe(ctx context.Context, request Request, timeout time.Duration) (Response, error) {
+	switch request.Operation {
+	case Status, VerifyListener:
+	default:
+		return Response{}, errors.New("operation cannot be observed")
+	}
+	if err := c.reserveRPC(ctx); err != nil {
+		return Response{}, err
+	}
+	type observation struct {
+		response Response
+		err      error
+	}
+	observed := make(chan observation, 1)
+	go func() {
+		defer func() { <-c.rpc }()
+		if err := ctx.Err(); err != nil {
+			observed <- observation{err: err}
+			return
+		}
+		hard, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		deadline, _ := hard.Deadline()
+		err := c.conn.SetWriteDeadline(deadline)
+		if err == nil {
+			err = WriteFrame(c.conn, request)
+		}
+		if err == nil {
+			err = c.conn.SetWriteDeadline(time.Time{})
+		}
+		if err != nil {
+			c.Close()
+			observed <- observation{err: err}
+			return
+		}
+		response, err := c.receive(hard)
+		observed <- observation{response, err}
+	}()
+	select {
+	case result := <-observed:
+		return result.response, result.err
+	case <-ctx.Done():
+		return Response{}, ctx.Err()
+	}
+}
+
 func (c *Client) Done() <-chan struct{} { return c.done }
 
-func (c *Client) Events() <-chan string { return c.events }
+func (c *Client) Events() <-chan Response { return c.events }
 
 func (c *Client) Call(ctx context.Context, request Request) (Response, error) {
 	return c.call(ctx, request, nil, 0)
@@ -174,11 +243,10 @@ func (c *Client) Upload(ctx context.Context, request Request, body io.Reader, si
 }
 
 func (c *Client) call(ctx context.Context, request Request, body io.Reader, size int64) (Response, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if err := ctx.Err(); err != nil {
+	if err := c.reserveRPC(ctx); err != nil {
 		return Response{}, err
 	}
+	defer func() { <-c.rpc }()
 	closed := make(chan struct{})
 	cancelled := context.AfterFunc(ctx, func() {
 		c.Close()

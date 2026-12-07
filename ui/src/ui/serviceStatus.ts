@@ -1,3 +1,16 @@
+import type { Status } from './types'
+import type { UpdateState } from './UpdateAction'
+
+export function powerActionState(status: Status, busy: boolean, changingMode: boolean) {
+  const canStart = status === 'stopped' || status === 'standby' || status === 'error' ||
+    status === 'networkTimeout' || status === 'detecting' || status === 'networkUnverified'
+  return { canStart, powerBusy: (!canStart && status !== 'running') || (busy && !(changingMode && canStart)) }
+}
+
+export function updateLocksActions(state: UpdateState) {
+  return state === 'checking' || state === 'updating'
+}
+
 export type ServiceOperation = 'starting' | 'stopping' | 'restarting' | 'working' | 'recovering' | 'installingCore'
 export type ServiceState = 'loading' | 'unavailable' | 'running' | 'stopped'
 export type ServiceIssue = 'coreMissing' | 'configMissing' | 'detecting' | 'standby' | 'networkTimeout' | 'networkUnverified'

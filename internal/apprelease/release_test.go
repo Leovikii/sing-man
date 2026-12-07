@@ -7,12 +7,14 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -63,6 +65,11 @@ func TestFetchAndDownloadWindowsInstaller(t *testing.T) {
 	encode := func(value []byte) []byte {
 		return []byte("untrusted comment: test release\n" + base64.StdEncoding.EncodeToString(append(header[:len(header):len(header)], value...)))
 	}
+	var privateHits atomic.Int32
+	otherPrivate := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		privateHits.Add(1)
+	}))
+	defer otherPrivate.Close()
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/" + base + ".manifest":
@@ -73,6 +80,8 @@ func TestFetchAndDownloadWindowsInstaller(t *testing.T) {
 			w.Write(packageData)
 		case "/bad/" + asset:
 			w.Write([]byte(strings.Repeat("x", len(packageData))))
+		case "/redirect/" + asset:
+			http.Redirect(w, r, otherPrivate.URL, http.StatusTemporaryRedirect)
 		default:
 			http.NotFound(w, r)
 		}
@@ -81,6 +90,13 @@ func TestFetchAndDownloadWindowsInstaller(t *testing.T) {
 	root := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
 	target := Target{Arch: "x64", BaseAsset: base, Extension: "-setup.exe", PublicKey: encode(pub), ExtraCA: root, Source: &server.URL}
 	dir := t.TempDir()
+	if _, err := Fetch(t.Context(), target, "0.1.0-alpha.7", version, "", dir); err == nil || !strings.Contains(err.Error(), "prerelease") {
+		t.Fatalf("stable channel accepted a signed prerelease: %v", err)
+	}
+	target.Preview = true
+	if _, err := Fetch(t.Context(), target, "0.1.0", version, "", dir); !errors.Is(err, ErrOlderRelease) {
+		t.Fatalf("signed downgrade was not rejected: %v", err)
+	}
 	installer, err := Fetch(context.Background(), target, "0.1.0-alpha.7", version, "", dir)
 	if err != nil {
 		t.Fatal(err)
@@ -94,5 +110,18 @@ func TestFetchAndDownloadWindowsInstaller(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "bad.exe")); !os.IsNotExist(err) {
 		t.Fatalf("unverified download remains on disk: %v", err)
+	}
+	installer.Base = server.URL + "/redirect/"
+	if err := installer.Download(t.Context(), filepath.Join(dir, "redirect.exe"), nil); err == nil || privateHits.Load() != 0 {
+		t.Fatalf("private source redirect escaped the configured origin: %v", err)
+	}
+	target.Source = nil
+	installer.client, err = releaseClient(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	installer.Base = server.URL + "/"
+	if err := installer.Download(t.Context(), filepath.Join(dir, "blocked.exe"), nil); err == nil {
+		t.Fatal("unconfigured private address was accepted")
 	}
 }

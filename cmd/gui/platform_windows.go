@@ -18,7 +18,6 @@ import (
 const autoRunKey = `Software\Microsoft\Windows\CurrentVersion\Run`
 const internetSettings = winservice.InternetSettings
 
-var internetOption = windows.NewLazySystemDLL("wininet.dll").NewProc("InternetSetOptionW")
 var dwmAttribute = windows.NewLazySystemDLL("dwmapi.dll").NewProc("DwmSetWindowAttribute")
 
 func sessionUser() (string, error) {
@@ -209,11 +208,6 @@ func (b *Backend) SetWindowTheme(mode string, dark bool) error {
 	return nil
 }
 
-func refreshProxy() {
-	internetOption.Call(0, 39, 0, 0)
-	internetOption.Call(0, 37, 0, 0)
-}
-
 func (b *Backend) enableProxy(ctx context.Context, client *winservice.Client, process *coreProcess, server string) error {
 	deadline, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
@@ -258,7 +252,7 @@ func (b *Backend) enableProxy(ctx context.Context, client *winservice.Client, pr
 		return err
 	}
 	if b.proxyKey == internetSettings {
-		refreshProxy()
+		winservice.RefreshProxy()
 	}
 	return nil
 }
@@ -307,12 +301,12 @@ func (b *Backend) restoreProxyLocked() error {
 	if err := json.Unmarshal(data, &previous); err != nil || previous.Owned == "" {
 		return errSavedProxy
 	}
-	changed, err := winservice.RestoreProxy(registry.CURRENT_USER, b.proxyKey, previous)
+	_, err = winservice.RestoreProxy(registry.CURRENT_USER, b.proxyKey, previous)
 	if err != nil {
 		return err
 	}
-	if changed && b.proxyKey == internetSettings {
-		refreshProxy()
+	if b.proxyKey == internetSettings {
+		winservice.RefreshProxy()
 	}
 	return os.Remove(path)
 }

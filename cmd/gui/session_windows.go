@@ -16,12 +16,15 @@ func sessionWindowClassName() *uint16 {
 
 // watchSessionEnd owns a hidden top-level window so broadcasts still arrive
 // after the Wails window closes to the tray.
-func watchSessionEnd(restore func()) (func(), error) {
+func watchSessionEnd(restore, resume func()) (func(), error) {
 	const (
 		wmQueryEndSession = 0x0011
 		wmEndSession      = 0x0016
 		wmClose           = 0x0010
 		wmDestroy         = 0x0002
+		wmPowerBroadcast  = 0x0218
+		resumeSuspend     = 7
+		resumeAutomatic   = 18
 	)
 	user := windows.NewLazySystemDLL("user32.dll")
 	setPriority := windows.NewLazySystemDLL("kernel32.dll").NewProc("SetProcessShutdownParameters")
@@ -39,6 +42,11 @@ func watchSessionEnd(restore func()) (func(), error) {
 				restore()
 			}
 			return 0
+		case wmPowerBroadcast:
+			if resume != nil && (wparam == resumeAutomatic || wparam == resumeSuspend) {
+				resume()
+				return 1
+			}
 		case wmDestroy:
 			postQuitMessage.Call(0)
 			return 0
