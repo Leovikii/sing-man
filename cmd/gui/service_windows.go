@@ -26,41 +26,51 @@ func (b *Backend) watchService(client *winservice.Client) {
 func (b *Backend) serviceExited(client *winservice.Client, expected *coreProcess, disconnected bool) {
 	b.action.Lock()
 	defer b.action.Unlock()
+	b.serviceExitedLocked(client, expected, disconnected)
+}
+
+func (b *Backend) serviceExitedLocked(client *winservice.Client, expected *coreProcess, disconnected bool) {
 	b.mu.Lock()
 	current := b.service == client
 	process := b.core
 	if current && disconnected {
 		b.service = nil
 	}
-	b.mu.Unlock()
 	if !current || process == nil || !disconnected && expected != process {
+		b.mu.Unlock()
 		return
 	}
+	pausedAt := process.pause.PausedAt()
+	b.mu.Unlock()
 	b.setCore(nil)
 	restore := b.restoreProxy()
 	b.mu.Lock()
-	b.status = "error"
+	if pausedAt == 0 {
+		b.status = "error"
+	}
 	if restore != nil {
 		b.status = "recoveryFailed"
 	}
-	recoverOnWake := b.wakingCore == process && time.Since(b.lastResume) <= resumeRecoveryWindow && b.automaticAllowed()
-	if recoverOnWake {
-		b.wakingCore = nil
-		if b.cancelAutomatic != nil {
-			b.cancelAutomatic()
-			b.cancelAutomatic = nil
-			b.autoGeneration++
+	if b.automaticAllowed() {
+		if pausedAt != 0 && (pausedAt > b.lastManual || -pausedAt > b.lastManual) {
+			b.pausedAt = pausedAt
+		} else if pausedAt == 0 && b.wakingCore == process && winservice.UptimeMillis()-b.lastResume <= resumeRecoveryWindow.Milliseconds() {
+			b.pausedAt = b.lastResume
 		}
 	}
+	b.wakingCore = nil
+	b.cancelAutomaticLocked()
 	b.mu.Unlock()
-	b.recordAppLog("ERROR", "Sing Man lost its running kernel.")
+	if pausedAt != 0 {
+		b.recordAppLog("INFO", "Sing Man paused sing-box during sleep or network loss.")
+	} else {
+		b.recordAppLog("ERROR", "Sing Man lost its running kernel.")
+	}
 	if restore != nil {
 		b.recordAppLog("ERROR", "Sing Man could not restore the system proxy.")
 	}
 	b.notify()
-	if recoverOnWake {
-		b.startAutomaticConnection(false)
-	}
+	b.startAutomaticConnection(false)
 }
 
 func (b *Backend) updateDashboardDownload(client *winservice.Client, status winservice.Snapshot) {

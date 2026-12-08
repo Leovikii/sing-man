@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/Leovikii/sing-man/internal/winservice"
 )
 
 type connectionProbe struct {
@@ -17,6 +19,9 @@ type connectionProbe struct {
 }
 
 func smartConnection(ctx context.Context) string {
+	if winservice.HasCaptivePortal() {
+		return "networkUnverified"
+	}
 	transport := &http.Transport{}
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport, Timeout: 1500 * time.Millisecond,

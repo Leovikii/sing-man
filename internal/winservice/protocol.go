@@ -14,7 +14,7 @@ import (
 const (
 	Name     = "sing-man-service"
 	Pipe     = `\\.\pipe\sing-man-service`
-	Protocol = 2
+	Protocol = 3
 	maxFrame = 8 << 20
 )
 
@@ -29,6 +29,7 @@ const (
 	Restart         Operation = "restart"
 	VerifyListener  Operation = "verifyListener"
 	SyncProxyBackup Operation = "syncProxyBackup"
+	SetAutoPause    Operation = "setAutoPause"
 	InstallCore     Operation = "installCore"
 	RemoveCore      Operation = "removeCore"
 	Shutdown        Operation = "shutdown"
@@ -50,6 +51,7 @@ type Request struct {
 	Direct    bool            `json:"direct,omitempty"`
 	Preview   bool            `json:"preview,omitempty"`
 	Mode      string          `json:"mode,omitempty"`
+	AutoPause bool            `json:"autoPause,omitempty"`
 }
 
 type Snapshot struct {
@@ -57,6 +59,7 @@ type Snapshot struct {
 	PID               uint32                             `json:"pid,omitempty"`
 	Created           int64                              `json:"created,omitempty"`
 	Mode              string                             `json:"mode,omitempty"`
+	PauseToken        string                             `json:"pauseToken,omitempty"`
 	LastError         string                             `json:"lastError,omitempty"`
 	Dashboard         map[string]dashboard.DownloadState `json:"dashboard,omitempty"`
 	DashboardRevision uint64                             `json:"dashboardRevision,omitempty"`

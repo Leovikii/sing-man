@@ -2,142 +2,130 @@ package main
 
 import (
 	"context"
-	"errors"
 	"maps"
-	"sync/atomic"
 	"time"
-	"unsafe"
 
 	"github.com/Leovikii/sing-man/internal/winservice"
-	"golang.org/x/sys/windows"
 )
 
 const routeSettleDelay = 1250 * time.Millisecond
 const resumeRecoveryWindow = 30 * time.Second
 
-type defaultRoute struct {
-	luid    uint64
-	gateway windows.RawSockaddrInet
-}
+type defaultRoute = winservice.DefaultRoute
 
-func defaultRoutes() (map[defaultRoute]struct{}, error) {
-	var table *windows.MibIpForwardTable2
-	if err := windows.GetIpForwardTable2(windows.AF_UNSPEC, &table); err != nil {
-		if errors.Is(err, windows.ERROR_NOT_FOUND) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	defer windows.FreeMibTable(unsafe.Pointer(table))
-	routes := make(map[defaultRoute]struct{})
-	for _, row := range table.Rows() {
-		if row.DestinationPrefix.PrefixLength != 0 || row.Loopback != 0 {
-			continue
-		}
-		link := windows.MibIfRow2{InterfaceLuid: row.InterfaceLuid}
-		if err := windows.GetIfEntry2Ex(0, &link); err == nil && link.OperStatus != windows.IfOperStatusUp {
-			continue
-		}
-		routes[defaultRoute{row.InterfaceLuid, row.NextHop}] = struct{}{}
-	}
-	return routes, nil
-}
-
-// The desktop has a single automatic connection attempt. Register its wake
-// channel here so the native callback needs no Go pointer as caller context.
-var routeWake atomic.Pointer[chan struct{}]
-
-var routeCallback = windows.NewCallback(func(_ uintptr, row *windows.MibIpForwardRow2, _ uint32) uintptr {
-	if row == nil || row.DestinationPrefix.PrefixLength == 0 {
-		if wake := routeWake.Load(); wake != nil {
-			select {
-			case *wake <- struct{}{}:
-			default:
-			}
-		}
-	}
-	return 0
-})
-
-func watchDefaultRoutes(wake chan struct{}) (func(), error) {
-	if !routeWake.CompareAndSwap(nil, &wake) {
-		return nil, errors.New("already watching default routes")
-	}
-	var handle windows.Handle
-	if err := windows.NotifyRouteChange2(windows.AF_UNSPEC, routeCallback, nil, false, &handle); err != nil {
-		routeWake.Store(nil)
-		return nil, err
-	}
-	return func() {
-		windows.CancelMibChangeNotify2(handle)
-		routeWake.Store(nil)
-	}, nil
-}
-
-// Follow route changes only after an attempt has to wait. Register before
-// reading again so a change during the initial probe cannot be lost.
 func followDefaultRoutes(ctx context.Context, delay time.Duration, snapshot func() (map[defaultRoute]struct{}, error),
-	watch func(chan struct{}) (func(), error), attempt func(bool) bool) {
+	watch, connectivity func(chan struct{}) (func(), error), resume <-chan struct{}, settleFirst bool, attempt func(bool) bool) {
 	var previous map[defaultRoute]struct{}
 	var checked, wasReady bool
-	try := func() bool {
+	network := make(chan struct{}, 1)
+	if connectivity != nil {
+		if unwatch, err := connectivity(network); err == nil {
+			defer unwatch()
+		}
+	}
+	try := func(force bool) bool {
 		if ctx.Err() != nil {
 			return true
 		}
 		routes, err := snapshot()
-		ready := err != nil || len(routes) > 0
-		if checked && ready == wasReady && maps.Equal(previous, routes) {
+		ready := err == nil && len(routes) > 0
+		if checked && ready == wasReady && maps.Equal(previous, routes) && (!ready || !force) {
 			return false
 		}
 		checked, wasReady, previous = true, ready, routes
 		return attempt(ready)
 	}
-	if try() || ctx.Err() != nil {
+	if !settleFirst && try(false) {
 		return
 	}
 	wake := make(chan struct{}, 1)
 	unwatch, err := watch(wake)
-	if err != nil {
+	if err == nil {
+		defer unwatch()
+	}
+	if !settleFirst && try(false) {
 		return
 	}
-	defer unwatch()
-	if try() {
-		return
-	}
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-wake:
+	var timer *time.Timer
+	defer func() {
+		if timer != nil {
+			timer.Stop()
 		}
-		timer := time.NewTimer(delay)
+	}()
+	for {
+		force := false
+		if !settleFirst {
+			select {
+			case <-ctx.Done():
+				return
+			case <-wake:
+			case <-network:
+				force = true
+			case <-resume:
+				force = true
+			}
+		}
+		settleFirst = false
+		if timer == nil {
+			timer = time.NewTimer(delay)
+		} else {
+			timer.Reset(delay)
+		}
 	settle:
 		for {
 			select {
 			case <-ctx.Done():
-				timer.Stop()
 				return
 			case <-wake:
+				timer.Reset(delay)
+			case <-network:
+				force = true
+				timer.Reset(delay)
+			case <-resume:
+				force = true
 				timer.Reset(delay)
 			case <-timer.C:
 				break settle
 			}
 		}
-		if try() {
+		if try(force) {
 			return
 		}
 	}
 }
 
+func (b *Backend) suspendAutomaticConnection() {
+	b.mu.Lock()
+	b.sleeping = true
+	b.mu.Unlock()
+}
+
 func (b *Backend) resumeAutomaticConnection() {
 	b.wakeDashboard()
+	now := winservice.UptimeMillis()
 	b.mu.Lock()
-	if time.Since(b.lastResume) > resumeRecoveryWindow {
-		b.lastResume = time.Now()
-		b.wakingCore = b.core
+	recheck := b.sleeping || now-b.lastResume >= routeSettleDelay.Milliseconds()
+	b.sleeping = false
+	b.lastResume = now
+	process, client := b.core, b.service
+	if recheck {
+		b.wakingCore = process
+		if b.cancelAutomatic != nil {
+			select {
+			case b.automaticWake <- struct{}{}:
+			default:
+			}
+		}
 	}
 	b.mu.Unlock()
-	b.startAutomaticConnection(true)
+	if recheck && process != nil && client != nil {
+		go func() {
+			probe, cancel := context.WithTimeout(b.context, 3*time.Second)
+			defer cancel()
+			b.checkServiceCore(probe, client, process)
+		}()
+	}
+	b.startAutomaticConnection(false)
 }
 
 func (b *Backend) automaticAllowed() bool {
@@ -147,19 +135,47 @@ func (b *Backend) automaticAllowed() bool {
 		b.status != "recoveryFailed" && b.status != "standby"
 }
 
-func (b *Backend) startAutomaticConnection(resume bool) {
+func (b *Backend) setAutoPause(ctx context.Context, call func(context.Context, winservice.Request) (winservice.Response, error), mode string, started bool) error {
 	b.mu.Lock()
-	if !resume {
-		b.automaticStarted = true
+	enabled := (started || !b.autoStopped) && (mode == "smart" || mode == "always")
+	b.mu.Unlock()
+	if _, err := call(ctx, winservice.Request{Operation: winservice.SetAutoPause, AutoPause: enabled}); err != nil {
+		return err
 	}
-	if !b.automaticStarted || b.context.Err() != nil || b.cancelAutomatic != nil || !b.automaticAllowed() || (!resume && b.core != nil) {
+	if started {
+		b.mu.Lock()
+		b.autoStopped = false
+		b.mu.Unlock()
+	}
+	return nil
+}
+
+func (b *Backend) cancelAutomaticLocked() {
+	if b.cancelAutomatic != nil {
+		b.cancelAutomatic()
+		b.cancelAutomatic = nil
+		b.autoGeneration++
+	}
+}
+
+func (b *Backend) startAutomaticConnection(cold bool) {
+	b.mu.Lock()
+	waitingForWake := b.sleeping || b.pausedAt < 0 && b.lastResume < -b.pausedAt
+	if (!cold && b.pausedAt == 0) || (waitingForWake && !cold) || b.context.Err() != nil ||
+		b.cancelAutomatic != nil || !b.automaticAllowed() || b.core != nil {
 		b.mu.Unlock()
 		return
 	}
 	ctx, cancel := context.WithCancel(b.context)
+	wake := make(chan struct{}, 1)
+	b.automaticWake = wake
 	b.cancelAutomatic = cancel
 	b.autoGeneration++
 	generation := b.autoGeneration
+	var connectivity func(chan struct{}) (func(), error)
+	if b.state.AutoConnect == "smart" {
+		connectivity = winservice.WatchConnectivity
+	}
 	b.mu.Unlock()
 	go func() {
 		defer func() {
@@ -170,33 +186,25 @@ func (b *Backend) startAutomaticConnection(resume bool) {
 			}
 			b.mu.Unlock()
 		}()
-		if resume {
-			timer := time.NewTimer(routeSettleDelay)
-			defer timer.Stop()
-			select {
-			case <-ctx.Done():
-				return
-			case <-timer.C:
-			}
-			b.mu.Lock()
-			process, client := b.core, b.service
-			b.mu.Unlock()
-			if process != nil && client != nil {
-				probe, cancel := context.WithTimeout(ctx, 3*time.Second)
-				defer cancel()
-				b.checkServiceCore(probe, client, process)
-				return
-			}
-		}
 		b.automaticRouteMu.Lock()
 		defer b.automaticRouteMu.Unlock()
-		followDefaultRoutes(ctx, routeSettleDelay, defaultRoutes, watchDefaultRoutes, func(ready bool) bool {
-			return b.tryAutomaticConnection(ctx, ready)
-		})
+		if ctx.Err() == nil {
+			followDefaultRoutes(ctx, routeSettleDelay, winservice.ReadDefaultRoutes, winservice.WatchDefaultRoutes,
+				connectivity, wake, !cold, func(ready bool) bool {
+					return b.tryAutomaticConnection(ctx, ready, smartConnection, b.coreAction)
+				})
+		}
 	}()
 }
 
 func (b *Backend) checkServiceCore(ctx context.Context, client *winservice.Client, process *coreProcess) {
+	b.mu.Lock()
+	paused := process != nil && process == b.core && process.pause.PausedAt() != 0
+	b.mu.Unlock()
+	if paused {
+		b.serviceExited(client, process, false)
+		return
+	}
 	reply, err := client.Observe(ctx, winservice.Request{Operation: winservice.Status})
 	if err == nil && reply.Status.PID == 0 {
 		b.serviceExited(client, process, false)
@@ -209,11 +217,16 @@ func (b *Backend) checkServiceCore(ctx context.Context, client *winservice.Clien
 	}
 }
 
-func (b *Backend) tryAutomaticConnection(ctx context.Context, ready bool) bool {
+func (b *Backend) tryAutomaticConnection(ctx context.Context, ready bool,
+	probe func(context.Context) string, action func(context.Context, string) error) bool {
 	b.mu.Lock()
 	if ctx.Err() != nil || !b.automaticAllowed() || b.core != nil {
 		b.mu.Unlock()
 		return true
+	}
+	if b.sleeping {
+		b.mu.Unlock()
+		return false
 	}
 	mode := b.state.AutoConnect
 	if !ready {
@@ -230,7 +243,7 @@ func (b *Backend) tryAutomaticConnection(ctx context.Context, ready bool) bool {
 	decision := ""
 	if mode == "smart" {
 		b.notify()
-		decision = smartConnection(ctx)
+		decision = probe(ctx)
 	}
 	b.action.Lock()
 	defer b.action.Unlock()
@@ -239,7 +252,14 @@ func (b *Backend) tryAutomaticConnection(ctx context.Context, ready bool) bool {
 		b.mu.Unlock()
 		return true
 	}
+	if b.sleeping {
+		b.mu.Unlock()
+		return false
+	}
 	b.status = decision
+	if decision == "standby" {
+		b.pausedAt = 0
+	}
 	b.mu.Unlock()
 	if decision != "" {
 		b.notify()
@@ -247,12 +267,15 @@ func (b *Backend) tryAutomaticConnection(ctx context.Context, ready bool) bool {
 	}
 	start, cancel := context.WithTimeout(ctx, 40*time.Second)
 	defer cancel()
-	err := b.coreAction(start, "start")
+	err := action(start, "start")
 	b.mu.Lock()
 	if err != nil && b.status == "" {
 		b.status = "error"
 	}
 	done := err == nil || !b.automaticAllowed() || b.serviceUnavailable
+	if done {
+		b.pausedAt = 0
+	}
 	b.mu.Unlock()
 	b.notify()
 	return done

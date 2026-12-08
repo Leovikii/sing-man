@@ -4,7 +4,7 @@ The CLI targets Debian 13 amd64 and OpenWrt 25.12.6 x86_64. Run administrative c
 
 ## Install
 
-Run `sh install-sing-man.sh` and choose **Install**. The installer checks disk space, downloads and verifies the application package, then starts Sing Man. Download acceleration is on by default. For direct access to GitHub, turn it off at the prompt or run `sh install-sing-man.sh install --direct`. Use `--preview` for Alpha, Beta or RC packages when installing without a terminal. [Installer and packages](../README.md#cli-and-webui)
+Run `sh install-sing-man.sh` and choose **Install** for the latest eligible stable release or **Install preview** to include Alpha, Beta and RC releases. The preview option selects the newest eligible version across both channels. Use `sh install-sing-man.sh install --preview` without a terminal. Downloads connect directly to GitHub by default. To enable acceleration, answer yes at the prompt or pass `--accelerate`. The installer checks disk space, verifies the package and then starts Sing Man. [Installer and packages](../README.md#cli-and-webui)
 
 To install a downloaded package, put its signed manifest and signature next to it and run `sh install-sing-man.sh install --file PACKAGE`. The installer keeps the verified package for recovery. [Packages](https://github.com/Leovikii/sing-man/releases) · [Signed metadata](https://github.com/Leovikii/sing-man/tree/release-metadata/releases)
 

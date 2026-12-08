@@ -26,14 +26,18 @@ type engine struct {
 	user   *windows.SID
 	notify func(string)
 
-	mu        sync.Mutex
-	core      *process
-	stopping  bool
-	diag      *coreDiagnostics
-	mode      string
-	version   string
-	lastError string
-	proxy     *ProxyBackup
+	mu         sync.Mutex
+	core       *process
+	stopping   bool
+	diag       *coreDiagnostics
+	mode       string
+	version    string
+	lastError  string
+	proxy      *ProxyBackup
+	pause      PauseState
+	pauseToken string
+	pauseBegan int64
+	autoPause  bool
 }
 
 type coreDiagnostics struct {
@@ -126,6 +130,7 @@ func (e *engine) snapshot() Snapshot {
 			result.PID = e.core.pid
 			result.Created = e.core.created
 			result.Mode = e.mode
+			result.PauseToken = e.pauseToken
 			if e.diag != nil {
 				result.Dashboard, result.DashboardRevision = e.diag.dashboard()
 			}
@@ -194,6 +199,21 @@ func (e *engine) start(ctx context.Context, checked, mode string) error {
 	if e.isRunning() {
 		return errors.New("sing-box is already running")
 	}
+	pauseBegan := UptimeMillis()
+	var pauseToken string
+	var pause PauseState
+	if e.user != nil {
+		var err error
+		pauseToken, pause, err = newPauseState("Global")
+		if err != nil {
+			return fmt.Errorf("create kernel pause state: %w", err)
+		}
+	}
+	defer func() {
+		if !keep {
+			pause.Close()
+		}
+	}()
 	config, err := os.ReadFile(checked)
 	if err != nil {
 		return err
@@ -228,6 +248,8 @@ func (e *engine) start(ctx context.Context, checked, mode string) error {
 	}
 	keep = true
 	e.mu.Lock()
+	e.pause.Close()
+	e.pause, e.pauseToken, e.pauseBegan, e.autoPause = pause, pauseToken, pauseBegan, false
 	e.core, e.diag = p, diag
 	e.mode = mode
 	e.lastError = ""

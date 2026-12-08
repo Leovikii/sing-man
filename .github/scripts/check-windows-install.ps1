@@ -74,7 +74,7 @@ function Get-GUI {
     Get-Process -Name 'sing-man' -ErrorAction SilentlyContinue | Where-Object Path -eq $app | Select-Object -First 1
 }
 
-if ($TestInteractive -or $TestRunningHandoff) {
+if ($TestInteractive -or $TestRunningHandoff -or $TestRegisteredUpgrade) {
     Add-Type @'
 using System;
 using System.ComponentModel;
@@ -127,8 +127,11 @@ function Confirm-GUI {
     } until ($gui -or [DateTime]::UtcNow -ge $deadline)
     if (!$gui) { throw 'Setup did not start the desktop application.' }
     $integrity = [SingManTokenCheck]::Integrity($gui.Id)
-    if ($integrity -lt 0x2000 -or $integrity -ge 0x3000) {
-        throw ('The GUI token is outside medium integrity: 0x{0:X}.' -f $integrity)
+    $shell = Get-Process -Name explorer -ErrorAction SilentlyContinue |
+        Where-Object SessionId -eq $gui.SessionId | Select-Object -First 1
+    $required = if ($shell -and [SingManTokenCheck]::Integrity($shell.Id) -ge 0x3000) { 0x3000 } else { 0x2000 }
+    if ($integrity -lt $required -or $integrity -ge ($required + 0x1000)) {
+        throw ('The GUI integrity 0x{0:X} does not match the desktop integrity band 0x{1:X}.' -f $integrity, $required)
     }
 }
 
@@ -171,7 +174,10 @@ try {
     $upgradeArgs = if ($TestRegisteredUpgrade -or $TestRunningHandoff -or $TestInteractive) { "/S /UPDATE /D=$installDir" } else { "/S /D=$alternate" }
     Invoke-SetupProcess $next $upgradeArgs
     if ($preceding -and !$preceding.WaitForExit(10000)) { throw 'Upgrade left the preceding GUI running.' }
-    if ($TestRunningHandoff -or $TestInteractive) { Confirm-GUI }
+    $hasDesktop = Get-Process -Name explorer -ErrorAction SilentlyContinue |
+        Where-Object SessionId -eq (Get-Process -Id $PID).SessionId | Select-Object -First 1
+    if ($TestRunningHandoff -or $TestInteractive -or ($TestRegisteredUpgrade -and $hasDesktop)) { Confirm-GUI }
+    elseif ($TestRegisteredUpgrade) { Write-Output 'No interactive Explorer in this session. Skipped GUI launch integrity check.' }
     if (Test-Path -LiteralPath $alternate) { throw 'Setup used an alternate path.' }
     $nextVersion = Confirm-Installation
     if ($UpgradeInstaller -and $nextVersion -eq $initialVersion) { throw 'Upgrade did not change the version.' }

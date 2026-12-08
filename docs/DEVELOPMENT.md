@@ -2,46 +2,44 @@
 
 `ui/` 维护共享界面及契约。`cmd/gui` 承载 Windows GUI，`cmd/cli` 承载 Debian 和 OpenWrt 的 CLI、TUI 与 WebUI。宿主共用根 Go 模块中的业务规则，平台适配器负责差异。[前端设计](UI_DESIGN.md)
 
-**当前计划**　[Beta 1 开发方案](BETA_1_PLAN.md) · [Beta 1 验收台账](BETA_1_PROGRESS.md)
+**当前计划**　[Beta 2 开发方案](BETA_2_PLAN.md) · [Beta 2 验收台账](BETA_2_PROGRESS.md)
 
-**版本记录**　[变更日志](CHANGELOG.md) · [Alpha 10 结项台账](https://github.com/Leovikii/sing-man/blob/31b5c963e24fa24d84bc5cc2778cbaf8c718cacb/docs/ALPHA_10_PROGRESS.md) · [Alpha 10 历史文档](https://github.com/Leovikii/sing-man/tree/v0.1.0-alpha.10/docs)
+**版本记录**　[变更日志](CHANGELOG.md) · [Beta 1 结项台账](https://github.com/Leovikii/sing-man/blob/0f16288febbe829ff243d7877fb75f0e0a95fb46/docs/BETA_1_PROGRESS.md)
 
 ## 前端宿主接入
 
-浏览器经 `FrontendApp` 注入 `FrontendHost`，Windows Wails 阶段将 Go 数据、事件和原生动作接到同一个 `ServiceWindow`。新能力同步更新共享类型、默认值、宿主适配器和测试。 [共享入口](../ui/src/frontend.tsx) · [契约](../ui/src/ui/host.ts) · [默认值](../ui/preferences.defaults.json)
+浏览器经 `FrontendApp` 注入 `FrontendHost`，Windows Wails 将 Go 数据、事件和原生动作接到 `ServiceWindow`。新能力同步更新共享类型、默认值、宿主适配器和测试。[共享入口](../ui/src/frontend.tsx) · [契约](../ui/src/ui/host.ts) · [默认值](../ui/preferences.defaults.json)
 
-- `read`、`execute` 返回宿主确认的快照。查询失败报告错误，确认停止后才报告 `stopped`。操作串行，过期读取可取消，设备已接收的写入由宿主收尾。异步结果以设备任务为准。
-- `subscribe` 通知重读，无订阅时轮询。隐藏时暂停，恢复可见或上线时刷新。读取中的通知合并为一次后续刷新，断线保留已有配置和日志。Windows 先注册事件再读初始化快照，并合并期间收到的事件。OpenWrt 与 Debian 共用 HTTP 适配器，登录返回实际平台，关键写入由服务端复核。
-- 能力字段控制入口是否可见。`false` 表示关闭，缺省表示宿主不提供。模式、入站编辑、端口覆盖各自声明。应用与内核分别报告更新状态，内核渠道、代理及确认后的进度走共享契约。配置预览按档案 ID 读取最近成功的原文，单来源用当前来源。日志显示纯文本，主题和语言默认跟随系统。
-- Windows 由安装器注册按需服务，GUI 以桌面用户权限管理所有连接模式。服务不可用时，共享界面显示安装器修复提示。UWP 环回豁免独立按需提权。
+- `read`、`execute` 返回宿主确认的快照；操作串行，异步结果以设备任务为准。`subscribe` 通知重读，无订阅时轮询，隐藏暂停、恢复刷新。OpenWrt 与 Debian 共用 HTTP 适配器，关键写入由服务端复核。
+- 能力字段控制入口可见性（`false` 关闭，缺省不提供）。应用与内核分别报告更新状态；日志为纯文本，主题和语言默认跟随系统。
+- Windows 由安装器注册按需服务，GUI 随启动令牌运行并通过服务管理连接；服务不可用时提示修复。UWP 环回豁免有实际变更时才写入，普通 GUI 使用同用户提权助手，已提权的 GUI 直接保存并回读确认。
 
 ### Windows Mica
 
-Windows 宿主通过原生窗口应用桌面外观。DWM 确认可用时启用 Mica，回退用共享中性背景。首帧可读缓存，偏好以宿主回读为准。`sing-man-frontend.html` 用于离线评审，Mica、权限和原生服务要在实际宿主验收。
+DWM 可用时启用 Mica，否则回退共享中性背景。首帧可读缓存，偏好以宿主回读为准。`sing-man-frontend.html` 仅用于离线评审，Mica、权限和原生服务须在实际宿主验收。
 
 ### Dashboard 接入
 
-优先使用用户已配置的原生 `/dashboard/`，其次使用 Clash `/ui/`。GUI 默认启用官方 Dashboard 补齐，独立于 WebUI 状态与配置覆盖总开关，界面无需单独开关。原配置缺少两种面板且未显式禁用面板时，Go 只在 GUI 的运行配置中追加原生 `api` 服务，绑定 `127.0.0.1` 的可用随机端口并生成随机密钥，启用官方 `/dashboard/`，由 sing-box 下载面板资源。保留原有服务、TLS、配置文件和订阅原文。已有面板配置无法使用时，沿用面板错误状态。独立运行候选通过 `sing-box check` 后交给内核。 [Alpha 7 桌面实现](https://github.com/Leovikii/sing-man/blob/v0.1.0-alpha.7/desktop/src-tauri/src/native_api.rs) · [上游配置](https://sing-box.sagernet.org/configuration/service/api/#dashboard)
+优先使用已有原生 `/dashboard/`，其次 Clash `/ui/`。GUI 默认自动补齐官方 Dashboard（仅写入运行副本，绑定 `127.0.0.1` 随机端口与随机密钥，不改原始配置，无需单独开关）；运行候选经 `sing-box check` 后交给内核。[上游配置](https://sing-box.sagernet.org/configuration/service/api/#dashboard)
 
-确认监听套接字属于当前核心，分别探测页面及 API，显示等待、下载、失败和就绪。设置切换保留 iframe，内核会话变化时重载。Windows 直连归属已核验的用户回环面板。其余 Windows 面板使用独立回环来源，代理端口跨应用启动保留，冲突时重选。Debian 和 OpenWrt 的 WebUI 为面板使用同一监听地址上的独立端口，允许在管理网络上访问该端口。管理入口以一次性链接换取独立面板 Cookie，代理在校验监听归属后向内核注入认证。管理 Cookie 和认证头不会转发给内核。Linux 面板上游仍须显式监听 `127.0.0.1`。代理限制资源路径、方法和实时连接。 [上游配置](https://sing-box.sagernet.org/configuration/service/api/#dashboard)
+- 确认监听套接字归属当前内核后再探测页面与 API；设置切换保留 iframe，内核会话变化时重载。
+- Windows 用户回环面板可直连，其余使用独立回环代理端口；Debian/OpenWrt 使用管理监听地址上的独立端口，管理入口以一次性链接换取独立面板 Cookie，代理校验归属后向内核注入认证，不转发管理凭据。Linux 面板上游须显式监听 `127.0.0.1`。
 
 ### 不限端口覆盖
 
-Debian 与 OpenWrt 共用端口范围和日志级别覆盖。WebUI 启用且覆盖总开关开启时才应用覆盖，其余情况使用原配置。Windows GUI 的可选覆盖由总开关控制，官方 Dashboard 补齐独立生效。Go 按当前档案原文判定可用项，宿主据此展示。所有覆盖写入运行副本。
+Debian 与 OpenWrt 共用端口范围和日志级别覆盖（WebUI 启用且覆盖总开关开启时生效）；Windows GUI 可选覆盖由总开关控制，官方 Dashboard 补齐独立生效。所有覆盖仅写入运行副本，档案独立保存开关（默认关闭）。
 
-配置档案独立保存覆盖开关，默认关闭。Go 按出站类型识别 `direct` 和 Windows 的 `bridge`，支持省略动作、`route` 和 `bypass`。在未取反的逻辑规则中删除由 TCP 或 UDP、取反目的端口列表及可选非全局模式条件构成的旁路分支。仅剩一个子规则的 `or` 可展平，整个顶层规则只匹配端口旁路时删除该规则。其余分流动作、规则顺序、DNS、私网及地域分流保持原样。用订阅原文生成候选并校验，运行时确认就绪才提交，失败恢复原配置。模板结构变更时保留已应用版本，提示关闭覆盖后再更新。
+Go 按档案原文判定可用项，剔除逻辑规则中针对 `direct` / Windows `bridge` 的取反目的端口旁路分支，其余规则、DNS 与分流保持原样。候选经校验且运行时就绪后才提交，失败回退；模板不兼容时保留已应用版本并提示关闭覆盖后更新。
 
 ## 构建与验收
 
-`main` 的 PR 由 `Main branch gate` 汇总检查。共享 UI、根锁文件或发布流程变更跑完整矩阵。PR 使用未签名 Windows 评审件和临时服务器签名密钥。 [CI](../.github/workflows/ci.yml)
+`main` 的 PR 由 `Main branch gate` 汇总检查，共享 UI、根锁文件或发布流程变更跑完整矩阵。PR 使用未签名 Windows 评审件和临时签名密钥。[CI](../.github/workflows/ci.yml)
 
 ### Windows
 
-Windows 使用 Wails 宿主。Go 测试覆盖本地管道身份、内核进程监管、系统代理恢复和 Dashboard。真实内核测试在隔离 Windows 安装中运行，先通过 GUI 下载官方内核，再关闭 GUI 并设置 `SING_MAN_TEST_INSTALLED_SERVICE=1`。安装脚本支持 `-ReinstallFrom` 传入 Alpha 9 安装包，验证旧的每用户版完整卸载后重装。Alpha 10 及后续同布局安装验证原位升级。
+Windows 使用 Wails 宿主。真实内核测试需在隔离安装中先经 GUI 下载官方内核，关闭 GUI 后设置 `SING_MAN_TEST_INSTALLED_SERVICE=1` 运行。涉及服务生命周期的改动须在物理机验证系统代理恢复与睡眠唤醒；稳态服务私有工作集目标 ≤ 10 MB、空闲 CPU 接近 0%、无周期性定时器唤醒。
 
-涉及服务生命周期的改动在物理机验证系统代理恢复及睡眠唤醒。运行期服务进程的私有工作集目标为 ≤ 10 MB，空闲 CPU 接近 0%，无周期性定时器唤醒。[Alpha 10 实机基线](https://github.com/Leovikii/sing-man/blob/31b5c963e24fa24d84bc5cc2778cbaf8c718cacb/docs/ALPHA_10_PROGRESS.md)
-
-Windows GUI 的日志页记录 Sing Man 程序事件，sing-box 运行日志由 Dashboard 提供。服务侧保留有界的启动诊断和 Dashboard 下载状态，异步状态通知使用命名管道的单条消息写入。未写入数据即超时时保留会话，恢复或收到下一次 RPC 后合并补发。唤醒后的短时状态探测超时保留控制管道，确认内核退出或断管后在恢复窗口内重试一次。自动连接只在需要等待网络时订阅默认路由变化。智能模式复用原有探测，始终连接模式在路由就绪时尝试启动。相同默认路由的失败不会重复探测，手动停止取消监听并在本次 GUI 会话内禁止自动启动。
+GUI 日志页记录 Sing Man 事件，sing-box 日志由 Dashboard 提供。启用自动连接时，服务在内核运行期间按需监听物理默认路由与电源事件。停核后由 GUI 监听恢复条件，`smart` 还监听连通性变化，恢复完成即释放监听。手动停止取消本次恢复，直到下一次手动启动或重启成功后才重新启用策略。
 
 ```powershell
 pnpm install --frozen-lockfile
@@ -54,19 +52,14 @@ $version = (Get-Content -Raw VERSION).Trim()
 
 #### 安装包
 
-Alpha 10 起 Windows 安装包以管理员权限运行（`RequestExecutionLevel admin`），默认安装至 `%ProgramFiles%\Sing Man`，并调用原生 Win32 API 自动注册按需启动的内核服务 `sing-man-service` 与初始化 `%ProgramData%\Sing Man\` 受保护目录（严禁经 `powershell.exe`/`cmd.exe`/`sc.exe` 注册服务）。安装及校验完成后，安装器降权以当前桌面用户身份启动普通权限的 Sing Man GUI 并自动关闭安装窗口。
-
-Windows 安装包不得捆绑 WebView2 运行库或引导程序。NSIS 复用系统已有 WebView2，缺失时从 Microsoft 下载并验签，安装后复查注册。下载或安装失败时显示提示并允许重试。缺失路径仅做代码核查，禁止在没有 WebView2 的环境中测试。安装验收在已安装 WebView2 的环境中进行，覆盖断网安装。
-
-卸载前等待程序退出以清理内核和代理，随后停止并注销 `sing-man-service`，交互与静默卸载均完整清除程序目录、受保护服务数据及用户应用数据。原位升级（`/UPDATE`）保持现有设置与内核数据并同步服务版本。更新上游 NSIS 模板时保留 MIT / Apache-2.0 许可与版权头。[上游](https://github.com/tauri-apps/tauri/blob/tauri-bundler-v2.9.4/crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi)
-
-安装器、卸载器、服务程序及主程序共用 Sing Man 品牌 ICO 并补齐 PE 版本元数据。交互卸载确认页明示清理范围。验收覆盖确认、取消和静默卸载，以及文件占用时的重试。
-
-交互安装固定安装至 `%ProgramFiles%\Sing Man` 并保留进度页面。安装及校验成功后降权启动 Sing Man 并自动关闭安装窗口。启动失败时提示重试或从开始菜单打开。普通静默安装只安装程序与服务，`/UPDATE` 完成原位替换与服务同步后降权启动程序。 [NSIS 安装流程](../cmd/gui/installer.nsi)
+- 安装包以管理员权限运行（`RequestExecutionLevel admin`），固定安装至 `%ProgramFiles%\Sing Man`，通过原生 Win32 API 注册按需服务 `sing-man-service` 并初始化受保护目录 `%ProgramData%\Sing Man\`（严禁经 `powershell.exe`/`cmd.exe`/`sc.exe` 注册服务）。[NSIS 安装流程](../cmd/gui/installer.nsi)
+- 交互安装与 `/UPDATE` 原位升级校验完成后，以当前桌面用户身份启动 GUI 并自动关闭窗口。普通 UAC 桌面使用 Explorer 的中完整性令牌。已提权桌面仅允许同一用户的高完整性令牌回退启动。启动失败提供重试，普通静默安装不拉起 GUI。`/UPDATE` 保留设置与内核数据并同步服务版本。
+- 不得捆绑 WebView2 运行库或引导程序；缺失时从 Microsoft 下载、验签并安装，失败允许重试。缺失路径仅做代码核查，安装验收在已装 WebView2 的环境进行（覆盖断网安装）。
+- 卸载前先退出程序清理内核与代理，再注销服务并清除程序、服务及用户数据。安装器、卸载器、服务及主程序共用品牌 ICO 与 PE 版本元数据；更新上游 NSIS 模板须保留 MIT / Apache-2.0 许可头。[上游](https://github.com/tauri-apps/tauri/blob/tauri-bundler-v2.9.4/crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi)
 
 ### Linux 打包与测试
 
-使用匹配目标固件的 OpenWrt SDK。`cmd/cli/build.sh` 嵌入浏览器界面与共享默认值，APK 和 DEB 共用同一 ELF。
+使用匹配目标固件的 OpenWrt SDK。`cmd/cli/build.sh` 嵌入前端与共享默认值，APK 和 DEB 共用同一 ELF。
 
 ```sh
 pnpm install --frozen-lockfile
@@ -75,56 +68,46 @@ go test ./...
 go vet ./...
 ```
 
-容器检查包和 CLI，虚拟机或设备验证原生服务、卸载重装、管理网访问及固件升级。把测试密码经标准输入交给 `cmd/cli/tests/integration/smoke.sh <http-origin> <expected-version> [OpenWrt|Debian] [username]`，验证首次设密或登录、健康和管理 API。用独立测试密钥验证有效签名和篡改拒绝。 [签名](#签名)
+容器检查包和 CLI，虚拟机或实机验证原生服务、卸载重装、管理网访问及固件升级。用标准输入传密码执行 `cmd/cli/tests/integration/smoke.sh <http-origin> <expected-version> [OpenWrt|Debian] [username]` 做冒烟验证，并用独立测试密钥验证签名与篡改拒绝。[签名](#签名)
 
 ## 服务端
 
-OpenWrt 通过 procd、UCI 和 ubus 适配原生服务，Debian 使用 systemd 和 journalctl。两者共用 Go 程序、浏览器及 SSH 入口。`cmd/cli` 组装 CLI，`internal/server` 处理 HTTP、会话与代理，`internal/manager` 维护状态及任务，`internal/platform` 封装系统操作。
+OpenWrt 经 procd、UCI、ubus 适配，Debian 经 systemd、journalctl 适配；两者共用 `cmd/cli`、`internal/server`、`internal/manager`、`internal/platform`。
 
 ### 独立脚本边界
 
-Go 服务端独立完成内核运维。Alpha 8 的脚本仅管理 Sing Man 的安装与卸载。验收从未预装 Sing Man 的设备开始，验证 WebUI 和 CLI 的内核维护。 [脚本开发](#脚本开发)
+CLI 安装脚本仅负责 Sing Man 的安装与卸载，内核运维、WebUI 与密码管理全部由 Go 后端承担。[脚本开发](#脚本开发)
 
 ### 权限与访问
 
-- 无特权 `serve` 经受限 Unix socket 调用特权 `worker`，校验权限、对端身份和固定消息类型。原生命令用固定程序、独立参数和超时，SSH 和 WebUI 写入共用操作及设备锁。
-- 登录限速，限制请求体。UI 与 API 校验 Host，HTTP 会话 Cookie 采用主机专属范围并使用 `HttpOnly` 和 `SameSite`。写入校验 HTTP 请求来源和 CSRF，配置、日志、命令及任务结果要求认证。WebUI 使用有界内存会话表，进程重启后需重新登录。登出撤销对应登录发出的 Dashboard 链接和 Cookie，并中止其活动代理连接。 [HTTP 路由](../internal/server)
-- 订阅仅接受 HTTPS，拒绝内嵌凭据。订阅请求及重定向使用 `User-Agent: sing-box`，逐跳检查重定向、地址及大小，默认拒绝回环、链路本地和内网地址。私有订阅由管理员逐主机授权，错误、响应和日志不得泄露令牌、密钥或请求头。[用户指南](SERVER.md)
+- 无特权 `serve` 经受限 Unix socket 调用特权 `worker`，校验对端身份与固定消息类型；SSH 与 WebUI 写入共用操作及设备锁。
+- 登录限速并限制请求体；UI/API 校验 Host，会话 Cookie 使用 `HttpOnly`、`SameSite` 及主机专属范围，写入校验来源与 CSRF。会话存于有界内存表（重启失效），登出同时撤销 Dashboard 链接、Cookie 及活动代理连接。[HTTP 路由](../internal/server)
+- 订阅仅接受无内嵌凭据的 HTTPS，使用 `User-Agent: sing-box`，逐跳校验重定向、地址与大小，默认拒绝私网/回环地址（私有订阅须管理员逐主机授权），日志与错误不得泄露凭据。[用户指南](SERVER.md)
 
 ### 配置与设备状态
 
-- `/etc/sing-man/` 保存管理配置和档案原文。事务及回退包存于 OpenWrt 的 `/usr/lib/sing-man/state/` 或 Debian 的 `/var/lib/sing-man/`，socket 与临时调度信息放运行目录。写入检查路径归属，用同文件系统临时文件、`fsync` 和原子改名。
-- 首次初始化时，OpenWrt 默认启用 WebUI，Debian 默认禁用。默认 HTTP 地址为 `[::]:9091`。首次打开 WebUI 时创建管理员账号和至少 4 个字符的密码，保存加盐哈希。改密或恢复首次设密会使旧会话失效。SSH 可用 `--username NAME --password-stdin` 自动初始化。修改监听经健康检查后提交，失败时恢复旧设置。[SSH 用法](SERVER.md#webui-management)
-- OpenWrt 使用固件自带的 `jsonfilter` 选择稳定版和预发行，采用系统 `sort` 按版本号排序。联网安装仍用 `curl` 约束 HTTPS 跳转、连接超时和下载超时。仅在缺少验签、并发锁或下载工具时由安装器补齐对应依赖。 [安装器](../shell/installer/main.sh)
-- Linux 自动识别现有 sing-box 软件包、标准路径下的二进制和原生服务。首次 CLI 初始化检查当前更新通道，复用 Go 更新组件原位覆盖安装严格更新的官方包。安装失败从已验证的原包或独立二进制备份回退。无原生服务的独立二进制使用 Sing Man 随包提供的服务。OpenWrt 沿用 UCI 的 `conffile` 和 `workdir`，由 `ubus` 确认状态，日志使用有限容量的 `logread`。查询失败报告状态不可用。
-- 自启与运行状态分别读取，更改自启保留运行状态。OpenWrt 既有 init 脚本缺少 `sing-box.main` 时，由该脚本控制自启及启停。原生启动链接与延迟任务互斥，关掉自启可保留延迟偏好，卸载应用时恢复原生自启方式。
-- 按档案原文生成候选，通过 `sing-box check` 后持锁复核配置摘要，再原子替换。运行时等新版就绪后提交，失败恢复配置和运行状态。删除当前已生效档案前须停机。
+- `/etc/sing-man/` 存配置与档案原文，事务及回退包存于 OpenWrt `/usr/lib/sing-man/state/` 或 Debian `/var/lib/sing-man/`；写入校验归属并用临时文件 + `fsync` + 原子改名。
+- 首次初始化 OpenWrt 默认启用 WebUI、Debian 默认禁用，默认监听 `[::]:9091`；改密或重置会失效旧会话，修改监听经健康检查提交，失败恢复。[SSH 用法](SERVER.md#webui-management)
+- 自动识别既有 sing-box 包、二进制与原生服务；自启与运行状态分离，原生自启链接与延迟任务互斥，卸载时恢复原生自启。配置变更经 `sing-box check`、持锁复核摘要与运行就绪确认后提交，失败回退；删除当前生效档案前须停机。
 
 ### 安装、更新与恢复
 
-- 应用包安装前验签。清单绑定产品、版本、平台、架构、文件名、大小和 SHA-256。服务端用原生包管理器安装已校验的内核包及其依赖。 [签名](#签名) · [内核下载与更新](#内核下载与更新)
-- 应用更新拒绝降级，稳定通道拒绝预发行。更新连接和重定向只使用无内嵌凭据的 HTTPS，默认拒绝内网地址。管理员指定的私有发行源只允许其配置的主机和端口。Windows 由已安装的提权助手把应用安装包复制到受保护目录，复验签名清单、大小和摘要后执行。
-- 独立进程持锁更新。预检依赖、磁盘、版本、旧包和配置，写入事务记录后才变更设备。WebUI 刷新后按任务 ID 续读。确认目标版本和核心或管理进程就绪后提交，失败从本地包及配置回退。恢复受阻时保留材料及 SSH 入口。
-- OpenWrt 固件保留清单覆盖配置及凭据。刷机前用 `sysupgrade -l` 检查，刷机后重装包并核对内核来源，确认配置有效后恢复运行。 [设备维护](SERVER.md#update-recover-and-uninstall)
-- Debian 和 OpenWrt 共用 Go 卸载准备，平台包钩子在移除时清理 Sing Man 的配置、凭据、服务、恢复与运行数据。系统 sing-box 按独立的内核生命周期管理。[服务端卸载](SERVER.md#update-recover-and-uninstall)
+- 应用包安装前用清单验签（绑定产品、版本、平台、架构、文件名、大小、SHA-256），拒绝降级，稳定通道拒绝预发行；更新仅走无内嵌凭据 HTTPS 且默认拒绝内网地址（私有源限于其配置主机与端口）。[签名](#签名) · [内核下载与更新](#内核下载与更新)
+- 独立进程持锁更新并记录事务，预检通过后才变更设备，确认就绪后提交，失败从本地包与配置回退。
+- OpenWrt 固件保留清单覆盖配置与凭据（刷机前用 `sysupgrade -l` 核查）；Debian/OpenWrt 卸载清理 Sing Man 自身数据，保留独立管理的系统 sing-box。[设备维护](SERVER.md#update-recover-and-uninstall)
 
 ## 内核下载与更新
 
-- Windows、Debian 和 OpenWrt 后端调用同一个组件完成 sing-box 的版本发现、附件选择、下载和校验。图形界面、CLI 和 WebUI 安装器的首装和更新都经宿主后端进入该组件。平台适配器负责软件包安装、服务控制和本地恢复。
-- 使用 SagerNet 官方 GitHub Release。默认选择最新稳定版，用户开启内核预览后纳入预发行。按平台和架构匹配官方附件，检查文件名、大小及 GitHub 公布的 SHA-256，校验通过后才交给平台安装。禁止固定首装版本和执行上游安装脚本。
-- 独立获取可信 Release 元数据的方案仍暂缓。[信任链历史方案](https://github.com/Leovikii/sing-man/blob/v0.1.0-alpha.9/docs/ALPHA_9_PLAN.md#1-内核下载信任链与安装包校验)
-- 验收稳定与预览、直连与代理、代理失败、错误架构及摘要不符。Linux 用默认软件包的全新虚拟机验证首装和更新。
+- Windows、Debian、OpenWrt 共用同一组件从 SagerNet 官方 GitHub Release 发现、选择、下载并校验 sing-box（默认最新稳定版，开启内核预览纳入预发行），校验文件名、大小及 GitHub SHA-256 后交给平台安装；禁止固定首装版本或调用上游脚本。
+- 验收覆盖稳定/预览、直连/代理、代理失败、错误架构与摘要不符。
 
 ### Alpha 8 下载加速
 
-- 内核首装和更新沿用同一个开关。默认使用项目固定的 gh-proxy 端点，关闭后直连 GitHub。版本查询、附件下载及 Windows 服务的摘要复验采用同一次选择。
-- CLI 安装脚本下载应用包时使用同一端点与默认值。应用包按签名清单验签。加速失败时报告失败步骤，允许关闭加速后重试。
+内核首装和更新默认通过固定 gh-proxy 端点下载，关闭加速时直连 GitHub。CLI 安装脚本默认直连，可在交互提示开启同一端点，或在命令中指定 `--accelerate`。同一次操作内的查询、下载与摘要复验使用同一路径。安装脚本仅在加速请求遇到非 404 错误时提示改用直连。
 
 ## 脚本开发
 
-### 依赖与交互
-
-CLI 安装器优先使用系统工具，只准备下载和验签所需的依赖。菜单提供安装和卸载。安装预检暂存和目标文件系统，空间不足时提示并退出。安装完成后交给 Go 程序初始化。内核生命周期、WebUI 和密码从 CLI 或 WebUI 管理。 [安装说明](SERVER.md#install)
+CLI 安装器优先使用系统工具（OpenWrt 使用 `jsonfilter` 与 `sort`，联网使用 `curl` 约束 HTTPS 与超时），仅补齐缺失的下载/验签/并发锁依赖，预检磁盘空间后安装并交由 `sing-man` 初始化。[安装说明](SERVER.md#install) · [安装器](../shell/installer/main.sh)
 
 ### 构建与验签
 
@@ -134,21 +117,13 @@ bash shell/sign.sh output/shell /path/to/usign /path/to/review.sec /path/to/revi
 bash shell/tests/installer.sh /path/to/usign
 ```
 
-脚本使用 `shell/installer/VERSION`。修改脚本后运行 `bash shell/build.sh`，将生成的 `output/shell/install-sing-man.sh` 同步到 README 指向的 `shell/downloads/`。CI 比对两份脚本，签名版随 `shell-downloads` 产物交付。CI 使用临时密钥验证签名与篡改拒绝，在 Debian 和原版 OpenWrt 基础镜像验证 Shell 入口。安装功能在干净虚拟机验证。
+脚本版本独立维护于 `shell/installer/VERSION`。修改后运行 `bash shell/build.sh` 并将 `output/shell/install-sing-man.sh` 同步至 `shell/downloads/`，CI 校验一致性并随 `shell-downloads` 产物交付签名版。
 
 ## 发布
 
-`VERSION` 对应标签 `v<version>`，同步各平台版本并填写变更日志。递增版本并合并到 `main` 后，CD 从同一提交构建、签名和验收草稿，再公开发行。Alpha、Beta 和 RC 标为预发行。续跑草稿或修复发行时，从 `main` 手动运行 Release 并指定标签与源提交 SHA，工作流复用该提交绑定的草稿。 [变更日志](CHANGELOG.md) · [发布工作流](../.github/workflows/release.yml)
+`VERSION` 对应标签 `v<version>`，合入 `main` 后由 CD 从同一提交构建、签名、验收草稿并发布（Alpha/Beta/RC 标为预发行）。所有新发行使用可编辑 GitHub Release（关闭 Release immutability），工作流默认只读、仅发布任务授予 `contents: write`。续跑草稿或同版本重发时从 `main` 手动触发并指定标签、源提交 SHA（重发另填 `replace_release_id`）。[发布工作流](../.github/workflows/release.yml)
 
-### 发行设置
-
-所有新发行使用可编辑的 GitHub Release，仓库关闭 Release immutability。历史不可变发行标签仍受 GitHub 锁定。保留 `main` 的 PR 合并保护和 `Main branch gate`。工作流默认只读，发布任务单独授予 `contents: write`。 [GitHub 发行规则](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)
-
-明确要求同版本重新发布时，从 `main` 手动运行 Release 并指定原标签、新源提交 SHA 和旧可编辑发行的 `replace_release_id`。签名与安装验证通过后，工作流删除指定旧发行及标签，并在新提交上用原版本号发布。若中断，可用相同参数续跑草稿。
-
-### 公开附件
-
-公开附件只包含以下带版本号的程序安装包。
+公开附件仅含以下带版本号安装包，更新索引与签名清单存放在 `release-metadata` 分支 `releases/v<version>/`：
 
 | 平台 | 附件 |
 | --- | --- |
@@ -156,14 +131,15 @@ bash shell/tests/installer.sh /path/to/usign
 | Debian amd64 | `sing-man-debian-amd64-<version>.deb` |
 | OpenWrt x86_64 | `sing-man-openwrt-x86_64-<version>.apk` |
 
-更新索引与签名清单存放在 `release-metadata` 分支的 `releases/v<version>/`。NSIS、DEB 和 APK 使用固定名称的清单，绑定带版本号的安装包。产品和脚本独立维护版本，脚本及签名由 CI 交付，诊断归档留在 CI。 [脚本构建](#构建与验签)
-
 ### 签名
 
-- Windows 可选用 `WINDOWS_SIGNING_PFX` 和 `WINDOWS_SIGNING_PASSWORD` 为程序及 NSIS 安装包加上 Authenticode 签名。两项均未配置时，工作流仍构建并验证安装包。两种情况下都使用最终安装包的 SHA-256 生成 `usign` 签名清单。 [发布工作流](../.github/workflows/release.yml)
-- Windows、Debian 与 OpenWrt 共用 `usign` 发布密钥和 Go 验签，Debian 与 OpenWrt 继续使用现有 `release.pub`。正式私钥由 release 环境的 `SERVER_USIGN_PRIVATE_KEY` 提供。测试密钥可用 OpenWrt SDK 的 `staging_dir/host/bin/usign` 生成。 [签名脚本](../cmd/cli/sign-release.sh)
-- `release` 环境仅允许 `main`，配置 `SERVER_USIGN_PRIVATE_KEY`。私钥 secret 保存文件原文，代码仅提交公钥。 [仓库设置](https://github.com/Leovikii/sing-man/settings)
+- Windows 可选配置 `WINDOWS_SIGNING_PFX` 与 `WINDOWS_SIGNING_PASSWORD` 加 Authenticode 签名，无论是否配置均基于最终安装包 SHA-256 生成 `usign` 清单。
+- 三平台共用 `usign` 发布密钥与 Go 验签；正式私钥存于仅允许 `main` 的 `release` 环境 `SERVER_USIGN_PRIVATE_KEY`，仓库仅提交公钥 `release.pub`。[签名脚本](../cmd/cli/sign-release.sh)
+
+## 无限期暂缓
+
+- **内核下载独立可信 Release 元数据**：不依赖单点 API 的独立元数据信任链方案暂缓。[历史方案](https://github.com/Leovikii/sing-man/blob/v0.1.0-alpha.9/docs/ALPHA_9_PLAN.md#1-内核下载信任链与安装包校验)
 
 ## 资源来源
 
-共享图标来自 WinBox。所有 SVG 原稿都保留在仓库，运行时暂未使用的素材也要保留。重构时可以迁移素材目录，并同步更新引用。Windows 的基本、系统代理、TUN 和组合模式托盘 SVG 原稿位于 `cmd/gui/assets/source/`，ICO 和 PNG 从原稿派生。分发时保留仓库、上游模板与依赖的适用许可。 [共享图标](../ui/src/assets/sing-man.svg) · [托盘原稿](../cmd/gui/assets/source/) · [WinBox 原始素材](https://github.com/Leovikii/WinBox/tree/3af7d1e9f33b5a9a6e63416bb2cac9a830891ccf/frontend/src/assets/icon-builder/src)
+共享图标来自 WinBox；所有 SVG 原稿均保留在仓库中不得删除，迁移目录时同步更新引用。Windows 托盘 SVG 原稿位于 `cmd/gui/assets/source/`，ICO/PNG 从原稿派生；分发保留适用许可。[共享图标](../ui/src/assets/sing-man.svg) · [托盘原稿](../cmd/gui/assets/source/) · [WinBox 原始素材](https://github.com/Leovikii/WinBox/tree/3af7d1e9f33b5a9a6e63416bb2cac9a830891ccf/frontend/src/assets/icon-builder/src)

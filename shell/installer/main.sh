@@ -30,7 +30,7 @@ check_space() {
 github_download() {
     if download "${relay:+$relay/}$1" "$2" "${3:-180}" "${4:-67108864}"; then return 0; fi
     printf 'Download failed for %s (HTTP %s).\n' "${1##*/}" "${http_status:-000}" >&2
-    if [ -n "$relay" ]; then
+    if [ -n "$relay" ] && [ "${http_status:-}" != 404 ]; then
         printf '%s\n' 'Disable download acceleration to retry directly.' >&2
     fi
     [ "${http_status:-}" != 404 ] || return 4
@@ -39,10 +39,11 @@ github_download() {
 
 action=${1:-menu}
 if [ "$#" -gt 0 ]; then shift; fi
-file='' manifest='' signature='' version='' channel=stable relay=$DEFAULT_MIRROR direct_choice=''
+file='' manifest='' signature='' version='' channel=stable relay='' acceleration_choice=''
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        --direct) relay=''; direct_choice=1; shift ;;
+        --direct) relay=''; acceleration_choice=1; shift ;;
+        --accelerate) relay=$DEFAULT_MIRROR; acceleration_choice=1; shift ;;
         --preview) channel=preview; shift ;;
         --file|--manifest|--signature|--version)
             [ "$#" -ge 2 ] || die "Missing value for $1."
@@ -58,11 +59,12 @@ while [ "$#" -gt 0 ]; do
 done
 if [ "$action" = menu ]; then
     [ -t 0 ] || die 'Use install or uninstall without a terminal.'
-    printf 'Sing Man\n1. Install\n2. Uninstall\n> '
+    printf 'Sing Man\n1. Install\n2. Install preview\n3. Uninstall\n> '
     IFS= read -r choice || exit 0
     case "$choice" in
-        1) action=install ;;
-        2) action=uninstall ;;
+        1) action=install; channel=stable ;;
+        2) action=install; channel=preview ;;
+        3) action=uninstall ;;
         *) exit 0 ;;
     esac
 fi
@@ -88,15 +90,15 @@ case "$action" in
         done
         exit 0
         ;;
-    *) die 'Usage: install-sing-man.sh [install [--direct|--preview]|uninstall]' ;;
+    *) die 'Usage: install-sing-man.sh [install [--accelerate|--direct] [--preview]|uninstall]' ;;
 esac
 [ -z "$version" ] || valid_version "$version" || die 'Invalid release version.'
-if [ -z "$file$direct_choice" ] && [ -t 0 ]; then
-    printf 'Enable download acceleration? [Y/n] '
+if [ -z "$file$acceleration_choice" ] && [ -t 0 ]; then
+    printf 'Enable download acceleration? [y/N] '
     IFS= read -r answer || exit 0
     case "$answer" in
-        ''|y|Y|yes|YES) ;;
-        n|N|no|NO) relay='' ;;
+        y|Y|yes|YES) relay=$DEFAULT_MIRROR ;;
+        ''|n|N|no|NO) ;;
         *) die 'Choose yes or no.' ;;
     esac
 fi
@@ -141,16 +143,10 @@ else
     [ -z "$manifest$signature" ] || die 'Use --file for a local package.'
     selection=0
     [ -n "$version" ] || select_version "$asset" '' || selection=$?
-    if [ "$selection" -eq 4 ] && [ "$channel" = stable ] && [ -t 0 ]; then
-        printf 'No stable release is available. Install a preview? [y/N] '
-        IFS= read -r answer || exit 0
-        case "$answer" in
-            y|Y|yes|YES)
-                channel=preview
-                select_version "$asset" '' || die 'No eligible preview release found.'
-                ;;
-            *) exit 0 ;;
-        esac
+    if [ "$selection" -eq 4 ] && [ "$channel" = stable ]; then
+        die 'No eligible stable release found. Choose Install preview or run sh install-sing-man.sh install --preview.'
+    elif [ "$selection" -eq 4 ]; then
+        die 'No eligible release found for preview installation.'
     elif [ "$selection" -ne 0 ]; then
         die "Could not select a $channel release."
     fi

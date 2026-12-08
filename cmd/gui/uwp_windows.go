@@ -201,10 +201,27 @@ func (b *Backend) SetUWPExemptions(changes []UWPChange) error {
 	if err != nil {
 		return err
 	}
+	return saveUWPChanges(apps, changes, windows.GetCurrentProcessToken().IsElevated(), func(actions []string) error {
+		ctx, cancel := context.WithTimeout(b.context, time.Minute)
+		defer cancel()
+		return applyUWP(ctx, actions, changes)
+	}, func() error {
+		return b.runUWPAsAdministrator(changes)
+	})
+}
+
+func saveUWPChanges(apps []UWPApp, changes []UWPChange, elevated bool, apply func([]string) error, elevate func() error) error {
 	actions, err := uwpActions(apps, changes)
 	if err != nil || len(actions) == 0 {
 		return err
 	}
+	if elevated {
+		return apply(actions)
+	}
+	return elevate()
+}
+
+func (b *Backend) runUWPAsAdministrator(changes []UWPChange) error {
 	user, err := sessionUser()
 	if err != nil {
 		return err

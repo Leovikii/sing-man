@@ -115,9 +115,6 @@ func main() {
 		}
 		return
 	}
-	if windows.GetCurrentProcessToken().IsElevated() {
-		log.Fatal("Sing Man GUI requires a standard desktop user token")
-	}
 	status, err := windows.WaitForSingleObject(lock, 0)
 	if err != nil || (status != windows.WAIT_OBJECT_0 && status != windows.WAIT_ABANDONED) {
 		signalWindow(instance, "show")
@@ -152,7 +149,7 @@ func main() {
 				client.Close()
 			}
 		}()
-	}, backend.resumeAutomaticConnection)
+	}, backend.suspendAutomaticConnection, backend.resumeAutomaticConnection)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -351,7 +348,7 @@ func main() {
 		if !autostart {
 			show()
 		}
-		backend.startAutomaticConnection(false)
+		backend.startAutomaticConnection(true)
 		go backend.checkAppInBackground()
 	})
 	if err := app.Run(); err != nil {
