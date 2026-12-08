@@ -16,13 +16,14 @@ func sessionWindowClassName() *uint16 {
 
 // watchSessionEnd owns a hidden top-level window so broadcasts still arrive
 // after the Wails window closes to the tray.
-func watchSessionEnd(restore, resume func()) (func(), error) {
+func watchSessionEnd(restore, suspend, resume func()) (func(), error) {
 	const (
 		wmQueryEndSession = 0x0011
 		wmEndSession      = 0x0016
 		wmClose           = 0x0010
 		wmDestroy         = 0x0002
 		wmPowerBroadcast  = 0x0218
+		apmSuspend        = 4
 		resumeSuspend     = 7
 		resumeAutomatic   = 18
 	)
@@ -43,6 +44,10 @@ func watchSessionEnd(restore, resume func()) (func(), error) {
 			}
 			return 0
 		case wmPowerBroadcast:
+			if suspend != nil && wparam == apmSuspend {
+				suspend()
+				return 1
+			}
 			if resume != nil && (wparam == resumeAutomatic || wparam == resumeSuspend) {
 				resume()
 				return 1

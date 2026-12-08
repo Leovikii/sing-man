@@ -66,10 +66,17 @@ func (serviceHandler) Execute(_ []string, changes <-chan svc.ChangeRequest, stat
 func (s *controlSession) waitForStop(done <-chan struct{}, changes <-chan svc.ChangeRequest, status chan<- svc.Status, running svc.Status, delay time.Duration) {
 	idle := time.NewTimer(delay)
 	defer idle.Stop()
+	policy := newPausePolicy(s)
+	defer policy.close()
 	for {
 		select {
 		case <-done:
 			return
+		case <-policy.routes:
+			policy.refresh = true
+		case <-policy.deadline:
+			policy.deadline = nil
+			policy.refresh = true
 		case <-idle.C:
 			s.lifecycle.Lock()
 			remaining := s.idleRemaining(delay)
@@ -111,12 +118,15 @@ func (s *controlSession) waitForStop(done <-chan struct{}, changes <-chan svc.Ch
 			case svc.PowerEvent:
 				switch request.EventType {
 				case 4:
+					policy.sleep = UptimeMillis()
 					s.powerEvent("suspend")
 				case 18:
+					policy.refresh = true
 					s.powerEvent("resume")
 				}
 			}
 		}
+		policy.update()
 	}
 }
 
@@ -126,6 +136,7 @@ type controlSession struct {
 	current   atomic.Pointer[engine]
 	conn      atomic.Pointer[net.Conn]
 	writer    sync.Mutex
+	operation sync.Mutex
 	lifecycle sync.Mutex
 	busy      bool
 	stopping  bool
@@ -394,9 +405,12 @@ func (s *controlSession) servePeer(ctx context.Context, conn net.Conn, root stri
 	s.current.Store(e)
 	defer func() {
 		s.conn.Store(nil)
+		s.operation.Lock()
+		defer s.operation.Unlock()
 		if err := errors.Join(e.restoreProxy(), e.stop()); err != nil {
 			log.Print(err)
 		}
+		e.pause.Close()
 		s.current.Store(nil)
 	}()
 	conn.SetReadDeadline(time.Time{})
@@ -420,6 +434,7 @@ func (s *controlSession) servePeer(ctx context.Context, conn net.Conn, root stri
 		s.resumeEvents()
 		var result Response
 		var err error
+		s.operation.Lock()
 		if request.Operation == InstallCore {
 			err = e.installCore(peerContext, request, func(size int64, destination io.Writer) error {
 				if err := s.write(conn, Response{UploadSize: size}); err != nil {
@@ -442,6 +457,7 @@ func (s *controlSession) servePeer(ctx context.Context, conn net.Conn, root stri
 		}
 		result.Status = e.snapshot()
 		writeErr := s.write(conn, result)
+		s.operation.Unlock()
 		s.finishWork()
 		if writeErr != nil || request.Operation == Shutdown {
 			break
@@ -484,6 +500,9 @@ func (e *engine) execute(ctx context.Context, request Request) (Response, error)
 		e.mu.Lock()
 		e.proxy = request.Proxy
 		e.mu.Unlock()
+		return Response{}, nil
+	case SetAutoPause:
+		e.autoPause = request.AutoPause
 		return Response{}, nil
 	case Check, Start, Restart:
 		switch request.Mode {

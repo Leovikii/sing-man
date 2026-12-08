@@ -131,10 +131,13 @@ type Backend struct {
 	cancelAutomatic    context.CancelFunc
 	autoGeneration     uint64
 	automaticRouteMu   sync.Mutex
-	automaticStarted   bool
 	autoStopped        bool
 	wakingCore         *coreProcess
-	lastResume         time.Time
+	lastResume         int64
+	lastManual         int64
+	pausedAt           int64
+	sleeping           bool
+	automaticWake      chan struct{}
 }
 
 func newBackend(dir string) (*Backend, error) {
@@ -297,7 +300,7 @@ func (b *Backend) ResolveClose(quit bool) {
 	}
 }
 
-func (b *Backend) saveSettings(settings desktopSettings) error {
+func (b *Backend) saveSettings(settings desktopSettings) (result error) {
 	if settings.CloseAction != nil && !slices.Contains([]string{"ask", "tray", "quit"}, *settings.CloseAction) {
 		return errors.New("invalid window close action")
 	}
@@ -322,14 +325,32 @@ func (b *Backend) saveSettings(settings desktopSettings) error {
 		if err := setAutostart(*settings.Autostart); err != nil {
 			return err
 		}
+		defer func() {
+			if result != nil {
+				result = errors.Join(result, setAutostart(previousAutostart))
+				b.autostart.Store(autostartEnabled())
+			}
+		}()
 	}
 	if next.AutoConnect != previous.AutoConnect || next.CloseAction != previous.CloseAction {
-		if err := b.save("settings.json", next); err != nil {
-			if changed {
-				rollback := setAutostart(previousAutostart)
-				b.autostart.Store(autostartEnabled())
-				return errors.Join(err, rollback)
+		b.mu.Lock()
+		client, running := b.service, b.core != nil
+		b.mu.Unlock()
+		if (next.AutoConnect == "off") != (previous.AutoConnect == "off") && running && client != nil {
+			ctx, cancel := context.WithTimeout(b.context, 5*time.Second)
+			defer cancel()
+			if err := b.setAutoPause(ctx, client.Call, next.AutoConnect, false); err != nil {
+				return err
 			}
+			defer func() {
+				if result != nil {
+					rollback, finish := context.WithTimeout(b.context, 3*time.Second)
+					defer finish()
+					result = errors.Join(result, b.setAutoPause(rollback, client.Call, previous.AutoConnect, false))
+				}
+			}()
+		}
+		if err := b.save("settings.json", next); err != nil {
 			return err
 		}
 		b.mu.Lock()
@@ -481,22 +502,30 @@ func (b *Backend) Execute(input Command) (map[string]any, error) {
 		return nil, errors.New("another operation is in progress")
 	}
 	b.mu.Lock()
+	var paused *coreProcess
+	var service *winservice.Client
 	if input.Kind == "stop" {
 		b.autoStopped = true
-		b.wakingCore = nil
 	}
-	if b.cancelAutomatic != nil && (input.Kind == "start" || input.Kind == "stop" || input.Kind == "restart" ||
+	if input.Kind == "start" || input.Kind == "stop" || input.Kind == "restart" ||
 		input.Kind == "selectProfile" || input.Kind == "removeProfile" || input.Kind == "saveProfile" ||
-		input.Kind == "update" || input.Kind == "removeCore" || input.Kind == "saveSettings" && input.Settings.AutoConnect != nil) {
-		b.cancelAutomatic()
-		b.cancelAutomatic = nil
-		b.autoGeneration++
+		input.Kind == "mode" || input.Kind == "setConfigOverrides" || input.Kind == "setInboundOverride" ||
+		input.Kind == "setIPv6Override" || input.Kind == "setLogLevel" ||
+		input.Kind == "update" || input.Kind == "removeCore" || input.Kind == "saveSettings" && input.Settings.AutoConnect != nil {
+		b.lastManual, b.pausedAt, b.wakingCore = winservice.UptimeMillis(), 0, nil
+		b.cancelAutomaticLocked()
+		if b.core != nil && b.core.pause.PausedAt() != 0 {
+			paused, service = b.core, b.service
+		}
 		switch b.status {
 		case "detecting", "networkUnverified", "networkTimeout":
 			b.status = ""
 		}
 	}
 	b.mu.Unlock()
+	if paused != nil {
+		b.serviceExitedLocked(service, paused, false)
+	}
 	if input.Kind == "checkUpdate" || input.Kind == "installUpdate" {
 		if input.Target != "core" && input.Target != "app" {
 			b.action.Unlock()

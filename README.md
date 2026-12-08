@@ -20,6 +20,6 @@ If GitHub is slow, download the script from the CDN.
 wget -O install-sing-man.sh https://cdn.jsdelivr.net/gh/Leovikii/sing-man@main/shell/downloads/install-sing-man.sh && sh install-sing-man.sh
 ```
 
-Choose **Install** to begin. For the preview channel, run `sh install-sing-man.sh install --preview`.
+Choose **Install** for the latest stable release or **Install preview** for the newest eligible stable or preview version. Downloads connect directly to GitHub by default. In scripts, use `install --preview` to include preview versions and `--accelerate` to enable acceleration.
 
 [Installation and setup](docs/SERVER.md)

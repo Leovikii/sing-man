@@ -12,7 +12,7 @@
 
 - `read`、`execute` 返回宿主确认的快照；操作串行，异步结果以设备任务为准。`subscribe` 通知重读，无订阅时轮询，隐藏暂停、恢复刷新。OpenWrt 与 Debian 共用 HTTP 适配器，关键写入由服务端复核。
 - 能力字段控制入口可见性（`false` 关闭，缺省不提供）。应用与内核分别报告更新状态；日志为纯文本，主题和语言默认跟随系统。
-- Windows 由安装器注册按需服务，GUI 以桌面用户权限管理所有连接模式；服务不可用时提示修复，UWP 环回豁免独立按需提权。
+- Windows 由安装器注册按需服务，GUI 随启动令牌运行并通过服务管理连接；服务不可用时提示修复。UWP 环回豁免有实际变更时才写入，普通 GUI 使用同用户提权助手，已提权的 GUI 直接保存并回读确认。
 
 ### Windows Mica
 
@@ -39,7 +39,7 @@ Go 按档案原文判定可用项，剔除逻辑规则中针对 `direct` / Windo
 
 Windows 使用 Wails 宿主。真实内核测试需在隔离安装中先经 GUI 下载官方内核，关闭 GUI 后设置 `SING_MAN_TEST_INSTALLED_SERVICE=1` 运行。涉及服务生命周期的改动须在物理机验证系统代理恢复与睡眠唤醒；稳态服务私有工作集目标 ≤ 10 MB、空闲 CPU 接近 0%、无周期性定时器唤醒。
 
-GUI 日志页记录 Sing Man 事件，sing-box 日志由 Dashboard 提供。自动连接按需监听默认路由变化，手动停止在本次 GUI 会话内禁止自动启动。
+GUI 日志页记录 Sing Man 事件，sing-box 日志由 Dashboard 提供。启用自动连接时，服务在内核运行期间按需监听物理默认路由与电源事件。停核后由 GUI 监听恢复条件，`smart` 还监听连通性变化，恢复完成即释放监听。手动停止取消本次恢复，直到下一次手动启动或重启成功后才重新启用策略。
 
 ```powershell
 pnpm install --frozen-lockfile
@@ -53,7 +53,7 @@ $version = (Get-Content -Raw VERSION).Trim()
 #### 安装包
 
 - 安装包以管理员权限运行（`RequestExecutionLevel admin`），固定安装至 `%ProgramFiles%\Sing Man`，通过原生 Win32 API 注册按需服务 `sing-man-service` 并初始化受保护目录 `%ProgramData%\Sing Man\`（严禁经 `powershell.exe`/`cmd.exe`/`sc.exe` 注册服务）。[NSIS 安装流程](../cmd/gui/installer.nsi)
-- 交互安装与 `/UPDATE` 原位升级校验完成后降权以当前桌面用户身份启动 GUI 并自动关闭窗口，启动失败提供重试；普通静默安装不拉起 GUI。`/UPDATE` 保留设置与内核数据并同步服务版本。
+- 交互安装与 `/UPDATE` 原位升级校验完成后，以当前桌面用户身份启动 GUI 并自动关闭窗口。普通 UAC 桌面使用 Explorer 的中完整性令牌。已提权桌面仅允许同一用户的高完整性令牌回退启动。启动失败提供重试，普通静默安装不拉起 GUI。`/UPDATE` 保留设置与内核数据并同步服务版本。
 - 不得捆绑 WebView2 运行库或引导程序；缺失时从 Microsoft 下载、验签并安装，失败允许重试。缺失路径仅做代码核查，安装验收在已装 WebView2 的环境进行（覆盖断网安装）。
 - 卸载前先退出程序清理内核与代理，再注销服务并清除程序、服务及用户数据。安装器、卸载器、服务及主程序共用品牌 ICO 与 PE 版本元数据；更新上游 NSIS 模板须保留 MIT / Apache-2.0 许可头。[上游](https://github.com/tauri-apps/tauri/blob/tauri-bundler-v2.9.4/crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi)
 
@@ -103,7 +103,7 @@ CLI 安装脚本仅负责 Sing Man 的安装与卸载，内核运维、WebUI 与
 
 ### Alpha 8 下载加速
 
-内核首装/更新与 CLI 安装脚本共用同一规则：单个下载加速开关，默认使用固定 gh-proxy 端点，关闭直连 GitHub；同一次操作内的查询、下载与摘要复验保持一致，失败报告阶段并允许关闭加速重试。
+内核首装和更新默认通过固定 gh-proxy 端点下载，关闭加速时直连 GitHub。CLI 安装脚本默认直连，可在交互提示开启同一端点，或在命令中指定 `--accelerate`。同一次操作内的查询、下载与摘要复验使用同一路径。安装脚本仅在加速请求遇到非 404 错误时提示改用直连。
 
 ## 脚本开发
 
@@ -138,7 +138,6 @@ bash shell/tests/installer.sh /path/to/usign
 
 ## 无限期暂缓
 
-- **Windows 提权桌面启动 GUI**：当桌面本身处于高权限（如内置 `Administrator` 且关闭 UAC / 未启用 `FilterAdministratorToken`）时，`cmd/winservice/desktop_windows.go` 的 `checkMediumToken` 拒绝 `--desktop-launch`，`cmd/gui/main_windows.go` 的 `IsElevated()` 也会使手动启动静默退出（退出码 1，`-H windowsgui` 无提示）。后续若需兼容，保留正常 UAC 桌面的降权启动，仅在 `explorer.exe` 为同用户提权态时放行 `desktop_windows.go` 的 `--desktop-launch` / `--desktop-update-failed` 回退启动，并放宽 `main_windows.go` 的 `IsElevated()` 硬拦截（或至少补弹窗提示）；服务管道、单实例 IPC、UWP 豁免与应用自更新均无需改动。
 - **内核下载独立可信 Release 元数据**：不依赖单点 API 的独立元数据信任链方案暂缓。[历史方案](https://github.com/Leovikii/sing-man/blob/v0.1.0-alpha.9/docs/ALPHA_9_PLAN.md#1-内核下载信任链与安装包校验)
 
 ## 资源来源

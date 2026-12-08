@@ -100,8 +100,9 @@ func TestSessionWindowRestoresProxyOnlyOnConfirmedEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	ended := make(chan error, 1)
+	suspended := make(chan struct{}, 1)
 	resumed := make(chan struct{}, 2)
-	stop, err := watchSessionEnd(func() { ended <- backend.endSession() }, func() { resumed <- struct{}{} })
+	stop, err := watchSessionEnd(func() { ended <- backend.endSession() }, func() { suspended <- struct{}{} }, func() { resumed <- struct{}{} })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,6 +114,9 @@ func TestSessionWindowRestoresProxyOnlyOnConfirmedEnd(t *testing.T) {
 		t.Fatalf("find hidden session window: %v", err)
 	}
 	send := user.NewProc("SendMessageW")
+	if accept, _, _ := send.Call(hwnd, 0x0218, 4, 0); accept != 1 || len(suspended) != 1 {
+		t.Fatal("session window did not handle power suspend")
+	}
 	for _, event := range []uintptr{18, 7} {
 		if accept, _, _ := send.Call(hwnd, 0x0218, event, 0); accept != 1 {
 			t.Fatalf("session window did not handle power resume %d", event)
@@ -454,6 +458,43 @@ func TestUWPChangesPreserveOtherApps(t *testing.T) {
 		if _, err := uwpActions(apps, changes); err == nil {
 			t.Fatalf("accepted invalid changes: %v", changes)
 		}
+	}
+}
+
+func TestSaveUWPSelectsOnePathOnlyForValidatedChanges(t *testing.T) {
+	const sid = "S-1-15-2-1234"
+	apps := []UWPApp{{SID: sid}}
+	for _, tc := range []struct {
+		name     string
+		elevated bool
+		changes  []UWPChange
+		wantCall string
+		invalid  bool
+	}{
+		{"unchanged", false, []UWPChange{{SID: sid}}, "", false},
+		{"elevated unchanged", true, []UWPChange{{SID: sid}}, "", false},
+		{"unknown", true, []UWPChange{{SID: "S-1-15-2-1", Exempt: true}}, "", true},
+		{"elevated", true, []UWPChange{{SID: sid, Exempt: true}}, "direct", false},
+		{"standard", false, []UWPChange{{SID: sid, Exempt: true}}, "helper", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls string
+			applyErr := errors.New("Windows rejected the change")
+			err := saveUWPChanges(apps, tc.changes, tc.elevated, func(actions []string) error {
+				calls += "direct"
+				if len(actions) != 1 || actions[0] != "+"+sid {
+					t.Fatalf("unexpected actions: %v", actions)
+				}
+				return applyErr
+			}, func() error {
+				calls += "helper"
+				return applyErr
+			})
+			if calls != tc.wantCall || tc.invalid && err == nil ||
+				tc.wantCall != "" && !errors.Is(err, applyErr) || !tc.invalid && tc.wantCall == "" && err != nil {
+				t.Fatalf("calls = %q, error = %v", calls, err)
+			}
+		})
 	}
 }
 

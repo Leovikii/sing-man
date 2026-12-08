@@ -35,6 +35,7 @@ type coreProcess struct {
 	dashboardRevision uint64
 	mode              string
 	candidate         coreCandidate
+	pause             winservice.PauseState
 }
 
 func newID() string {
@@ -252,7 +253,21 @@ func (b *Backend) startCore(ctx context.Context, candidate coreCandidate) error 
 	if err != nil {
 		return err
 	}
-	result, err := client.Call(ctx, winservice.Request{Operation: operation, Config: candidate.data, Mode: candidate.mode()})
+	request := winservice.Request{Operation: operation, Config: candidate.data, Mode: candidate.mode()}
+	result, err := client.Call(ctx, request)
+	if err != nil && old == nil && result.Error == "" && ctx.Err() == nil {
+		// A paused service can hit its idle deadline just as a new start arrives.
+		client.Close()
+		select {
+		case <-client.Done():
+			client, err = b.serviceConnection(ctx)
+			if err == nil {
+				result, err = client.Call(ctx, request)
+			}
+		case <-ctx.Done():
+			err = ctx.Err()
+		}
+	}
 	if err != nil {
 		if old != nil && result.ConfirmsStopped(err) {
 			b.setCore(nil)
@@ -294,11 +309,15 @@ func (b *Backend) adoptCore(ctx context.Context, client *winservice.Client, stat
 	if status.PID == 0 {
 		return errors.New("Sing Man service did not retain the kernel process")
 	}
+	pause, pauseErr := winservice.OpenPauseState(status.PauseToken)
 	process := &coreProcess{
 		id: newID(), pid: int(status.PID), created: status.Created, exited: make(chan struct{}), mode: status.Mode, candidate: candidate,
-		dashboardDownload: status.Dashboard, dashboardRevision: status.DashboardRevision,
+		dashboardDownload: status.Dashboard, dashboardRevision: status.DashboardRevision, pause: pause,
 	}
 	b.setCore(process)
+	if pauseErr != nil {
+		return errors.Join(pauseErr, b.stopCore())
+	}
 	if err := b.restoreProxyOrReport(); err != nil {
 		return errors.Join(err, b.stopCore())
 	}
@@ -309,6 +328,12 @@ func (b *Backend) adoptCore(ctx context.Context, client *winservice.Client, stat
 	} else if _, err := client.Call(ctx, winservice.Request{Operation: winservice.SyncProxyBackup}); err != nil {
 		return errors.Join(err, b.stopCore())
 	}
+	b.mu.Lock()
+	autoConnect := b.state.AutoConnect
+	b.mu.Unlock()
+	if err := b.setAutoPause(ctx, client.Call, autoConnect, true); err != nil {
+		return errors.Join(err, b.stopCore())
+	}
 	go b.watchDashboard(process, candidate.data)
 	return nil
 }
@@ -317,6 +342,7 @@ func (b *Backend) setCore(process *coreProcess) {
 	b.mu.Lock()
 	if b.core != nil {
 		close(b.core.exited)
+		b.core.pause.Close()
 	}
 	b.core, b.status = process, ""
 	b.dashboard, b.endpoint = nil, dashboard.Endpoint{}

@@ -49,23 +49,56 @@ func openMediumToken(process windows.Handle, access uint32) (windows.Token, erro
 }
 
 func checkMediumToken(shellToken windows.Token) error {
-	var needed uint32
-	_ = windows.GetTokenInformation(shellToken, windows.TokenIntegrityLevel, nil, 0, &needed)
-	if needed == 0 || needed > 4096 {
-		return errors.New("could not determine desktop integrity level")
-	}
-	buffer := make([]byte, needed)
-	if err := windows.GetTokenInformation(shellToken, windows.TokenIntegrityLevel, &buffer[0], needed, &needed); err != nil {
+	integrity, err := tokenIntegrity(shellToken)
+	if err != nil {
 		return err
 	}
-	label := (*windows.Tokenmandatorylabel)(unsafe.Pointer(&buffer[0]))
-	count := label.Label.Sid.SubAuthorityCount()
-	const mediumRID, highRID = 0x2000, 0x3000
-	if count == 0 || shellToken.IsElevated() ||
-		label.Label.Sid.SubAuthority(uint32(count-1)) < mediumRID || label.Label.Sid.SubAuthority(uint32(count-1)) >= highRID {
+	if !mediumDesktop(integrity, shellToken.IsElevated()) {
 		return errors.New("desktop shell does not have medium integrity")
 	}
 	return nil
+}
+
+const mediumRID, highRID, systemRID = 0x2000, 0x3000, 0x4000
+
+func tokenIntegrity(token windows.Token) (uint32, error) {
+	var needed uint32
+	_ = windows.GetTokenInformation(token, windows.TokenIntegrityLevel, nil, 0, &needed)
+	if needed < uint32(unsafe.Sizeof(windows.Tokenmandatorylabel{})) || needed > 4096 {
+		return 0, errors.New("could not determine desktop integrity level")
+	}
+	buffer := make([]byte, needed)
+	if err := windows.GetTokenInformation(token, windows.TokenIntegrityLevel, &buffer[0], needed, &needed); err != nil {
+		return 0, err
+	}
+	label := (*windows.Tokenmandatorylabel)(unsafe.Pointer(&buffer[0]))
+	count := label.Label.Sid.SubAuthorityCount()
+	if count == 0 {
+		return 0, errors.New("could not determine desktop integrity level")
+	}
+	return label.Label.Sid.SubAuthority(uint32(count - 1)), nil
+}
+
+func mediumDesktop(integrity uint32, elevated bool) bool {
+	return !elevated && integrity >= mediumRID && integrity < highRID
+}
+
+func sameElevatedDesktop(shell windows.Token, integrity uint32) bool {
+	if !highDesktop(integrity, shell.IsElevated()) {
+		return false
+	}
+	current := windows.GetCurrentProcessToken()
+	level, err := tokenIntegrity(current)
+	if err != nil || !highDesktop(level, current.IsElevated()) {
+		return false
+	}
+	shellUser, shellErr := shell.GetTokenUser()
+	currentUser, currentErr := current.GetTokenUser()
+	return shellErr == nil && currentErr == nil && shellUser.User.Sid.Equals(currentUser.User.Sid)
+}
+
+func highDesktop(integrity uint32, elevated bool) bool {
+	return elevated && integrity >= highRID && integrity < systemRID
 }
 
 func desktopCommand(argument string) (uint32, error) {
@@ -88,17 +121,27 @@ func desktopCommand(argument string) (uint32, error) {
 		return 1, err
 	}
 	defer token.Close()
-	if err := checkMediumToken(token); err != nil {
-		// With UAC disabled the same user's shell can be elevated. Only the
-		// maintenance flags may use the installer's current token in that case.
-		if wait && token.IsElevated() {
-			shellUser, shellErr := token.GetTokenUser()
-			currentUser, currentErr := windows.GetCurrentProcessToken().GetTokenUser()
-			if shellErr == nil && currentErr == nil && shellUser.User.Sid.Equals(currentUser.User.Sid) {
+	integrity, err := tokenIntegrity(token)
+	if err != nil {
+		return 1, err
+	}
+	if !mediumDesktop(integrity, token.IsElevated()) {
+		if sameElevatedDesktop(token, integrity) {
+			if wait {
 				return runDesktopMaintenance(exe, argument)
 			}
+			var args []string
+			if argument != "" {
+				args = append(args, argument)
+			}
+			command := exec.Command(exe, args...)
+			command.Dir = filepath.Dir(exe)
+			if err := command.Start(); err != nil {
+				return 1, err
+			}
+			return 0, command.Process.Release()
 		}
-		return 1, err
+		return 1, errors.New("desktop shell does not have an eligible launch token")
 	}
 	var env *uint16
 	if err := windows.CreateEnvironmentBlock(&env, token, false); err != nil {
