@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.0-beta.2
+
+- Pause the Windows kernel during sleep or sustained network loss and reconnect when the network returns.
+- Allow elevated Windows desktop launches and save UWP loopback changes directly from an elevated GUI.
+- Download CLI packages directly by default and select the newest eligible version in preview mode.
+
 ## 0.1.0-beta.1
 
 - Recover Windows automatic connections after startup without a network and after sleep.
