@@ -41,7 +41,7 @@ try {
     }
     Push-Location $PSScriptRoot
     try {
-        & $nsisPath "/DAPP_BINARY=$exe" "/DSERVICE_BINARY=$service" "/DINSTALLER_OUTPUT=$installer" "/DPRODUCT_VERSION=$version" "/DNUMERIC_VERSION=$numericVersion" installer.nsi
+        & $nsisPath /INPUTCHARSET UTF8 "/DAPP_BINARY=$exe" "/DSERVICE_BINARY=$service" "/DINSTALLER_OUTPUT=$installer" "/DPRODUCT_VERSION=$version" "/DNUMERIC_VERSION=$numericVersion" installer.nsi
     } finally { Pop-Location }
     if ($CertificateThumbprint) {
         & $signTool sign /fd SHA256 /sha1 $CertificateThumbprint /tr http://timestamp.digicert.com /td SHA256 $installer

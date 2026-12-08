@@ -21,6 +21,43 @@ import (
 	"github.com/Leovikii/sing-man/internal/platform"
 )
 
+func TestPanelTargetCacheRevalidatesExpiredAndReplacedProcesses(t *testing.T) {
+	var cache panelTargetCache
+	defer cache.invalidate(nil)
+	pid := os.Getpid()
+	start := processStart(pid)
+	if start == "" {
+		t.Fatal("cannot identify test process")
+	}
+	calls := 0
+	endpoint := dashboard.Endpoint{Address: "127.0.0.1:9090"}
+	resolve := func(context.Context) (int, string, dashboard.Endpoint) {
+		calls++
+		return pid, start, endpoint
+	}
+	first := cache.get(t.Context(), resolve)
+	if first == nil || cache.get(t.Context(), resolve) != first || calls != 1 {
+		t.Fatal("consecutive requests did not reuse the verified target")
+	}
+	cache.expires = time.Now().Add(-time.Second)
+	if cache.get(t.Context(), resolve) != first || calls != 2 {
+		t.Fatal("expiry did not refresh the target and keep its verified transport")
+	}
+	cache.target.start = "other-process"
+	second := cache.get(t.Context(), resolve)
+	if second == nil || second == first || calls != 3 {
+		t.Fatal("a reused PID kept the old target")
+	}
+	cache.invalidate(first)
+	if cache.get(t.Context(), resolve) != second || calls != 3 {
+		t.Fatal("an obsolete proxy failure invalidated the replacement")
+	}
+	cache.invalidate(nil)
+	if cache.get(t.Context(), resolve) == second || calls != 4 {
+		t.Fatal("configuration invalidation did not force verification")
+	}
+}
+
 func TestRemovingActiveConfigDisablesStandaloneCoreBoot(t *testing.T) {
 	config := []byte(`{"route":{}}`)
 	core := platform.Core{Config: "/etc/sing-box/config.json", Version: "1.14.8", Boot: true}

@@ -81,10 +81,10 @@ func OverridesEnabled() (bool, error) {
 }
 
 type Manager struct {
-	Version    string
-	Defaults   Preferences
-	dashboard  *dashboard.Wait
-	panelProxy *dashboard.ProxyPool
+	Version      string
+	Defaults     Preferences
+	dashboard    *dashboard.Wait
+	panelTargets *panelTargetCache
 }
 
 type Command struct {
@@ -171,7 +171,7 @@ func Lock() (*os.File, error) {
 
 func (m Manager) Handler() http.Handler {
 	m.dashboard = &dashboard.Wait{}
-	m.panelProxy = &dashboard.ProxyPool{}
+	m.panelTargets = &panelTargetCache{}
 	routes := http.NewServeMux()
 	routes.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
 		if _, err := readState(); err != nil {
@@ -407,6 +407,7 @@ func (m Manager) execute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if input.Kind == "removeCore" {
+		m.panelTargets.invalidate(nil)
 		id, err := queueCoreRemoval()
 		if err != nil {
 			m.snapshot(w, r.Context(), err)
@@ -506,6 +507,11 @@ func (m Manager) run(ctx context.Context, input command) error {
 	defer lock.Close()
 	if fileExists(corePending) || fileExists(configTransaction) || fileExists(appPending) {
 		return errors.New("a previous operation needs recovery")
+	}
+	if oneOf(input.Kind, "start", "stop", "restart", "setConfigOverrides", "saveProfile", "selectProfile", "removeProfile", "importProfile", "update") ||
+		input.Kind == "installUpdate" && input.Target == "core" {
+		m.panelTargets.invalidate(nil)
+		defer m.panelTargets.invalidate(nil)
 	}
 	return m.mutate(ctx, input)
 }

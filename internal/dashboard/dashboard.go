@@ -183,8 +183,21 @@ func AllowedPath(panel, method, path string) bool {
 	return false
 }
 
-func Proxy(endpoint Endpoint) *httputil.ReverseProxy {
+// VerifiedProxy checks new upstream connections before sending HTTP data.
+func VerifiedProxy(endpoint Endpoint, verify func(context.Context) bool) *httputil.ReverseProxy {
 	upstream := &url.URL{Scheme: "http", Host: endpoint.Address}
+	dial := (&net.Dialer{Timeout: 3 * time.Second}).DialContext
+	if verify != nil {
+		connect := dial
+		dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+			conn, err := connect(ctx, network, address)
+			if err == nil && !verify(ctx) {
+				conn.Close()
+				return nil, fmt.Errorf("dashboard listener ownership changed")
+			}
+			return conn, err
+		}
+	}
 	return &httputil.ReverseProxy{
 		Rewrite: func(request *httputil.ProxyRequest) {
 			request.SetURL(upstream)
@@ -197,7 +210,7 @@ func Proxy(endpoint Endpoint) *httputil.ReverseProxy {
 			}
 		},
 		Transport: &http.Transport{
-			DialContext:           (&net.Dialer{Timeout: 3 * time.Second}).DialContext,
+			DialContext:           dial,
 			ResponseHeaderTimeout: 6 * time.Second,
 		},
 		ModifyResponse: ScrubResponse,
@@ -213,6 +226,10 @@ type ProxyPool struct {
 }
 
 func (p *ProxyPool) Get(owner string, endpoint Endpoint) *httputil.ReverseProxy {
+	return p.GetVerified(owner, endpoint, nil)
+}
+
+func (p *ProxyPool) GetVerified(owner string, endpoint Endpoint, verify func(context.Context) bool) *httputil.ReverseProxy {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.owner != owner || p.endpoint != endpoint {
@@ -223,7 +240,7 @@ func (p *ProxyPool) Get(owner string, endpoint Endpoint) *httputil.ReverseProxy 
 		p.owner, p.endpoint = owner, endpoint
 	}
 	if owner != "" && p.proxy == nil {
-		p.proxy = Proxy(endpoint)
+		p.proxy = VerifiedProxy(endpoint, verify)
 	}
 	return p.proxy
 }
@@ -317,6 +334,11 @@ func ProbePrepared(ctx context.Context, client *http.Client, endpoint Endpoint, 
 		return map[string]any{"state": "pending", "reason": "api"}
 	}
 	return map[string]any{"state": "ready", "url": endpoint.Path, "session": pid}
+}
+
+// ProbeReadiness checks the page and API independently of download diagnostics.
+func ProbeReadiness(ctx context.Context, client *http.Client, endpoint Endpoint, pid int) map[string]any {
+	return ProbePrepared(ctx, client, endpoint, pid, map[string]any{"state": "pending"})
 }
 
 // Preparing reports download activity before an API service has bound its listener.

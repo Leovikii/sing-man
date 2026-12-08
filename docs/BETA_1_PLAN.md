@@ -7,11 +7,14 @@
 | 优先级 | 编号 | 任务 | 状态 |
 | --- | --- | --- | --- |
 | P0 | B1-C1 | 简化端口覆盖为通用布尔裁剪（兼容单 UDP 及嵌套规则） | 已完成 |
-| P0 | B1-W2 | Windows 睡眠唤醒与启动无网络自动连接恢复 | 已实现，待 S0 实机验收 |
+| P0 | B1-W2 | Windows 睡眠唤醒与启动无网络自动连接恢复 | S0 保活通过，待补测断网自连 |
 | P0 | B1-U1 | 共享前端状态守卫、更新并发锁与安全渲染加固 | 已完成 |
 | P0 | B1-S1 | Linux/OpenWrt 服务端会话安全与生命周期边界修复 | 已完成 |
-| P0 | B1-W3 | Windows 笔记本能耗优化、低频更新与服务稳定性收口 | 已实现，待补齐复审项并实机能耗验收 |
-| P0 | B1-S2 | 复审回归与跨平台边界收口 | 待补齐复审项 |
+| P0 | B1-W3 | Windows 笔记本能耗优化、低频更新与服务稳定性收口 | 稳态基线通过，待 B1-W4 后补验可见态 |
+| P0 | B1-W4 | 修复 Windows GUI 跨权限面板监听归属校验导致超时 | 已实现，待安装态验收 |
+| P1 | B1-W5 | 修复 Windows 安装与卸载程序中文文案乱码 | 已实现，待中文 Windows 验收 |
+| P0 | B1-S2 | 复审回归与跨平台边界收口 | 已完成 |
+| P1 | B1-S3 | Linux/OpenWrt WebUI 面板代理短时缓存与稳态低频轮询对齐 | 已实现，待设备验收 |
 | P1 | B1-C2 | 共享更新安全、Windows 下载加速策略对齐与服务细节加固 | 已完成 |
 | P1 | B1-U2 | WebUI 登录与首次设密页视觉及异常态优化 | 已完成 |
 | P1 | B1-R1 | 三平台安装、原位升级与发布验收 | 待验收 |
@@ -88,6 +91,23 @@
   1. **停止和重启超时保留运行状态（Medium）**：[core_windows.go](../cmd/gui/core_windows.go) 区分服务确认退出和 RPC 未获回应。排队超时或退出未确认时保留运行状态、Dashboard 和系统代理，管道断开由原有清理流程处理。重启失败且服务确认原内核已退出时回滚原配置。
   2. **低危边角（Low）**：[service_windows.go](../internal/winservice/service_windows.go) 在握手响应前清除先前的暂停状态，握手后即可发送待处理事件。[engine_windows.go](../internal/winservice/engine_windows.go) 的启动和配置检查诊断共用 750 字节上限，按 UTF-8 字符边界截取。
 
+### B1-W4 修复 Windows GUI 跨权限面板监听归属校验导致超时
+
+- **复现条件**　在 `0.1.0-beta.1` Windows 物理机安装态下启动内核，系统浏览器直接访问 `http://127.0.0.1:9090/dashboard/` 及 gRPC-Web `GetVersion` 均正常返回 `200 OK`，但 Sing Man GUI 窗口在首次启动与重启后均于 30 秒后报「面板就绪超时」（与 `B1-W3` 解耦内核日志无关）。
+- **根因**　`B1-C2` 为防 PID 复用，在 [dashboard_windows.go](../cmd/gui/dashboard_windows.go) 的 `serviceOwnsListener` 与 `serveDashboard` 中将本地检查改为 `winservice.OwnsListenerInstance`（[process_windows.go](../internal/winservice/process_windows.go)）。该函数对 `sing-box.exe` 调用 `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE)` 查询创建时间；普通桌面用户权限的 `sing-man.exe` 访问 `LocalSystem` 权限的 `sing-box.exe` 必然报 `ERROR_ACCESS_DENIED` 返回 `false`，导致 `serviceOwnsListener` 在发送 `VerifyListener` 前直接短路、`watchDashboard` 始终跳过 `ProbePrepared` 并 30 秒超时，托管面板的 `serveDashboard` 也会恒返回 `404`。单测因同用户权限运行未触发跨权限拒绝。
+- **修复方案**
+  1. GUI 通过 `VerifyListener` 查询服务，由 `LocalSystem` 权限的服务检查监听归属，GUI 核对回复的 PID、创建时间和当前会话。托管面板先检查请求授权，再对每条新上游连接执行同一校验，并复用已校验的连接。
+  2. 面板页面与 API 都通过探测才标记就绪。下载日志只用于显示状态。已确认归属的托管面板首次返回 `404` 时，按 `2 → 4 → 8 → 15s` 退避，最多等待两分钟。普通启动等待保留 30 秒，超时后提示重试。
+  3. 就绪后每 60 秒检查。窗口隐藏时暂停定时探测，恢复可见时立即检查。探测只请求页面入口和 API。
+- **验收**　单元测试覆盖 GUI 侧无法 `OpenProcess` 目标进程时经 `VerifyListener` 正常通过且仍拒绝错误实例/PID；Windows 物理机安装态（普通用户 GUI + `LocalSystem` 服务）验证直连面板与自动补齐的托管面板在冷启动与重启后均可正常加载。
+
+### B1-W5 修复 Windows 安装与卸载程序中文文案乱码
+
+- **复现条件**　在中文 Windows 上运行由英文构建机产出的 `0.1.0-beta.1` 卸载程序，确认页标题与说明显示乱码；安装程序正常流程仅展示 NSIS 内置 `MUI_PAGE_INSTFILES` 文案因此未显现，但安装/卸载失败弹窗的自定义中文文案同样受影响。
+- **根因**　[installer.nsi](../cmd/gui/installer.nsi) 按当前用户系统语言在英文（默认）与简体中文间自动切换，文件为无 BOM UTF-8，但 [build.ps1](../cmd/gui/build.ps1) 调用 `makensis.exe` 时未传 `/INPUTCHARSET UTF8`。英文 GitHub Actions 构建机（CP1252）按系统 ANSI 代码页读取脚本，导致脚本内的自定义中文 `LangString` 全部编译为乱码。
+- **拟议修复**　在 [build.ps1](../cmd/gui/build.ps1) 调用 `makensis.exe` 时补充 `/INPUTCHARSET UTF8` 参数，使所有自定义中文 `LangString` 按 UTF-8 正确编译。
+- **验收**　通过 CI 或英文代码页环境重新构建 Windows 安装包，在中文 Windows 上核对卸载确认页标题/说明及失败提示文案显示正常，英文系统仍正常回退英文。
+
 ### B1-S2 复审回归与跨平台边界收口
 
 - **背景**　Beta 1 修复复审检出的新引入回归与残余防御性边界项。
@@ -99,6 +119,17 @@
 - **复审补齐项**
   1. **配置父目录缺失时继续回滚（Medium）**：[core_update.go](../internal/manager/core_update.go) 在卸载和回滚时共用配置恢复逻辑。路径安全且无备份时跳过缺失目录。有备份时先校验现存祖先目录，再创建缺失目录并校验配置路径后写入。
   2. **低危边角（Low）**：[shell/build.sh](../shell/build.sh) 复用发布的版本校验并拒绝多行版本号。[release_test.go](../internal/corefetch/release_test.go) 覆盖重定向目标主机名为空的情形。
+
+### B1-S3 Linux/OpenWrt WebUI 面板代理短时缓存与稳态低频轮询对齐
+
+- **背景**　对比 Windows GUI（`B1-W3` 已将稳态面板探测放宽至 `60s`，且 `serveDashboard` 零读盘、零子进程）与 Linux/OpenWrt WebUI，服务端存在两处高频开销，在 OpenWrt 弱算力路由器上影响尤为明显：
+  1. [dashboard.go](../internal/manager/dashboard.go) 的 `proxyDashboard` 对面板的**每一个 HTTP 请求**（包括几十个静态资源加载与每秒 API 轮询）都重复调用 `platform.DashboardTarget`（fork `ubus`/`uci` 或 `systemctl show`）、读盘解析 `config.json`，并全量遍历 `/proc/<pid>/fd`（`Readlink` 全部活跃 socket）及 `/proc/<pid>/net/tcp`。
+  2. [client.ts](../cmd/cli/frontend/src/client.ts) 的 WebUI 稳态轮询仍为 `15s`，每次 `GET /api/v1/snapshot` 都在服务端同步执行 `platform.Read`、fork `logread`/`journalctl` 并脱敏 120 行日志、读盘校验配置摘要、扫 `/proc` 与 HTTP `Probe`。
+- **拟议修复**
+  1. **面板代理目标短时缓存**：在 Linux `Manager` 中缓存 `(pid, startTime, endpoint)` 3 秒。命中时检查进程实例，每条新上游连接在发送 HTTP 数据前复核端口归属，并复用已校验的连接。经 WebUI 启停、重启或变更配置时主动失效，代理失败也会失效。外部变更通过进程实例检查和缓存到期重新发现。
+  2. **稳态轮询周期对齐 `60s`**：将 [client.ts](../cmd/cli/frontend/src/client.ts) 的稳态默认轮询间隔由 `15000` 放宽至 `60000`（保留更新中 `1.5s` 与等待 Dashboard 就绪 `3s`，页面恢复可见或上线时仍即时刷新），将网页打开期间的路由器常规轮询开销降低 75%。
+  3. **跨平台差异保留边界**：Linux/OpenWrt 保持按需读取系统日志（`logread`/`journalctl`）与 `snapshot` 实时回读系统状态，以兼容无 Dashboard 或外部 SSH 修改的场景。
+- **验收**　Linux `go test -race ./...` 覆盖面板代理缓存命中、过期刷新与配置变更/进程重启失效；`pnpm build:webui` 与 `pnpm test` 通过；在 OpenWrt / Debian 验证打开 Dashboard 与稳态停留时的流畅度及轮询间隔。
 
 ### B1-C2 共享更新安全、Windows 下载加速策略对齐与服务细节加固
 

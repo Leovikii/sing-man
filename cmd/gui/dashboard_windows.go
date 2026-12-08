@@ -60,7 +60,7 @@ func (b *Backend) serveDashboard(w http.ResponseWriter, r *http.Request) {
 	b.mu.Lock()
 	process, endpoint := b.core, b.endpoint
 	b.mu.Unlock()
-	if process == nil || endpoint.Address == "" || !winservice.OwnsListenerInstance(uint32(process.pid), process.created, endpoint.Address) {
+	if process == nil || endpoint.Address == "" {
 		http.NotFound(w, r)
 		return
 	}
@@ -79,7 +79,38 @@ func (b *Backend) serveDashboard(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	b.panelProxy.Get(process.id, endpoint).ServeHTTP(w, r)
+	b.panelProxy.GetVerified(process.id, endpoint, func(ctx context.Context) bool {
+		return b.serviceOwnsListener(ctx, process, endpoint.Address)
+	}).ServeHTTP(w, r)
+}
+
+type dashboardStartup struct {
+	until, downloadUntil time.Time
+	delay                time.Duration
+	ready                bool
+}
+
+func (startup *dashboardStartup) next(now time.Time, missingManagedPage, ready bool) (time.Duration, bool) {
+	startup.ready = startup.ready || ready
+	if startup.ready {
+		return time.Minute, false
+	}
+	if startup.until.IsZero() {
+		startup.until = now.Add(30 * time.Second)
+	}
+	if missingManagedPage && startup.downloadUntil.IsZero() && now.Before(startup.until) {
+		startup.downloadUntil = now.Add(2 * time.Minute)
+	}
+	if !startup.downloadUntil.IsZero() {
+		remaining := startup.downloadUntil.Sub(now)
+		if remaining <= 0 {
+			return 0, true
+		}
+		startup.delay = min(max(2*time.Second, 2*startup.delay), 15*time.Second)
+		return min(startup.delay, remaining), false
+	}
+	remaining := startup.until.Sub(now)
+	return min(2*time.Second, max(0, remaining)), remaining <= 0
 }
 
 func (b *Backend) watchDashboard(process *coreProcess, data []byte) {
@@ -95,7 +126,11 @@ func (b *Backend) watchDashboard(process *coreProcess, data []byte) {
 	transport := &http.Transport{}
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport, Timeout: 500 * time.Millisecond, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	wait := &dashboard.Wait{}
+	var startup dashboardStartup
+	var retry uint64
+	timer := time.NewTimer(time.Minute)
+	timer.Stop()
+	defer timer.Stop()
 	pid := process.pid
 	for {
 		for !b.dashboardVisible.Load() {
@@ -107,41 +142,61 @@ func (b *Backend) watchDashboard(process *coreProcess, data []byte) {
 			case <-b.dashboardWake:
 			}
 		}
+		if current := b.dashboardRetry.Load(); current != retry {
+			startup, retry = dashboardStartup{}, current
+		}
 		var selected dashboard.Endpoint
-		b.mu.Lock()
-		download := process.dashboardDownload
-		b.mu.Unlock()
-		result := dashboard.DownloadPreparation(download[dashboard.DownloadKey(options[0])])
+		result := map[string]any{"state": "pending"}
 		for _, endpoint := range options {
-			if b.serviceOwnsListener(process, endpoint.Address) {
-				preparation := dashboard.DownloadPreparation(download[dashboard.DownloadKey(endpoint)])
-				result = dashboard.ProbePrepared(b.context, client, endpoint, pid, preparation)
+			if b.serviceOwnsListener(b.context, process, endpoint.Address) {
+				result = dashboard.ProbeReadiness(b.context, client, endpoint, pid)
 				selected = endpoint
 				break
 			}
 		}
-		result = wait.Progress(pid, time.Now(), result)
-		delay := 2 * time.Second
-		if result["state"] == "ready" {
+		ready := result["state"] == "ready"
+		delay, timedOut := startup.next(time.Now(), selected.LogTag == dashboard.ManagedTag && result["state"] == "loading", ready)
+		switch {
+		case ready:
 			result["url"] = b.panelURL(selected, "")
 			result["canOpenInBrowser"] = true
 			if strings.HasPrefix(result["url"].(string), "http://"+b.panelHost+"/") {
 				result["managed"] = true
 			}
-			delay = 60 * time.Second
+		case timedOut || startup.ready:
+			reason := "timeout"
+			if result["reason"] == "api" {
+				reason = "api"
+			}
+			result = map[string]any{"state": "unavailable", "canOpenInBrowser": false, "reason": reason}
+			selected = dashboard.Endpoint{}
+		case result["state"] == "pending" || result["state"] == "loading":
+			endpoint := selected
+			if endpoint.Address == "" {
+				endpoint = options[0]
+			}
+			b.mu.Lock()
+			download := process.dashboardDownload[dashboard.DownloadKey(endpoint)]
+			b.mu.Unlock()
+			result = map[string]any{"state": "loading"}
+			if download == dashboard.Downloading {
+				result = dashboard.DownloadPreparation(download)
+			}
 		}
 		b.setDashboard(process, selected, result)
-		timer := time.NewTimer(delay)
+		var tick <-chan time.Time
+		if delay > 0 {
+			timer.Reset(delay)
+			tick = timer.C
+		}
 		select {
 		case <-b.context.Done():
-			timer.Stop()
 			return
 		case <-process.exited:
-			timer.Stop()
 			return
 		case <-b.dashboardWake:
 			timer.Stop()
-		case <-timer.C:
+		case <-tick:
 		}
 	}
 }
@@ -181,23 +236,28 @@ func (b *Backend) DashboardURL() (string, error) {
 	endpoint := b.endpoint
 	process := b.core
 	b.mu.Unlock()
-	if !ready || process == nil || !b.serviceOwnsListener(process, endpoint.Address) {
+	if !ready || process == nil || !b.serviceOwnsListener(b.context, process, endpoint.Address) {
 		return "", errors.New("dashboard is unavailable")
 	}
 	return b.panelURL(endpoint, process.id), nil
 }
 
-func (b *Backend) serviceOwnsListener(process *coreProcess, address string) bool {
+func (b *Backend) serviceOwnsListener(ctx context.Context, process *coreProcess, address string) bool {
 	b.mu.Lock()
-	client := b.service
+	client, current := b.service, b.core == process
 	b.mu.Unlock()
-	if client == nil || !winservice.OwnsListenerInstance(uint32(process.pid), process.created, address) {
+	if client == nil || !current {
 		return false
 	}
-	ctx, cancel := context.WithTimeout(b.context, 2*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	result, err := client.Observe(ctx, winservice.Request{Operation: winservice.VerifyListener, Listener: address})
-	return err == nil && result.Owned && int(result.Status.PID) == process.pid && result.Status.Created == process.created
+	if err != nil || !result.Owned || int(result.Status.PID) != process.pid || result.Status.Created != process.created {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.core == process && b.service == client
 }
 
 func (b *Backend) openDashboard() error {
