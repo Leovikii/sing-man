@@ -1,6 +1,7 @@
 package dashboard
 
 import (
+	"context"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,62 @@ import (
 	"testing"
 	"time"
 )
+
+func TestVerifiedProxyChecksOnlyNewConnectionsBeforeSendingRequests(t *testing.T) {
+	var requests, verifies atomic.Int32
+	var allowed atomic.Bool
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.Header.Get("Authorization") != "Bearer panel-token" {
+			t.Error("verified connection did not receive the dashboard token")
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer upstream.Close()
+	proxy := VerifiedProxy(Endpoint{Address: strings.TrimPrefix(upstream.URL, "http://"), Token: "panel-token"}, func(context.Context) bool {
+		verifies.Add(1)
+		return allowed.Load()
+	})
+	for _, want := range []int{http.StatusBadGateway, http.StatusNoContent, http.StatusNoContent} {
+		w := httptest.NewRecorder()
+		proxy.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/version", nil))
+		if w.Code != want {
+			t.Fatalf("response %d, want %d", w.Code, want)
+		}
+		allowed.Store(true)
+	}
+	if requests.Load() != 2 || verifies.Load() != 2 {
+		t.Fatalf("upstream requests %d, verifications %d", requests.Load(), verifies.Load())
+	}
+}
+
+func TestProbeReadinessWaitsForPageAndAPIWithoutLogs(t *testing.T) {
+	var page, api atomic.Bool
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/ui/" && page.Load():
+			w.Header().Set("Content-Type", "text/html")
+			w.WriteHeader(http.StatusOK)
+		case r.URL.Path == "/version" && api.Load():
+			w.Write([]byte(`{"version":"test"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+	endpoint := Endpoint{Address: strings.TrimPrefix(upstream.URL, "http://"), Path: "/ui/"}
+	for _, want := range []string{"loading", "pending", "ready"} {
+		result := ProbeReadiness(t.Context(), upstream.Client(), endpoint, 42)
+		if result["state"] != want {
+			t.Fatalf("state = %v, want %q", result, want)
+		}
+		if want == "loading" {
+			page.Store(true)
+		} else {
+			api.Store(true)
+		}
+	}
+}
 
 func TestSessionCapacityExpiryAndRevocation(t *testing.T) {
 	var sessions Sessions

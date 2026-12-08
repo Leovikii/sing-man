@@ -51,7 +51,7 @@ export function makeHost(identity: Identity): FrontendHost {
   let invalidateSnapshot: (() => void) | undefined
   let schedulePoll: (() => void) | undefined
   const pollDelay = () => awaitingUpdate ? 1500 :
-    dashboardWaitSince !== undefined && Date.now() - dashboardWaitSince < 30000 ? 3000 : 15000
+    dashboardWaitSince !== undefined && Date.now() - dashboardWaitSince < 30000 ? 3000 : 60000
   const track = (snapshot: HostSnapshot) => {
     const previousDelay = pollDelay()
     awaitingUpdate = Boolean(snapshot.coreRemovalPending) || Object.values(snapshot.updates ?? {}).some(update => update.state === 'updating')

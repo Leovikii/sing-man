@@ -108,6 +108,7 @@ type Backend struct {
 	updates            map[string]map[string]any
 	dashboard          map[string]any
 	dashboardVisible   atomic.Bool
+	dashboardRetry     atomic.Uint64
 	dashboardWake      chan struct{}
 	endpoint           dashboard.Endpoint
 	panel              *http.Server
@@ -534,6 +535,7 @@ func (b *Backend) Execute(input Command) (map[string]any, error) {
 	var err error
 	switch input.Kind {
 	case "retry":
+		b.dashboardRetry.Add(1)
 		b.wakeDashboard()
 		b.mu.Lock()
 		recovering := b.status == "recoveryFailed"

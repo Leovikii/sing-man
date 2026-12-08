@@ -74,9 +74,6 @@ func (b *Backend) updateDashboardDownload(client *winservice.Client, status wins
 		process.dashboardDownload, process.dashboardRevision = status.Dashboard, status.DashboardRevision
 	}
 	b.mu.Unlock()
-	if changed {
-		b.wakeDashboard()
-	}
 }
 
 func (b *Backend) recordAppLog(level, message string) {

@@ -7,6 +7,8 @@
 - Support more configuration layouts for inbound port overrides.
 - Revoke Dashboard access on WebUI sign-out and improve the sign-in and initial password screens.
 - Verify Windows update packages in the kernel service and improve kernel configuration rollback on Linux.
+- Restore Dashboard loading on Windows and fix Chinese installer and uninstaller text.
+- Reduce Dashboard proxy and polling overhead on Debian and OpenWrt.
 
 ## 0.1.0-alpha.10
 

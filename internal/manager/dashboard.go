@@ -7,10 +7,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httputil"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Leovikii/sing-man/internal/dashboard"
@@ -93,28 +94,110 @@ func (m Manager) proxyDashboard(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	pid, config, err := platform.DashboardTarget(r.Context())
-	if err != nil || pid == 0 {
-		m.panelProxy.Get("", dashboard.Endpoint{})
+	target := m.panelTargets.get(r.Context(), resolvePanelTarget)
+	if target == nil || !dashboard.AllowedPath(target.endpoint.Path, r.Method, r.URL.Path) {
 		http.NotFound(w, r)
 		return
+	}
+	target.proxy.ServeHTTP(w, r)
+}
+
+type panelTarget struct {
+	pid      int
+	start    string
+	endpoint dashboard.Endpoint
+	proxy    *httputil.ReverseProxy
+}
+
+type panelTargetCache struct {
+	mu      sync.Mutex
+	target  *panelTarget
+	expires time.Time
+}
+
+func processStart(pid int) string {
+	info, err := os.ReadFile(platform.ProcPath(pid, "stat"))
+	end := strings.LastIndexByte(string(info), ')')
+	if err != nil || end < 0 {
+		return ""
+	}
+	fields := strings.Fields(string(info[end+1:]))
+	if len(fields) <= 19 || fields[0] == "Z" || fields[0] == "X" {
+		return ""
+	}
+	return fields[19]
+}
+
+const panelTargetTTL = 3 * time.Second
+
+func resolvePanelTarget(ctx context.Context) (int, string, dashboard.Endpoint) {
+	pid, config, err := platform.DashboardTarget(ctx)
+	if err != nil || pid <= 1 {
+		return 0, "", dashboard.Endpoint{}
+	}
+	start := processStart(pid)
+	if start == "" {
+		return 0, "", dashboard.Endpoint{}
 	}
 	endpoint, state := selectDashboard(platform.Core{Config: config, PID: pid})
-	if state != "ready" || !dashboard.AllowedPath(endpoint.Path, r.Method, r.URL.Path) {
-		if state != "ready" {
-			m.panelProxy.Get("", dashboard.Endpoint{})
+	if state != "ready" || processStart(pid) != start {
+		return 0, "", dashboard.Endpoint{}
+	}
+	return pid, start, endpoint
+}
+
+func (c *panelTargetCache) get(ctx context.Context, resolve func(context.Context) (int, string, dashboard.Endpoint)) *panelTarget {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if ctx.Err() != nil {
+		return nil
+	}
+	if target := c.target; target != nil && time.Now().Before(c.expires) && processStart(target.pid) == target.start {
+		return target
+	}
+	pid, start, endpoint := resolve(ctx)
+	if start == "" {
+		c.clear()
+		return nil
+	}
+	c.expires = time.Now().Add(panelTargetTTL)
+	if target := c.target; target != nil && target.pid == pid && target.start == start && target.endpoint == endpoint {
+		return target
+	}
+	c.clear()
+	target := &panelTarget{pid: pid, start: start, endpoint: endpoint}
+	target.proxy = dashboard.VerifiedProxy(endpoint, func(context.Context) bool {
+		if processStart(pid) != start || !ownsListener(pid, endpoint) || processStart(pid) != start {
+			return false
 		}
-		http.NotFound(w, r)
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return c.target == target
+	})
+	target.proxy.ErrorHandler = func(w http.ResponseWriter, _ *http.Request, _ error) {
+		c.invalidate(target)
+		http.Error(w, "dashboard upstream unavailable", http.StatusBadGateway)
+	}
+	c.target = target
+	return target
+}
+
+func (c *panelTargetCache) clear() {
+	if c.target != nil {
+		c.target.proxy.Transport.(*http.Transport).CloseIdleConnections()
+		c.target = nil
+	}
+}
+
+func (c *panelTargetCache) invalidate(target *panelTarget) {
+	if c == nil {
 		return
 	}
-	// Start time distinguishes a reused PID from the previously checked process.
-	info, err := os.ReadFile(platform.ProcPath(pid, "stat"))
-	fields := strings.Fields(string(info[strings.LastIndexByte(string(info), ')')+1:]))
-	if err != nil || len(fields) <= 19 {
-		http.NotFound(w, r)
-		return
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if target == nil || c.target == target {
+		c.clear()
 	}
-	m.panelProxy.Get(strconv.Itoa(pid)+":"+fields[19], endpoint).ServeHTTP(w, r)
 }
 
 func dashboardStatus(wait *dashboard.Wait, ctx context.Context, core platform.Core, logs []string) map[string]any {

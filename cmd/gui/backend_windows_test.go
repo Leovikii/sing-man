@@ -23,6 +23,29 @@ import (
 	"golang.org/x/sys/windows/registry"
 )
 
+func TestManagedDashboardStartupBackoff(t *testing.T) {
+	var startup dashboardStartup
+	now := time.Now()
+	for _, want := range []time.Duration{2, 4, 8, 15, 15} {
+		delay, expired := startup.next(now, true, false)
+		if delay != want*time.Second || expired {
+			t.Fatalf("delay %s, expired %v, want %ds", delay, expired, want)
+		}
+		now = now.Add(delay)
+	}
+	if delay, expired := startup.next(startup.downloadUntil, true, false); delay != 0 || !expired {
+		t.Fatal("managed dashboard kept polling after the startup deadline")
+	}
+	startup = dashboardStartup{}
+	startup.next(now, false, false)
+	if delay, expired := startup.next(now.Add(30*time.Second), false, false); delay != 0 || !expired {
+		t.Fatal("ordinary startup did not retain its 30-second deadline")
+	}
+	if delay, expired := startup.next(now, false, true); delay != time.Minute || expired {
+		t.Fatal("ready dashboard did not switch to the steady interval")
+	}
+}
+
 func TestDownloadProgressNotifiesWindowsHost(t *testing.T) {
 	for _, target := range []string{"core", "app"} {
 		t.Run(target, func(t *testing.T) {
