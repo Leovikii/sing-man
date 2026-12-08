@@ -11,6 +11,8 @@
 | P0 | B1-U1 | 共享前端状态守卫、更新并发锁与安全渲染加固 | 已完成 |
 | P0 | B1-S1 | Linux/OpenWrt 服务端会话安全与生命周期边界修复 | 已完成 |
 | P0 | B1-W3 | Windows 笔记本能耗优化、低频更新与服务稳定性收口 | 已实现，待补齐复审项并实机能耗验收 |
+| P0 | B1-W4 | 修复 Windows GUI 跨权限面板监听归属校验导致超时 | 待开发 |
+| P1 | B1-W5 | 修复 Windows 安装与卸载程序中文文案乱码 | 待开发 |
 | P0 | B1-S2 | 复审回归与跨平台边界收口 | 待补齐复审项 |
 | P1 | B1-C2 | 共享更新安全、Windows 下载加速策略对齐与服务细节加固 | 已完成 |
 | P1 | B1-U2 | WebUI 登录与首次设密页视觉及异常态优化 | 已完成 |
@@ -87,6 +89,23 @@
 - **复审补齐项**
   1. **停止和重启超时保留运行状态（Medium）**：[core_windows.go](../cmd/gui/core_windows.go) 区分服务确认退出和 RPC 未获回应。排队超时或退出未确认时保留运行状态、Dashboard 和系统代理，管道断开由原有清理流程处理。重启失败且服务确认原内核已退出时回滚原配置。
   2. **低危边角（Low）**：[service_windows.go](../internal/winservice/service_windows.go) 在握手响应前清除先前的暂停状态，握手后即可发送待处理事件。[engine_windows.go](../internal/winservice/engine_windows.go) 的启动和配置检查诊断共用 750 字节上限，按 UTF-8 字符边界截取。
+
+### B1-W4 修复 Windows GUI 跨权限面板监听归属校验导致超时
+
+- **复现条件**　在 `0.1.0-beta.1` Windows 物理机安装态下启动内核，系统浏览器直接访问 `http://127.0.0.1:9090/dashboard/` 及 gRPC-Web `GetVersion` 均正常返回 `200 OK`，但 Sing Man GUI 窗口在首次启动与重启后均于 30 秒后报「面板就绪超时」（与 `B1-W3` 解耦内核日志无关）。
+- **根因**　`B1-C2` 为防 PID 复用，在 [dashboard_windows.go](../cmd/gui/dashboard_windows.go) 的 `serviceOwnsListener` 与 `serveDashboard` 中将本地检查改为 `winservice.OwnsListenerInstance`（[process_windows.go](../internal/winservice/process_windows.go)）。该函数对 `sing-box.exe` 调用 `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE)` 查询创建时间；普通桌面用户权限的 `sing-man.exe` 访问 `LocalSystem` 权限的 `sing-box.exe` 必然报 `ERROR_ACCESS_DENIED` 返回 `false`，导致 `serviceOwnsListener` 在发送 `VerifyListener` 前直接短路、`watchDashboard` 始终跳过 `ProbePrepared` 并 30 秒超时，托管面板的 `serveDashboard` 也会恒返回 `404`。单测因同用户权限运行未触发跨权限拒绝。
+- **拟议修复**
+  1. `serviceOwnsListener` 本地快路径改回调用 `winservice.OwnsListener(process.pid, address)`（仅查询 `GetExtendedTcpTable`，无需 `OpenProcess`），将 `PID + Created` 实例校验完全交由 `LocalSystem` 权限的 `sing-man-service` 执行（[service_windows.go](../internal/winservice/service_windows.go) 的 `VerifyListener` 内部已调用 `OwnsListenerInstance(core.PID, core.Created, request.Listener)`）。
+  2. `serveDashboard` 移除 GUI 侧直接调用 `winservice.OwnsListenerInstance`，改为经 `b.serviceOwnsListener(process, endpoint.Address)` 完成跨进程实例校验，避免托管面板恒报 `404`。
+  3. **附带关注**：当配置 `log.level` 为 `warn` 时，`sing-box` 不输出 `INFO` 级 `updating dashboard from URL:` 日志，首次下载面板若超过 30 秒仍可能提前按 `loading` 超时；可一并评估在监听已就绪但 `/dashboard/` 返回 `404` 时放宽等待上限。
+- **验收**　单元测试覆盖 GUI 侧无法 `OpenProcess` 目标进程时经 `VerifyListener` 正常通过且仍拒绝错误实例/PID；Windows 物理机安装态（普通用户 GUI + `LocalSystem` 服务）验证直连面板与自动补齐的托管面板在冷启动与重启后均可正常加载。
+
+### B1-W5 修复 Windows 安装与卸载程序中文文案乱码
+
+- **复现条件**　在中文 Windows 上运行由英文构建机产出的 `0.1.0-beta.1` 卸载程序，确认页标题与说明显示乱码；安装程序正常流程仅展示 NSIS 内置 `MUI_PAGE_INSTFILES` 文案因此未显现，但安装/卸载失败弹窗的自定义中文文案同样受影响。
+- **根因**　[installer.nsi](../cmd/gui/installer.nsi) 按当前用户系统语言在英文（默认）与简体中文间自动切换，文件为无 BOM UTF-8，但 [build.ps1](../cmd/gui/build.ps1) 调用 `makensis.exe` 时未传 `/INPUTCHARSET UTF8`。英文 GitHub Actions 构建机（CP1252）按系统 ANSI 代码页读取脚本，导致脚本内的自定义中文 `LangString` 全部编译为乱码。
+- **拟议修复**　在 [build.ps1](../cmd/gui/build.ps1) 调用 `makensis.exe` 时补充 `/INPUTCHARSET UTF8` 参数，使所有自定义中文 `LangString` 按 UTF-8 正确编译。
+- **验收**　通过 CI 或英文代码页环境重新构建 Windows 安装包，在中文 Windows 上核对卸载确认页标题/说明及失败提示文案显示正常，英文系统仍正常回退英文。
 
 ### B1-S2 复审回归与跨平台边界收口
 
