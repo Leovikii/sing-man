@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os/exec"
@@ -10,6 +11,8 @@ import (
 
 	"golang.org/x/sys/windows"
 )
+
+const desktopTimeout = 30 * time.Second
 
 var errNoDesktop = errors.New("no interactive desktop shell")
 
@@ -183,9 +186,8 @@ func desktopCommand(argument string) (uint32, error) {
 		return 1, err
 	}
 	if wait {
-		result, err := windows.WaitForSingleObject(process.Process, uint32((30*time.Second)/time.Millisecond))
-		if err != nil || result != windows.WAIT_OBJECT_0 {
-			return 1, errors.New("timed out waiting for Sing Man desktop cleanup")
+		if err := waitDesktopMaintenance(process.Process, desktopTimeout); err != nil {
+			return 1, err
 		}
 		var exit uint32
 		err = windows.GetExitCodeProcess(process.Process, &exit)
@@ -194,8 +196,24 @@ func desktopCommand(argument string) (uint32, error) {
 	return 0, nil
 }
 
+func waitDesktopMaintenance(process windows.Handle, timeout time.Duration) error {
+	result, err := windows.WaitForSingleObject(process, uint32(timeout/time.Millisecond))
+	if err != nil {
+		return err
+	}
+	if result == windows.WAIT_OBJECT_0 {
+		return nil
+	}
+	return errors.Join(context.DeadlineExceeded, windows.TerminateProcess(process, 1))
+}
+
 func runDesktopMaintenance(exe, argument string) (uint32, error) {
-	err := exec.Command(exe, argument).Run()
+	ctx, cancel := context.WithTimeout(context.Background(), desktopTimeout)
+	defer cancel()
+	err := exec.CommandContext(ctx, exe, argument).Run()
+	if ctx.Err() != nil {
+		return 1, ctx.Err()
+	}
 	var exit *exec.ExitError
 	switch {
 	case err == nil:

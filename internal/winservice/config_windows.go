@@ -51,7 +51,8 @@ func checkConfigPaths(value any, path []string) error {
 			if key == "set_system_proxy" && item != false {
 				return errors.New("system proxy changes belong to the desktop application")
 			}
-			if key == "external_ui_download_url" && slices.Equal(path, []string{"experimental", "clash_api"}) {
+			if key == "external_ui_download_url" && slices.Equal(path, []string{"experimental", "clash_api"}) ||
+				key == "download_url" && slices.Equal(path, []string{"services", "dashboard"}) {
 				return errors.New("external dashboard downloads are unavailable in the Windows service")
 			}
 			listenerPath := key == "path" && slices.Contains(path, "transport")

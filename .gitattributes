@@ -1,6 +1,8 @@
 *.sh text eol=lf
 *.init text eol=lf
 *.go text eol=lf
+*.pem text eol=lf
+*.ed25519 -text
 *.yml text eol=lf
 *.yaml text eol=lf
 *.md text eol=lf

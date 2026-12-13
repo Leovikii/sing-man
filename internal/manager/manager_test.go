@@ -21,6 +21,31 @@ import (
 	"github.com/Leovikii/sing-man/internal/platform"
 )
 
+func TestCleanUpdateFiles(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"app-update-123", "core-update-123", "core-remove-123", "profiles"} {
+		if err := os.Mkdir(filepath.Join(dir, name), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"app.pending", "app-current" + platform.Extension(), "core-current" + platform.Extension()} {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := cleanUpdateFiles(dir); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]bool{
+		"app.pending": true, "app-update-123": true, "app-current" + platform.Extension(): true,
+		"profiles": true, "core-update-123": false, "core-remove-123": false, "core-current" + platform.Extension(): false,
+	} {
+		if _, err := os.Stat(filepath.Join(dir, name)); (err == nil) != want {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
 func TestPanelTargetCacheRevalidatesExpiredAndReplacedProcesses(t *testing.T) {
 	var cache panelTargetCache
 	defer cache.invalidate(nil)

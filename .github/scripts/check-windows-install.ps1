@@ -27,6 +27,7 @@ $serviceKey = 'HKLM:\SYSTEM\CurrentControlSet\Services\sing-man-service'
 $shortcut = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'Sing Man.lnk'
 $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $approvedKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run'
+$tileKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Start\TileProperties\W~{6D809377-6AF0-444B-8957-A3773F02200E}\Sing Man\sing-man.exe'
 $app = Join-Path $installDir 'sing-man.exe'
 $service = Join-Path $installDir 'sing-man-service.exe'
 $uninstaller = Join-Path $installDir 'Uninstall.exe'
@@ -54,7 +55,11 @@ function Confirm-Installation {
         throw 'Setup did not use the protected installation location.'
     }
     Invoke-SetupProcess $app '--verify-install'
+    if (Test-Path -LiteralPath "$uninstaller.new") { throw "Setup left $uninstaller.new." }
     foreach ($binary in @($app, $service)) {
+        foreach ($suffix in '.old', '.new') {
+            if (Test-Path -LiteralPath "$binary$suffix") { throw "Setup left $binary$suffix." }
+        }
         $versionInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo($binary)
         if ($versionInfo.ProductVersion -ne $installedVersion -or $versionInfo.ProductName -ne 'Sing Man') {
             throw "Missing or incorrect version metadata in $binary."
@@ -208,7 +213,7 @@ try {
         Move-Item -LiteralPath $service -Destination "$service.old"
     }
     Invoke-SetupProcess $qaUninstaller $uninstallArgs
-    foreach ($item in @($installDir, $managedDir, $dataDir, $uninstallKey, $serviceKey, $shortcut)) {
+    foreach ($item in @($installDir, $managedDir, $dataDir, $uninstallKey, $serviceKey, $shortcut, $tileKey)) {
         if (Test-Path -LiteralPath $item) { throw "Uninstall left $item." }
     }
     if ($null -ne (Get-Item -LiteralPath $runKey).GetValue('Sing Man') -or

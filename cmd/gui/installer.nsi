@@ -13,6 +13,7 @@ Var AppBacked
 Var ServiceBacked
 Var AppMoved
 Var ServiceMoved
+Var PriorVersion
 
 Name "Sing Man"
 OutFile "${INSTALLER_OUTPUT}"
@@ -113,8 +114,10 @@ begin_install:
   Goto report
 safe_install:
   SetOutPath "$INSTDIR"
+  Delete "$INSTDIR\Uninstall.exe.new"
   Delete "$INSTDIR\sing-man.exe.new"
   Delete "$INSTDIR\sing-man-service.exe.new"
+  IfFileExists "$INSTDIR\Uninstall.exe.new" failed
   IfFileExists "$INSTDIR\sing-man.exe.new" failed
   IfFileExists "$INSTDIR\sing-man-service.exe.new" failed
   ClearErrors
@@ -185,18 +188,39 @@ activate:
   IfErrors rollback
   StrCmp $0 0 0 rollback
   ClearErrors
-  WriteUninstaller "$INSTDIR\Uninstall.exe"
+  ReadRegStr $PriorVersion HKLM "${UNINSTALL_KEY}" "DisplayVersion"
+  ClearErrors
+  WriteUninstaller "$INSTDIR\Uninstall.exe.new"
   IfErrors rollback
-  Delete "$INSTDIR\sing-man.exe.old"
-  Delete "$INSTDIR\sing-man-service.exe.old"
+  ClearErrors
   CreateShortcut "$SMPROGRAMS\${REGISTRATION_NAME}.lnk" "$INSTDIR\sing-man.exe"
   WriteRegStr HKLM "${UNINSTALL_KEY}" "DisplayName" "Sing Man"
-  WriteRegStr HKLM "${UNINSTALL_KEY}" "DisplayVersion" "${PRODUCT_VERSION}"
   WriteRegStr HKLM "${UNINSTALL_KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKLM "${UNINSTALL_KEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   WriteRegStr HKLM "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\sing-man.exe"
   WriteRegDWORD HKLM "${UNINSTALL_KEY}" "NoModify" 1
   WriteRegDWORD HKLM "${UNINSTALL_KEY}" "NoRepair" 1
+  IfErrors rollback
+  WriteRegStr HKLM "${UNINSTALL_KEY}" "DisplayVersion" "${PRODUCT_VERSION}"
+  IfErrors rollback
+  System::Call 'kernel32::MoveFileExW(w "$INSTDIR\Uninstall.exe.new", w "$INSTDIR\Uninstall.exe", i 1) i .r0'
+  StrCmp $0 0 0 committed
+  StrCmp $PriorVersion "" rollback
+  WriteRegStr HKLM "${UNINSTALL_KEY}" "DisplayVersion" "$PriorVersion"
+  Goto rollback
+committed:
+  StrCpy $2 20
+cleanup_backups:
+  Delete "$INSTDIR\sing-man.exe.old"
+  Delete "$INSTDIR\sing-man-service.exe.old"
+  IfFileExists "$INSTDIR\sing-man.exe.old" cleanup_busy
+  IfFileExists "$INSTDIR\sing-man-service.exe.old" cleanup_busy cleanup_done
+cleanup_busy:
+  IntOp $2 $2 - 1
+  IntCmp $2 0 failed failed
+  Sleep 200
+  Goto cleanup_backups
+cleanup_done:
   StrCmp $Updating "1" launch
   IfSilent finished
 launch:
@@ -211,8 +235,13 @@ launch_failed:
   Goto finished
 rollback:
   StrCmp $ServiceMoved "1" 0 undo_app
-  StrCmp $ServiceBacked "1" +2
+  StrCmp $ServiceBacked "1" undo_service
+  StrCmp $AppBacked "1" unregister
+  Delete "$SMPROGRAMS\${REGISTRATION_NAME}.lnk"
+  DeleteRegKey HKLM "${UNINSTALL_KEY}"
+unregister:
   ExecWait '"$INSTDIR\sing-man-service.exe" --unregister' $0
+undo_service:
   Delete "$INSTDIR\sing-man-service.exe"
 undo_app:
   StrCmp $AppMoved "1" 0 restore_files
@@ -227,12 +256,14 @@ restore_files:
 webview_failed:
   StrCmp $Updating "1" failed
   SetOutPath "$TEMP"
+  Delete "$INSTDIR\Uninstall.exe.new"
   Delete "$INSTDIR\sing-man.exe.new"
   Delete "$INSTDIR\sing-man-service.exe.new"
   RMDir "$INSTDIR"
   Goto abort_install
 failed:
   SetOutPath "$TEMP"
+  Delete "$INSTDIR\Uninstall.exe.new"
   Delete "$INSTDIR\sing-man.exe.new"
   Delete "$INSTDIR\sing-man-service.exe.new"
   StrCmp $Updating "1" 0 report
@@ -304,12 +335,15 @@ binary_busy:
   Goto remove_binary
 remove_support:
   Delete "$INSTDIR\sing-man.exe.old"
+  Delete "$INSTDIR\Uninstall.exe.new"
   Delete "$INSTDIR\sing-man.exe.new"
   Delete "$INSTDIR\sing-man-service.exe.old"
   Delete "$INSTDIR\sing-man-service.exe.new"
   Delete "$SMPROGRAMS\${REGISTRATION_NAME}.lnk"
   Delete "$INSTDIR\Uninstall.exe"
+  ClearErrors
   DeleteRegKey HKLM "${UNINSTALL_KEY}"
+  IfErrors failed
   SetOutPath "$TEMP"
   ClearErrors
   RMDir "$INSTDIR"

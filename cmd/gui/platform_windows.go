@@ -202,7 +202,7 @@ func (b *Backend) SetWindowTheme(mode string, dark bool) error {
 	}
 	backdrop := int32(2) // DWMSBT_MAINWINDOW
 	result, _, _ = dwmAttribute.Call(uintptr(hwnd), 38, uintptr(unsafe.Pointer(&backdrop)), unsafe.Sizeof(backdrop))
-	if result != 0 && uint32(result) != 0x80070057 {
+	if result != 0 {
 		return fmt.Errorf("native Mica is unavailable: 0x%x", uint32(result))
 	}
 	return nil

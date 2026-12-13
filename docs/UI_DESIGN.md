@@ -70,6 +70,7 @@
 
 - 即时二元设置用 `Switch`，互斥选项用 `RadioGroup`，长列表单选用 `Dropdown`，多选用 `Checkbox`，分页用 `TabList`。一组操作最多一个强调按钮。普通次要按钮使用中性底色、弱描边和轻阴影，按下时收去阴影，键盘焦点保留独立标记。图标按钮提供本地化名称和工具提示。 [应用设置](https://learn.microsoft.com/en-us/windows/apps/design/app-settings/guidelines-for-app-settings) · [WinUI 按钮模板](https://github.com/microsoft/microsoft-ui-xaml/blob/main/controls/dev/CommonStyles/Button_themeresources.xaml)
 - 单选下拉框使用共享 `Select` 组件，触发框固定为 `160` CSS px 宽，容器本身更窄时缩到可用宽度。长值省略并保留可访问的完整值。选中项用 `3×16` CSS px 的前缘强调色竖条和中性底色标记。通过 Fluent 的公开 slot 保留键盘焦点和选中语义，高对比度下使用系统颜色。列表锚定触发框，按可用空间向上或向下展开，长列表在内部滚动。 [WinUI ComboBox 模板](https://github.com/microsoft/microsoft-ui-xaml/blob/main/controls/dev/ComboBox/ComboBox_themeresources.xaml)
+- GUI 和 WebUI 的标题、菜单、按钮、下拉选项和控件标签禁止拖选、双击选词及复制选区。输入框和编辑区保留光标定位、选取及剪贴板操作。日志、配置预览、更新说明可选取复制。用[共享样式](../ui/src/styles.css)控制，不拦截全局按键或指针事件，保持标题拖窗、滚动和键盘导航。外部 Dashboard 文档自行管理选区。
 - 焦点顺序跟随阅读顺序，焦点框与选中样式可区分。模态同一时间只开一个，先收起服务浮层再打开确认或编辑。破坏性操作以安全选项为默认焦点，关闭后焦点返回入口。 [对话框与浮层](https://learn.microsoft.com/en-us/windows/apps/develop/ui/controls/dialogs-and-flyouts/) · [键盘操作](https://learn.microsoft.com/en-us/windows/apps/develop/input/keyboard-interactions)
 - 浅深主题共用中性表面和普通控件状态，Catppuccin Mocha 粉、紫、蓝用于主操作、开启开关、链接和选中标记。删除确认用危险色。文字对比度按 `4.5:1`，焦点及关键控件边界按 `3:1` 验收。系统高对比度优先使用系统颜色。进度和错误就近显示，提供必要的读屏播报。 [Windows 色彩](https://learn.microsoft.com/en-us/windows/apps/design/signature-experiences/color) · [Catppuccin](https://catppuccin.com/palette/) · [Windows Mica](DEVELOPMENT.md#windows-mica)
 - 主题默认跟随系统，系统深浅切换即时生效。页面按实际主题声明 `color-scheme`，深色时同时提供 Dark Reader 动态模式的 `darkreader-lock` 标记。主题、配色和语言统一由宿主读取和保存。语言在「应用设置 → 外观」选择「跟随系统」、简体中文或 English，即时生效。跟随系统时按设备语言匹配，匹配失败使用英文。嵌入的 Dashboard 管理自身主题和语言。
@@ -144,5 +145,6 @@
 | 顶栏折叠 | 检查控制面板和设置可分别进入，浮窗标题区仅保留窄屏关闭操作。折叠后通过更多操作菜单访问两者，启停和重启均可见且命中区完整。用鼠标、键盘、触控和读屏验证入口、更新提示、焦点恢复及动态缩放。 |
 | 配置覆盖 | 检查总开关位于配置覆盖标题行右侧。关闭时全部子项收起且焦点留在总开关。切换档案后仅显示后端确认可用的覆盖项，验证窄窗和放大文字下总开关仍可操作。 |
 | 键盘、触屏、讲述人 | 覆盖控制面板、设置、页签、模式、返回、关闭、iframe 边界和所有确认/取消路径，核对 Esc、焦点恢复、讲述人的名称与状态，以及窄屏触控目标和外部关闭行为。宽窄均检查滑块三段定位、双向切换、失败或提权取消、对比度主题和减少动态效果。 |
+| 文本选择 | 拖选标题和菜单、双击标签不产生选区。输入框可编辑，日志、配置和更新说明可拖选复制。检查弹层选项和标题拖窗。 |
 | 主题和语言 | 验证粉、紫、蓝各自的深浅主题，以及跟随系统、系统高对比度和 Mica 回退。检查文字、焦点、选中态、中英切换和窄窗溢出。 |
 | 工作流 | 覆盖停机、运行、启停重启、无配置、预览、管理、编辑取消、日志、提权、下载失败和 Dashboard 失联。复验智能检测结束后、授权取消后和代理恢复成功后的状态。应用更新覆盖自动弹出、其他模态结束后展示、稍后再看和安装失败。内核更新在版本行完成。 |

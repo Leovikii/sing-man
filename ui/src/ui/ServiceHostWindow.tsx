@@ -119,15 +119,6 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
   const updateTarget = pending?.kind === 'checkUpdate' || pending?.kind === 'installUpdate' ? pending.target : undefined
   const previousUpdate = useRef({ updates: snapshot.updates, target: updateTarget })
   const [updateFailure, setUpdateFailure] = useState('')
-  const rollbackCheck = useRef<{ client: typeof client; result?: Promise<boolean> }>(undefined)
-  useEffect(() => {
-    let active = true
-    if (rollbackCheck.current?.client !== client) rollbackCheck.current = { client, result: client.takeUpdateRollback?.() }
-    void rollbackCheck.current.result?.then(rolledBack => {
-      if (active && rolledBack) setUpdateFailure('The application update failed. The previous version has been restored.')
-    }).catch(() => undefined)
-    return () => { active = false }
-  }, [client])
   useEffect(() => {
     const previous = previousUpdate.current
     previousUpdate.current = { updates: snapshot.updates, target: updateTarget }
@@ -173,7 +164,7 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
   const logLines = useMemo(() => settings === 'logs' ? snapshot.logs.map(log => [
     log.time ? '[' + log.time + '] ' : '', '[', log.level, '] ', hostMessage(log.message, text),
   ].join('')) : [], [settings, snapshot.logs, text])
-  const logErrors = useMemo(() => [...new Set([lastError, ...Object.values(snapshot.updates ?? {}).map(update => update.error)])]
+  const logErrors = useMemo(() => [...new Set([lastError, ...Object.values(snapshot.updates ?? {}).filter(update => update.state === 'checkError' || update.state === 'installError').map(update => update.error)])]
     .filter((detail): detail is string => Boolean(detail)), [lastError, snapshot.updates])
   const lastSequence = snapshot.logs.at(-1)?.sequence
   const sequenceReset = lastSequence !== undefined && clearedLogs.sequence !== undefined && lastSequence < clearedLogs.sequence
@@ -311,7 +302,7 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
                 {portOverride && <ConfigPortOverride {...portOverride} />}
                 {snapshot.logLevelOverride !== undefined && <SettingsRow label={t('Log level')}>
                   <SettingsSelect label={t('Log level')} value={snapshot.logLevelOverride} disabled={busy || installing || pending?.kind === 'setLogLevel'}
-                    values={[["", t('Default')], ...['trace', 'debug', 'info', 'warn', 'error', 'fatal', 'panic'].map(level => [level, level] as const)]}
+                    values={[["", 'Default'], ...['trace', 'debug', 'info', 'warn', 'error', 'fatal', 'panic'].map(level => [level, level] as const)]}
                     onChange={value => void execute({ kind: 'setLogLevel', value })} />
                 </SettingsRow>}
                 {showInboundSettings && <InboundOverrideSettings state={inboundOverride} disabled={busy || installing} busy={pending?.kind === 'setInboundOverride'}

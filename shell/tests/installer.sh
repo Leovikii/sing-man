@@ -2,13 +2,21 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
-usign=$1
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 bash "$root/shell/build.sh" "$work"
 installer="$work/install-sing-man.sh"
 [[ "$(sh "$installer" --version)" == "$(<"$root/shell/installer/VERSION")" ]]
 if command -v shellcheck >/dev/null; then shellcheck -S warning "$installer"; fi
+
+source "$root/shell/common/release.sh"
+source "$root/shell/installer/releases.sh"
+allow_install_version 0.1.0-rc.1 0.1.0-rc.1
+allow_install_version 0.1.0-rc.1 0.1.0-beta.12
+for older in 0.1.0-beta.12 0.1.0-rc.9 0.0.99; do
+    if allow_install_version "$older" 0.1.0-rc.10; then exit 1; fi
+done
+if allow_install_version 0.1.0-rc.10 0.1.0; then exit 1; fi
 
 fixture="$work/version-test"
 mkdir -p "$fixture/shell/"{common,installer}
@@ -49,7 +57,6 @@ EOF
 [ "$*" = --print-arch ] || exit 1
 echo x86_64
 EOF
-    printf '#!/bin/sh\nexit 1\n' > "$work/bin/usign"
     cat > "$work/bin/curl" <<'EOF'
 #!/bin/sh
 while [ "$#" -gt 1 ]; do
@@ -117,11 +124,18 @@ EOF
     [[ $(cat "$REQUESTS") == "$api/latest" ]]
 )
 
-"$usign" -G -p "$work/review.pub" -s "$work/review.sec"
-bash "$root/shell/sign.sh" "$work" "$usign" "$work/review.sec" "$work/review.pub"
+# Exercise the same detached signature contract used by both first-install hosts.
+openssl genpkey -algorithm ED25519 -out "$work/review.pem"
+openssl pkey -in "$work/review.pem" -pubout -out "$work/release.pub"
+cd "$root"
+RELEASE_SIGNING_PRIVATE_KEY="$(cat "$work/review.pem")" \
+    go run ./cmd/sign -review-public-key "$work/release.pub" "$installer.manifest"
+# shellcheck source=/dev/null
+source shell/common/release.sh
+verify_manifest "$installer.manifest" "$installer.manifest.ed25519" "$work/release.pub"
 cp "$installer.manifest" "$work/altered.manifest"
 printf x >> "$work/altered.manifest"
-if "$usign" -V -q -p "$work/review.pub" -m "$work/altered.manifest" -x "$installer.manifest.sig"; then
+if verify_manifest "$work/altered.manifest" "$installer.manifest.ed25519" "$work/release.pub" 2>/dev/null; then
     echo 'Tampered installer manifest verified unexpectedly.' >&2
     exit 1
 fi

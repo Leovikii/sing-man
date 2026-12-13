@@ -269,7 +269,7 @@ func uninstallCoreLocked(ctx context.Context, direct bool) (result error) {
 	}
 	defer func() {
 		if !fileExists(corePending) {
-			os.RemoveAll(directory)
+			result = errors.Join(result, os.RemoveAll(directory))
 		}
 	}()
 	config, err := readConfig(core.Config)
@@ -341,7 +341,7 @@ func installCorePackage(ctx context.Context, version string, direct, preview boo
 	}
 	defer func() {
 		if !fileExists(corePending) {
-			os.RemoveAll(directory)
+			result = errors.Join(result, os.RemoveAll(directory))
 		}
 	}()
 	asset, candidate, err := fetchCore(ctx, version, direct, preview, directory, job)
@@ -495,7 +495,7 @@ func installCorePackage(ctx context.Context, version string, direct, preview boo
 	if err := saveState(state); err != nil {
 		return err
 	}
-	if err := os.Rename(candidate, coreCache); err != nil {
+	if err := restoreFile(coreCache, nil); err != nil {
 		return err
 	}
 	return os.Remove(corePending)
@@ -581,16 +581,6 @@ func previousCore(ctx context.Context, version string, direct bool, directory, e
 		}
 		digest, err := fileDigest(binary)
 		return err == nil && string(digest) == string(installed)
-	}
-	cached := filepath.Join(directory, "previous"+platform.Extension())
-	if err := os.Link(coreCache, cached); err == nil {
-		valid := matches(cached)
-		if err := os.RemoveAll(extraction); err != nil {
-			return "", err
-		}
-		if valid {
-			return cached, nil
-		}
 	}
 	previous := filepath.Join(directory, "rollback")
 	if err := os.Mkdir(previous, 0o700); err != nil {
@@ -751,20 +741,6 @@ func recoverCore(ctx context.Context) error {
 		if err := restoreFile(coreOriginPath, nil); err != nil {
 			return err
 		}
-	}
-	if undo.Previous != "" {
-		staged := filepath.Join(undo.Directory, "restore-cache"+platform.Extension())
-		if err := os.Remove(staged); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		if err := os.Link(undo.Previous, staged); err != nil {
-			return err
-		}
-		if err := os.Rename(staged, coreCache); err != nil {
-			return err
-		}
-	} else if err := os.Remove(coreCache); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
 	}
 	if err := os.Remove(corePending); err != nil {
 		return err

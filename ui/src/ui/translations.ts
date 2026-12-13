@@ -133,7 +133,6 @@ const chinese: Readonly<Record<string, string>> = {
   "Program updates require a release public key.": "应用更新需要发布公钥",
   "Update check failed": "检查更新失败",
   "Update failed": "更新失败",
-  "The application update failed. The previous version has been restored.": "程序更新失败，已恢复上一版本。",
   "Installing…": "安装中…",
   "Sing Man will restart after the update.": "更新后将重启 Sing Man",
   "Release notes unavailable": "暂无更新说明",
@@ -220,7 +219,7 @@ const chinese: Readonly<Record<string, string>> = {
   "Smart": "智能",
   "Always": "始终",
   "Ask": "询问",
-  "Default": "默认",
+  "Choose a profile": "选择配置档案",
   "Trace": "追踪",
   "Debug": "调试",
   "Info": "信息",
@@ -289,7 +288,7 @@ const chinese: Readonly<Record<string, string>> = {
   "The new configuration no longer supports unrestricted ports. Turn off the override before updating.": "新配置不支持不限端口。请关闭覆盖后再更新。",
 }
 
-const translations: Readonly<Record<string, string>> = { ...chinese, ...managementChinese }
+const translations: Readonly<Record<string, string>> = { ...managementChinese, ...chinese }
 
 export function translate(locale: Locale, message: string): string {
   return locale === 'zh-Hans' && Object.hasOwn(translations, message) ? translations[message] : message

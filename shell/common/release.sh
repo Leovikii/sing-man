@@ -26,18 +26,8 @@ version_order='
               end;'
 
 verify_manifest() {
-    if [ "$platform" = openwrt ]; then
-        usign -V -p "$tmp/release.pub" -m "$1" -x "$2"
-        return
-    fi
-    sed -n '2p' "$tmp/release.pub" | base64 -d > "$tmp/key.raw" || return 1
-    sed -n '2p' "$2" | base64 -d > "$tmp/sig.raw" || return 1
-    [ "$(wc -c < "$tmp/key.raw")" -eq 42 ] && [ "$(wc -c < "$tmp/sig.raw")" -eq 74 ] || return 1
-    [ "$(head -c 2 "$tmp/key.raw")" = Ed ] && cmp -s -n 10 "$tmp/key.raw" "$tmp/sig.raw" || return 1
-    # SubjectPublicKeyInfo prefix for a 32-byte Ed25519 key.
-    { printf '\060\052\060\005\006\003\053\145\160\003\041\000'; tail -c 32 "$tmp/key.raw"; } > "$tmp/key.der" || return 1
-    tail -c 64 "$tmp/sig.raw" > "$tmp/signature" || return 1
-    openssl pkeyutl -verify -pubin -keyform DER -inkey "$tmp/key.der" -rawin -in "$1" -sigfile "$tmp/signature" >/dev/null
+    [ "$(wc -c < "$2")" -eq 64 ] &&
+        openssl pkeyutl -verify -pubin -inkey "$3" -rawin -in "$1" -sigfile "$2" >/dev/null
 }
 
 read_manifest() {
@@ -52,9 +42,9 @@ read_manifest() {
 
 download_manifest() {
     manifest="$tmp/$1.manifest"
-    signature="$manifest.sig"
+    signature="$manifest.ed25519"
     github_download "${2:-$base}/$1.manifest" "$manifest" 12 4096 &&
-        github_download "${2:-$base}/$1.manifest.sig" "$signature" 12 4096
+        github_download "${2:-$base}/$1.manifest.ed25519" "$signature" 12 4096
 }
 
 verify_package() {

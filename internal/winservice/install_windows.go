@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path"
 	"path/filepath"
@@ -152,8 +153,7 @@ func (e *engine) installCore(ctx context.Context, request Request, receive func(
 		}
 		return err
 	}
-	// An interrupted cleanup retains a committed core and is retried at startup.
-	_ = os.RemoveAll(backup)
+	cleanCommittedBackup(backup)
 	return nil
 }
 
@@ -210,7 +210,13 @@ func clearStaleCoreBackup(root string) error {
 	if err != nil || !present {
 		return err
 	}
-	return os.RemoveAll(path)
+	return retryCoreFile(func() error { return os.RemoveAll(path) })
+}
+
+func cleanCommittedBackup(path string) {
+	if err := retryCoreFile(func() error { return os.RemoveAll(path) }); err != nil {
+		log.Printf("deferred kernel backup cleanup: %v", err)
+	}
 }
 
 func recoverCore(root string) error {
@@ -227,7 +233,8 @@ func recoverCore(root string) error {
 	}
 	state, err := os.ReadFile(journal)
 	if errors.Is(err, os.ErrNotExist) {
-		return os.RemoveAll(backup)
+		cleanCommittedBackup(backup)
+		return nil
 	}
 	if err != nil {
 		return err
@@ -258,8 +265,12 @@ func recoverCore(root string) error {
 }
 
 func renameCore(from, to string) error {
+	return retryCoreFile(func() error { return os.Rename(from, to) })
+}
+
+func retryCoreFile(operation func() error) error {
 	for attempt := 0; ; attempt++ {
-		err := os.Rename(from, to)
+		err := operation()
 		if attempt == 4 || !(errors.Is(err, windows.ERROR_SHARING_VIOLATION) ||
 			errors.Is(err, windows.ERROR_LOCK_VIOLATION) || errors.Is(err, windows.ERROR_ACCESS_DENIED)) {
 			return err
@@ -270,7 +281,10 @@ func renameCore(from, to string) error {
 
 func (e *engine) removeCore() error {
 	defer e.refreshVersion()
-	if err := errors.Join(e.restoreProxy(), e.stop()); err != nil {
+	if err := e.stop(); err != nil {
+		return err
+	}
+	if err := e.restoreProxy(); err != nil {
 		return err
 	}
 	if err := clearStaleCoreBackup(e.root); err != nil {

@@ -12,6 +12,7 @@ func TestServiceConfigKeepsFilesystemPathsInItsWorkingDirectory(t *testing.T) {
 		`{"outbounds":[{"tls":{"certificate_path":["C:/outside"]}}]}`,
 		`{"log":{"output":"C:/outside"}}`,
 		`{"inbounds":[{"set_system_proxy":true}]}`,
+		`{"services":[{"type":"api","dashboard":{"download_url":"https://example.invalid/ui.zip"}}]}`,
 		`{"experimental":{"clash_api":{"external_ui_download_url":"https://example.invalid/assets.zip"}}}`,
 		`{"route":{"rule_set":[{"path":"safe","PATH":"../outside"}]}}`,
 	} {

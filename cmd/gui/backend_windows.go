@@ -120,7 +120,6 @@ type Backend struct {
 	window             atomic.Pointer[application.WebviewWindow]
 	windowClosing      atomic.Bool
 	autostart          atomic.Bool
-	updateRolledBack   atomic.Bool
 	reopenWindow       bool // Main thread.
 	showWindow         func()
 	normalWindow       atomic.Pointer[windowPlacement]
@@ -208,8 +207,6 @@ func (b *Backend) save(name string, value any) error {
 }
 
 func (b *Backend) Version() string { return version }
-
-func (b *Backend) TakeUpdateRollback() bool { return b.updateRolledBack.Swap(false) }
 
 func (b *Backend) Preferences() Preferences {
 	b.mu.Lock()

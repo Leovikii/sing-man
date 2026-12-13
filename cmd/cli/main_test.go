@@ -426,6 +426,8 @@ func TestHelpAndInvalidCommands(t *testing.T) {
 		hint string
 	}{
 		{[]string{"strat"}, "sing-man -h"},
+		{[]string{"recover-app"}, "unknown command"},
+		{[]string{"recover-core"}, "unknown command"},
 		{[]string{"--unknown"}, "sing-man -h"},
 		{[]string{"start", "--unknown"}, "Usage: sing-man start"},
 		{[]string{"version", "extra"}, "Usage: sing-man version"},

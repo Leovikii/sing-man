@@ -18,5 +18,7 @@ if git cat-file -e "$base:VERSION" 2>/dev/null; then
     version::ge "$version" "$old_version" || { echo 'Product version decreased' >&2; exit 1; }
 fi
 
-test -n "$(cat shell/installer/VERSION)"
+source shell/common/release.sh
+installer_version=$(cat shell/installer/VERSION)
+[[ "$installer_version" != *$'\n'* ]] && valid_version "$installer_version" || exit 1
 bash .github/scripts/release.sh notes >/dev/null

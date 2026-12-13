@@ -130,8 +130,7 @@ func main() {
 		log.Fatal(err)
 	}
 	if len(os.Args) == 2 && os.Args[1] == "--update-failed" {
-		backend.updates["app"] = map[string]any{"state": "installError", "error": "The application update failed. The previous version has been restored."}
-		backend.updateRolledBack.Store(true)
+		backend.updates["app"] = map[string]any{"state": "installError", "error": "Update failed"}
 	}
 	if err := backend.restoreProxy(); err != nil {
 		backend.status = "recoveryFailed"
@@ -161,9 +160,13 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	windowOptions := application.WindowsOptions{WebviewUserDataPath: filepath.Join(backend.dir, "webview"), DisableQuitOnLastWindowClosed: true}
+	windowOptions := application.WindowsOptions{
+		WebviewUserDataPath:           filepath.Join(backend.dir, "webview"),
+		DisableQuitOnLastWindowClosed: true,
+		AdditionalBrowserArgs:         []string{"--disable-pinch"},
+	}
 	if browserTestArg != "" {
-		windowOptions.AdditionalBrowserArgs = []string{browserTestArg}
+		windowOptions.AdditionalBrowserArgs = append(windowOptions.AdditionalBrowserArgs, browserTestArg)
 	}
 	app := application.New(application.Options{
 		Name:       "Sing Man",
@@ -356,7 +359,48 @@ func main() {
 	}
 }
 
+// Start identifies desktop apps by a known folder and a relative executable path.
+func removeStartTile() error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	for _, id := range []*windows.KNOWNFOLDERID{windows.FOLDERID_ProgramFilesX64, windows.FOLDERID_ProgramFiles, windows.FOLDERID_ProgramFilesX86} {
+		base, err := windows.KnownFolderPath(id, 0)
+		if err != nil || !strings.EqualFold(filepath.Dir(exe), filepath.Join(base, "Sing Man")) {
+			continue
+		}
+		root := `Software\Microsoft\Windows\CurrentVersion\Start\TileProperties\W~` + windows.GUID(*id).String()
+		if err := removeTileEntry(filepath.Join(root, "Sing Man"), filepath.Base(exe)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func removeTileEntry(startTile, exe string) error {
+	if err := registry.DeleteKey(registry.CURRENT_USER, filepath.Join(startTile, exe)); err != nil && !errors.Is(err, registry.ErrNotExist) {
+		return err
+	}
+	key, err := registry.OpenKey(registry.CURRENT_USER, startTile, registry.READ)
+	if errors.Is(err, registry.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	info, err := key.Stat()
+	key.Close()
+	if err != nil || info.SubKeyCount != 0 || info.ValueCount != 0 {
+		return err
+	}
+	return registry.DeleteKey(registry.CURRENT_USER, startTile)
+}
+
 func removeUserData(dir string) error {
+	if err := removeStartTile(); err != nil {
+		return err
+	}
 	for _, path := range []string{autoRunKey, `Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run`} {
 		key, err := registry.OpenKey(registry.CURRENT_USER, path, registry.SET_VALUE)
 		if errors.Is(err, registry.ErrNotExist) {

@@ -29,7 +29,9 @@
   :root { --ui-page-gutter: 12px; --ui-card-padding: 12px; --ui-panel-padding: 12px; --ui-dialog-padding: 16px; }
 }
 * { box-sizing: border-box; }
-body { margin: 0; }
+body { margin: 0; -webkit-user-select: none; user-select: none; }
+input, textarea, [contenteditable="true"], .full-log-content, .markdown-body, .dialog-log, [role="log"] { -webkit-user-select: text; user-select: text; }
+button, [role="menuitem"], [role="option"], label { -webkit-user-select: none; user-select: none; }
 [hidden] { display: none !important; }
 button, input, select, textarea { font: inherit; }
 button:not(:disabled), select:not(:disabled) { cursor: pointer; }
