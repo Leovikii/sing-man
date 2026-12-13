@@ -62,10 +62,8 @@ var commands = [...]struct{ name, arguments, description string }{
 	{"update", " app VERSION", "Update Sing Man to a published version"},
 	{"update-status", " app|core", "Show the last update task and result"},
 	{"uninstall", "", "Uninstall Sing Man"},
-	{"recover-app", "", "Recover an interrupted update"},
 	{"install-core", " [--preview] [--direct] [--upgrade]", "Install or update sing-box"},
 	{"uninstall-core", " [--direct]", "Remove managed sing-box and retain its configuration"},
-	{"recover-core", "", "Recover an interrupted core or configuration operation"},
 	{"apply-update", " TARGET TASK-ID", ""},
 	{"serve", "", ""}, {"worker", "", ""}, {"boot", "", ""}, {"prepare-uninstall", "", ""},
 }
@@ -212,13 +210,6 @@ func run(args []string) error {
 			return errors.New("run uninstall as root")
 		}
 		return manager.Uninstall(context.Background())
-	case "recover-app":
-		return manager.RecoverApp(context.Background())
-	case "recover-core":
-		if os.Geteuid() != 0 {
-			return errors.New("run recover-core as root")
-		}
-		return manager.Recover(context.Background())
 	case "uninstall-core":
 		if os.Geteuid() != 0 {
 			return errors.New("run uninstall-core as root")
@@ -245,6 +236,9 @@ func run(args []string) error {
 		}
 		return manager.InstallCore(context.Background(), *direct, *preview, *upgrade)
 	case "apply-update":
+		if len(args) == 2 && args[1] == "app" && os.Geteuid() == 0 {
+			return manager.FinishAppUpdate(context.Background())
+		}
 		if len(args) != 3 {
 			return errors.New(usage)
 		}
@@ -612,31 +606,32 @@ func serve() error {
 	return listener.ListenAndServe()
 }
 
+// Package restoration can restart the worker. Launch it in a separate unit/session.
+func dispatchAppRecovery() error {
+	executable, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	if platform.Debian() {
+		return exec.Command("/usr/bin/systemd-run", "--quiet", "--collect", "--unit=sing-man-finish-update", executable, "apply-update", "app").Run()
+	}
+	recovery := exec.Command(executable, "apply-update", "app")
+	recovery.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := recovery.Start(); err != nil {
+		return err
+	}
+	go recovery.Wait()
+	return nil
+}
+
 func worker() error {
 	for _, dir := range []string{manager.RunDir, manager.StateDir, manager.ConfigDir} {
 		if err := os.MkdirAll(dir, 0o750); err != nil {
 			return err
 		}
 	}
-	recoverErr := manager.Recover(context.Background())
-	if recoverErr != nil {
-		log.Printf("transaction recovery: %v", recoverErr)
-	}
-	if _, err := os.Stat(manager.StateDir + "/app.pending"); err == nil && !manager.IsBusy(recoverErr) {
-		if executable, err := os.Executable(); err == nil {
-			if platform.Debian() {
-				// Recovery can restart this worker and must run in its own unit.
-				if err := exec.Command("/usr/bin/systemd-run", "--quiet", "--collect", "--unit=sing-man-recover-app", executable, "recover-app").Run(); err != nil {
-					log.Printf("application recovery: %v", err)
-				}
-			} else {
-				recovery := exec.Command(executable, "recover-app")
-				recovery.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-				if recovery.Start() == nil {
-					go recovery.Wait()
-				}
-			}
-		}
+	if err := manager.Recover(dispatchAppRecovery); err != nil && !manager.IsBusy(err) {
+		log.Printf("transaction recovery: %v", err)
 	}
 	account, err := user.Lookup("sing-man")
 	if err != nil {

@@ -100,8 +100,9 @@ cat > "$work/bin/curl" <<'SH'
 set -euo pipefail
 url=${!#}
 if [[ "$url" == *raw.githubusercontent.com* ]]; then
-    file=${url#*/release-metadata/}
-    git --git-dir="$RELEASE_FIXTURE/remote" show "release-metadata:${file%%\?*}"
+    file=${url#*raw.githubusercontent.com/*/*/}
+    [[ ${file%%/*} =~ ^[0-9a-f]{40}$ ]]
+    git --git-dir="$RELEASE_FIXTURE/remote" show "${file%%/*}:${file#*/}"
 else
     cat "$RELEASE_FIXTURE/build/${url##*/}"
 fi
@@ -111,9 +112,10 @@ bash "$root/.github/scripts/release.sh" plan "$base"
 grep -Fx 'publish=true' "$GITHUB_OUTPUT"
 grep -Fx "sha=$RELEASE_SHA" "$GITHUB_OUTPUT"
 version=${tag#v}
-for file in "sing-man-windows-x64-$version-setup.exe" sing-man-windows-x64-setup.exe.manifest{,.sig} \
+for file in "sing-man-windows-x64-$version-setup.exe" sing-man-windows-x64-setup.exe.manifest{,.ed25519,.sig} \
     "sing-man-debian-amd64-$version.deb" "sing-man-openwrt-x86_64-$version.apk" \
-    sing-man-debian-amd64.deb.manifest{,.sig} sing-man-openwrt-x86_64.apk.manifest{,.sig}; do
+    sing-man-debian-amd64.deb.manifest{,.ed25519,.sig} sing-man-openwrt-x86_64.apk.manifest{,.ed25519,.sig}; do
+    if [[ "$file" == *.sig && "$version" != 0.1.0-rc.1 ]]; then continue; fi
     if [[ -n "${RELEASE_FIXTURES:-}" ]]; then
         cp -- "$RELEASE_FIXTURES/$file" "$work/build/$file"
     else

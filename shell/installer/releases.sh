@@ -2,6 +2,12 @@ RELEASE_REPO='https://github.com/Leovikii/sing-man/releases/download'
 RELEASE_API='https://api.github.com/repos/Leovikii/sing-man/releases'
 RELEASE_METADATA='https://raw.githubusercontent.com/Leovikii/sing-man/release-metadata/releases'
 
+allow_install_version() {
+    valid_version "$1" && valid_version "$2" || return 1
+    newest=$(printf '%s %s\n' "$(native_version_key "$1")" "$1" "$(native_version_key "$2")" "$2" | newest_native_release)
+    [ "${newest##* }" = "$1" ]
+}
+
 select_native_stable() {
     [ "$(jsonfilter -i "$tmp/releases.json" -e '@.draft')" = false ] || return 4
     [ "$(jsonfilter -i "$tmp/releases.json" -e '@.prerelease')" = false ] || return 4
@@ -35,10 +41,6 @@ newest_native_release() {
 select_native_preview() {
     jsonfilter -i "$tmp/releases.json" -e '@[*]' > "$tmp/release-entries" || return 1
     : > "$tmp/release-versions"
-    if [ -n "$2" ]; then
-        valid_version "$2" || return 1
-        printf '%s %s\n' "$(native_version_key "$2")" "$2" >> "$tmp/release-versions"
-    fi
     while IFS= read -r entry; do
         printf '%s\n' "$entry" > "$tmp/release-entry.json"
         [ "$(jsonfilter -i "$tmp/release-entry.json" -e '@.draft')" = false ] || continue
@@ -51,7 +53,7 @@ select_native_preview() {
     done < "$tmp/release-entries"
     version=$(newest_native_release < "$tmp/release-versions")
     version=${version##* }
-    [ -n "$version" ] && [ "$version" != "$2" ] || return 4
+    [ -n "$version" ] || return 4
 }
 
 select_version() {
@@ -62,24 +64,18 @@ select_version() {
     if [ "$platform" = openwrt ] && command -v jsonfilter >/dev/null; then
         if [ "$channel" = stable ]; then
             select_native_stable "$1" || return "$?"
-            if [ -n "$2" ]; then
-                valid_version "$2" || return 1
-                latest=$(printf '%s %s\n' "$(native_version_key "$version")" "$version" "$(native_version_key "$2")" "$2" | newest_native_release)
-                [ "${latest##* }" != "$2" ] || return 4
-            fi
         else
-            select_native_preview "$1" "$2"
+            select_native_preview "$1"
         fi
         return
     fi
-    if ! version=$(jq -r --arg stem "${1%.*}" --arg ext "${1##*.}" --arg installed "$2" --arg channel "$channel" "$version_order"'
+    if ! version=$(jq -r --arg stem "${1%.*}" --arg ext "${1##*.}" --arg channel "$channel" "$version_order"'
         (if type == "array" then . elif type == "object" and has("tag_name") then [.] else error("invalid release response") end)
         | map(select(.draft == false and ($channel != "stable" or .prerelease == false))
             | (.tag_name | select(startswith("v")) | ltrimstr("v")) as $version
             | select(($channel != "stable" or ($version | contains("-") | not))
                 and any(.assets[]; .name == ($stem + "-" + $version + "." + $ext)))
-            | {version: $version, order: ($version | order)}
-            | select($installed == "" or .order > ($installed | order)))
+            | {version: $version, order: ($version | order)})
         | max_by(.order) | .version // empty
     ' "$tmp/releases.json"); then return 1; fi
     [ -n "$version" ] || return 4

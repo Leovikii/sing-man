@@ -5,7 +5,6 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -61,10 +60,6 @@ func TestFetchAndDownloadWindowsInstaller(t *testing.T) {
 	const base = "sing-man-windows-x64-setup.exe"
 	packageData := []byte("NSIS fixture")
 	manifest := []byte(fmt.Sprintf("%s x64 %s %x %d\n", version, asset, sha256.Sum256(packageData), len(packageData)))
-	header := []byte("Ed12345678")
-	encode := func(value []byte) []byte {
-		return []byte("untrusted comment: test release\n" + base64.StdEncoding.EncodeToString(append(header[:len(header):len(header)], value...)))
-	}
 	var privateHits atomic.Int32
 	otherPrivate := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		privateHits.Add(1)
@@ -74,8 +69,8 @@ func TestFetchAndDownloadWindowsInstaller(t *testing.T) {
 		switch r.URL.Path {
 		case "/" + base + ".manifest":
 			w.Write(manifest)
-		case "/" + base + ".manifest.sig":
-			w.Write(encode(ed25519.Sign(private, manifest)))
+		case "/" + base + ".manifest.ed25519":
+			w.Write(ed25519.Sign(private, manifest))
 		case "/" + asset:
 			w.Write(packageData)
 		case "/bad/" + asset:
@@ -88,16 +83,16 @@ func TestFetchAndDownloadWindowsInstaller(t *testing.T) {
 	}))
 	defer server.Close()
 	root := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
-	target := Target{Arch: "x64", BaseAsset: base, Extension: "-setup.exe", PublicKey: encode(pub), ExtraCA: root, Source: &server.URL}
+	target := Target{Arch: "x64", BaseAsset: base, Extension: "-setup.exe", PublicKey: publicPEM(t, pub), ExtraCA: root, Source: &server.URL}
 	dir := t.TempDir()
-	if _, err := Fetch(t.Context(), target, "0.1.0-alpha.7", version, "", dir); err == nil || !strings.Contains(err.Error(), "prerelease") {
+	if _, err := Fetch(t.Context(), target, "0.1.0-alpha.7", version, dir); err == nil || !strings.Contains(err.Error(), "prerelease") {
 		t.Fatalf("stable channel accepted a signed prerelease: %v", err)
 	}
 	target.Preview = true
-	if _, err := Fetch(t.Context(), target, "0.1.0", version, "", dir); !errors.Is(err, ErrOlderRelease) {
+	if _, err := Fetch(t.Context(), target, "0.1.0", version, dir); !errors.Is(err, ErrOlderRelease) {
 		t.Fatalf("signed downgrade was not rejected: %v", err)
 	}
-	installer, err := Fetch(context.Background(), target, "0.1.0-alpha.7", version, "", dir)
+	installer, err := Fetch(context.Background(), target, "0.1.0-alpha.7", version, dir)
 	if err != nil {
 		t.Fatal(err)
 	}

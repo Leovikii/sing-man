@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/Leovikii/sing-man/cmd/cli/packaging"
 	"github.com/Leovikii/sing-man/internal/apprelease"
 	"github.com/Leovikii/sing-man/internal/corefetch"
 	"github.com/Leovikii/sing-man/internal/downloadprogress"
@@ -22,7 +21,7 @@ func (b *Backend) setUpdate(target, state, version, detail string, progress int)
 	b.updates[target] = map[string]any{"state": state, "version": version, "progress": progress}
 	if state == "available" {
 		b.updates[target]["notes"] = detail
-	} else if detail != "" {
+	} else if state == "checkError" || state == "installError" {
 		b.updates[target]["error"] = detail
 	}
 	b.mu.Unlock()
@@ -106,6 +105,7 @@ func (b *Backend) update(ctx context.Context, input Command, next State, current
 		status := "available"
 		if currentCore != "" && corefetch.Compare(asset.Version, currentCore) <= 0 {
 			status = "latest"
+			asset.Notes = ""
 		}
 		b.setUpdate("core", status, asset.Version, asset.Notes, 0)
 		return nil
@@ -167,9 +167,9 @@ func (b *Backend) update(ctx context.Context, input Command, next State, current
 
 func fetchWindowsRelease(ctx context.Context, work string, preview bool) (apprelease.Release, error) {
 	target := apprelease.Target{
-		Arch: "x64", BaseAsset: "sing-man-windows-x64-setup.exe", Extension: "-setup.exe", PublicKey: []byte(packaging.ReleasePublicKey), Preview: preview,
+		Arch: "x64", BaseAsset: "sing-man-windows-x64-setup.exe", Extension: "-setup.exe", PublicKey: apprelease.PublicKey, Preview: preview,
 	}
-	return apprelease.Fetch(ctx, target, version, "", "", work)
+	return apprelease.Fetch(ctx, target, version, "", work)
 }
 
 func (b *Backend) checkAppInBackground() {
@@ -284,19 +284,21 @@ func (b *Backend) removeCore() error {
 	if err != nil {
 		return err
 	}
-	if err := b.restoreProxyOrReport(); err != nil {
-		return err
-	}
 	result, err := client.Call(ctx, winservice.Request{Operation: winservice.RemoveCore})
-	if result.Status.PID == 0 {
-		b.setCore(nil)
-	}
-	if err != nil {
+	if !result.ConfirmsStopped(err) {
+		if err == nil {
+			return errors.New("kernel is still running")
+		}
 		return err
+	}
+	b.setCore(nil)
+	proxyErr := b.restoreProxyOrReport()
+	if err != nil {
+		return errors.Join(err, proxyErr)
 	}
 	b.mu.Lock()
 	b.coreVersion = ""
 	b.mu.Unlock()
 	b.setUpdate("core", "idle", "", "", 0)
-	return nil
+	return proxyErr
 }

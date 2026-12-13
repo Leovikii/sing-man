@@ -28,7 +28,6 @@ const client: FrontendHost = {
   },
   read: signal => checked(signal, () => call('Snapshot')),
   execute: (command, signal) => checked(signal, () => call('Execute', command)),
-  takeUpdateRollback: () => call('TakeUpdateRollback'),
   connectDashboard: () => call('DashboardURL'),
   readConfiguration: (id, signal) => checked(signal, () => call('Configuration', id ?? '')),
   loopbackExemptions: {

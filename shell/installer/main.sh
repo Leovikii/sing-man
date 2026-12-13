@@ -117,7 +117,7 @@ if [ -z "$file" ]; then
     fi
 fi
 if [ "$platform" = openwrt ]; then
-    command -v usign >/dev/null || set -- "$@" usign
+    command -v openssl >/dev/null || set -- "$@" openssl-util
     command -v flock >/dev/null || set -- "$@" flock
     [ "$#" -eq 0 ] || (umask 022; apk update && apk add "$@") || die 'Could not prepare installer tools.'
 else
@@ -128,8 +128,7 @@ else
 fi
 
 tmp=$(mktemp -d)
-cache=''
-trap 'rm -rf -- "$tmp"; if [ -n "$cache" ]; then rm -f -- "$cache"; fi' EXIT
+trap 'rm -rf -- "$tmp"' EXIT
 trap 'exit 1' INT HUP TERM
 asset="sing-man-$platform-$arch.$extension"
 if [ -n "$file" ]; then
@@ -138,11 +137,11 @@ if [ -n "$file" ]; then
         manifest="$file.manifest"
         [ -f "$manifest" ] || manifest="$(dirname -- "$file")/$asset.manifest"
     fi
-    signature=${signature:-$manifest.sig}
+    signature=${signature:-$manifest.ed25519}
 else
     [ -z "$manifest$signature" ] || die 'Use --file for a local package.'
     selection=0
-    [ -n "$version" ] || select_version "$asset" '' || selection=$?
+    [ -n "$version" ] || select_version "$asset" || selection=$?
     if [ "$selection" -eq 4 ] && [ "$channel" = stable ]; then
         die 'No eligible stable release found. Choose Install preview or run sh install-sing-man.sh install --preview.'
     elif [ "$selection" -eq 4 ]; then
@@ -154,12 +153,8 @@ else
     download_manifest "$asset" "$RELEASE_METADATA/v$version" || die 'Could not download the release manifest.'
 fi
 saved_key=/etc/sing-man/release.pub
-if [ -f "$saved_key" ]; then
-    cp "$saved_key" "$tmp/release.pub"
-else
-    printf '%s\n' "$RELEASE_KEY" > "$tmp/release.pub"
-fi
-verify_manifest "$manifest" "$signature" || die 'Invalid release signature.'
+printf '%s\n' "$RELEASE_KEY" > "$tmp/release.pub"
+verify_manifest "$manifest" "$signature" "$tmp/release.pub" || die 'Invalid release signature.'
 read_manifest "$manifest" "$arch" && valid_version "$release" &&
     [ "$name" = "${asset%.*}-$release.$extension" ] || die 'Invalid package manifest.'
 needed=$(( (size + 1023) / 1024 ))
@@ -179,8 +174,13 @@ verify_package "$verified" || die 'Invalid package checksum or size.'
 mkdir -p /var/lock
 exec 9>/var/lock/sm-manager.lock
 flock -n 9 || die 'Another Sing Man operation is in progress.'
+# Compare under the device lock in case another update finished during download.
+if [ -x /usr/bin/sing-man ]; then
+    installed=$(/usr/bin/sing-man version) || die 'Could not read the installed version.'
+    allow_install_version "$release" "${installed#Sing Man }" || die 'Invalid installed version or attempted downgrade.'
+fi
 for pending in app.pending core.pending configuration.pending; do
-    [ ! -e "$state/$pending" ] || die 'A Sing Man transaction needs recovery before installation.'
+    [ ! -e "$state/$pending" ] || die 'A Sing Man operation is unfinished.'
 done
 for target in app core remove-core; do
     job="$state/update-$target.json"
@@ -193,7 +193,8 @@ if [ -f /etc/sing-man/cli-mode.json ] && grep -Eq '"webUI"[[:space:]]*:[[:space:
     restart_webui=1
 fi
 if [ -f "$saved_key" ]; then
-    cmp -s "$tmp/release.pub" "$saved_key" || die 'The installed release key differs.'
+    printf '%s\n' "$LEGACY_RELEASE_KEY" > "$tmp/legacy.pub"
+    cmp -s "$tmp/release.pub" "$saved_key" || cmp -s "$tmp/legacy.pub" "$saved_key" || die 'The installed release key differs.'
 fi
 if [ "$platform" = openwrt ]; then
     (umask 022; apk add --allow-untrusted --force-reinstall "$verified")
@@ -203,15 +204,14 @@ fi
 [ "$(sing-man version)" = "Sing Man $release" ] || die 'Installed application version mismatch.'
 mkdir -p "$state"
 chmod 0700 "$state"
-if [ ! -f "$saved_key" ]; then
-    cp "$tmp/release.pub" "$saved_key"
-    chmod 0600 "$saved_key"
+if ! cmp -s "$tmp/release.pub" "$saved_key"; then
+    key_stage=$(mktemp "$saved_key.XXXXXX")
+    cp "$tmp/release.pub" "$key_stage" && mv -f "$key_stage" "$saved_key" || {
+        rm -f "$key_stage"
+        die 'Could not save the release key.'
+    }
 fi
-cache=$(mktemp "$state/app-current.XXXXXX")
-cp "$verified" "$cache"
-chmod 0600 "$cache"
-mv "$cache" "$state/app-current.$extension"
-cache=''
+rm -f -- "$state/app-current.$extension"
 rm -rf -- "$tmp"
 exec 9>&-
 printf 'Installed Sing Man %s\n' "$release"

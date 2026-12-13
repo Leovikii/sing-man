@@ -20,6 +20,28 @@ import (
 
 const idleDelay = 12 * time.Second
 
+// The caller owns the service session or the exclusive application update lock.
+func cleanStages(root string, entries []os.DirEntry, prefixes ...string) {
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		for _, prefix := range prefixes {
+			suffix, ok := strings.CutPrefix(entry.Name(), prefix)
+			if !ok || suffix == "" || strings.Trim(suffix, "0123456789") != "" {
+				continue
+			}
+			path := filepath.Join(root, entry.Name())
+			if err := checkNoReparse(path); err != nil {
+				log.Printf("skipping stale stage: %v", err)
+			} else if err := os.RemoveAll(path); err != nil {
+				log.Printf("cannot clean stale stage: %v", err)
+			}
+			break
+		}
+	}
+}
+
 type serviceHandler struct{}
 
 func Run() error { return svc.Run(Name, serviceHandler{}) }
@@ -392,6 +414,7 @@ func (s *controlSession) servePeer(ctx context.Context, conn net.Conn, root stri
 		s.write(conn, Response{Error: err.Error()})
 		return false
 	}
+	cleanStages(run, stale, "core-update-", "core-remove-")
 	for _, entry := range stale {
 		if !entry.IsDir() && strings.HasPrefix(entry.Name(), "config-") && strings.HasSuffix(entry.Name(), ".json") {
 			if err := os.Remove(filepath.Join(run, entry.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {

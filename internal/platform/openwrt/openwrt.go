@@ -18,7 +18,6 @@ const Init = "/etc/init.d/sing-box"
 const Fallback = "/etc/init.d/sing-man-core"
 const UCI = "/etc/config/sing-box"
 const BootInit = "/etc/init.d/sing-man-core-boot"
-const LockFile = "/var/lock/sm-manager.lock"
 
 type Core struct {
 	Version  string

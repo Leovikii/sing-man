@@ -6,3 +6,5 @@ dist/
 /output/
 target/
 test-results/
+private.pem
+*-private.pem

@@ -23,7 +23,8 @@ import (
 	"github.com/Leovikii/sing-man/internal/store"
 )
 
-const lockPath = "/var/lock/sm-manager.lock"
+var lockPath = "/var/lock/sm-manager.lock"
+
 const ConfigDir = "/etc/sing-man"
 const CLIModePath = ConfigDir + "/cli-mode.json"
 
@@ -151,7 +152,27 @@ func saveState(state State) error {
 	return store.WriteJSON(filepath.Join(ConfigDir, "manager.json"), state)
 }
 
+// Lock serializes mutations and resolves interrupted transactions before reuse.
 func Lock() (*os.File, error) {
+	file, err := lockDevice()
+	if err != nil {
+		return nil, err
+	}
+	if fileExists(appPending) && dispatchAppRecovery != nil {
+		file.Close()
+		if err := dispatchAppRecovery(); err != nil {
+			return nil, err
+		}
+		return nil, errBusy
+	}
+	if err := recoverPending(context.Background()); err != nil {
+		file.Close()
+		return nil, err
+	}
+	return file, nil
+}
+
+func lockDevice() (*os.File, error) {
 	if err := os.MkdirAll(filepath.Dir(lockPath), 0o755); err != nil {
 		return nil, err
 	}
@@ -489,7 +510,7 @@ func (m Manager) run(ctx context.Context, input command) error {
 		if !oneOf(input.Target, "app", "core") {
 			return errors.New("unsupported update target")
 		}
-		if err := CheckMaintenance(); err != nil {
+		if err := checkBeforeDownload(); err != nil {
 			return err
 		}
 		current := readUpdate(input.Target)
@@ -505,9 +526,6 @@ func (m Manager) run(ctx context.Context, input command) error {
 		return err
 	}
 	defer lock.Close()
-	if fileExists(corePending) || fileExists(configTransaction) || fileExists(appPending) {
-		return errors.New("a previous operation needs recovery")
-	}
 	if oneOf(input.Kind, "start", "stop", "restart", "setConfigOverrides", "saveProfile", "selectProfile", "removeProfile", "importProfile", "update") ||
 		input.Kind == "installUpdate" && input.Target == "core" {
 		m.panelTargets.invalidate(nil)
@@ -517,6 +535,9 @@ func (m Manager) run(ctx context.Context, input command) error {
 }
 
 func (input *Command) prepareSubscription(ctx context.Context) error {
+	if err := checkBeforeDownload(); err != nil {
+		return err
+	}
 	state, err := readState()
 	if err != nil {
 		return err
@@ -556,9 +577,6 @@ func (input *Command) prepareSubscription(ctx context.Context) error {
 	if source == "" {
 		return nil
 	}
-	if err := CheckMaintenance(); err != nil {
-		return err
-	}
 	input.Raw, err = downloadConfiguration(ctx, source)
 	if err != nil {
 		return fmt.Errorf("could not download the configuration: %w", err)
@@ -569,7 +587,7 @@ func (input *Command) prepareSubscription(ctx context.Context) error {
 
 func (m Manager) mutate(ctx context.Context, input command) error {
 	if input.Kind == "installUpdate" {
-		return startUpdate(input.Target, "", "", input.CorePreview, input.CoreDirect)
+		return startUpdate(input.Target, "", input.CorePreview, input.CoreDirect)
 	}
 	if err := CheckMaintenance(); err != nil {
 		return err

@@ -23,6 +23,38 @@ import (
 	"golang.org/x/sys/windows/registry"
 )
 
+func TestLatestIgnoresReleaseNotes(t *testing.T) {
+	b := &Backend{updates: make(map[string]map[string]any)}
+	b.setUpdate("core", "latest", "1.0.0", "release notes", 0)
+	if b.updates["core"]["error"] != nil || b.updates["core"]["notes"] != nil {
+		t.Fatal(b.updates)
+	}
+}
+
+func TestFailedDashboardEvent(t *testing.T) {
+	client := new(winservice.Client)
+	b := &Backend{dashboardWake: make(chan struct{}, 1), service: client, core: &coreProcess{pid: 42, created: 7}}
+	event := winservice.Snapshot{PID: 42, Created: 7, DashboardRevision: 1, Dashboard: map[string]dashboard.DownloadState{"service/api[ui]": dashboard.DownloadFailed}}
+	b.updateDashboardDownload(client, event)
+	if len(b.dashboardWake) != 1 || b.core.dashboardDownload["service/api[ui]"] != dashboard.DownloadFailed {
+		t.Fatal("failed download did not wake dashboard")
+	}
+	<-b.dashboardWake
+	b.updateDashboardDownload(client, event)
+	if len(b.dashboardWake) != 0 {
+		t.Fatal("duplicate event woke dashboard")
+	}
+	// Stop after the first probe, with no listener ready yet.
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	b.context, b.service = ctx, nil
+	b.dashboardVisible.Store(true)
+	b.watchDashboard(b.core, []byte(`{"services":[{"type":"api","tag":"ui","listen_port":9090,"dashboard":{"enabled":true}}]}`))
+	if b.dashboard["reason"] != "download" || b.endpoint.Address != "" {
+		t.Fatal(b.dashboard)
+	}
+}
+
 func TestManagedDashboardStartupBackoff(t *testing.T) {
 	var startup dashboardStartup
 	now := time.Now()
@@ -80,13 +112,54 @@ func TestUninstallRecognizesMalformedProxyBackup(t *testing.T) {
 	}
 }
 
+func TestRemoveTileEntry(t *testing.T) {
+	parent := `Software\SingManTileQA-` + newID()
+	for _, name := range []string{"other.exe", "sing-man.exe"} {
+		path := filepath.Join(parent, name)
+		key, _, err := registry.CreateKey(registry.CURRENT_USER, path, registry.SET_VALUE)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			registry.DeleteKey(registry.CURRENT_USER, path)
+			registry.DeleteKey(registry.CURRENT_USER, parent)
+		})
+		err = key.SetDWordValue("Category", 0)
+		key.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		if err := removeTileEntry(parent, "sing-man.exe"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	key, err := registry.OpenKey(registry.CURRENT_USER, filepath.Join(parent, "other.exe"), registry.READ)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key.Close()
+	if err := removeTileEntry(parent, "other.exe"); err != nil {
+		t.Fatal(err)
+	}
+	if key, err := registry.OpenKey(registry.CURRENT_USER, parent, registry.READ); !errors.Is(err, registry.ErrNotExist) {
+		key.Close()
+		t.Fatalf("empty tile key left behind: %v", err)
+	}
+}
+
 func TestSessionWindowRestoresProxyOnlyOnConfirmedEnd(t *testing.T) {
-	path := "Software\\SingManTests\\" + newID()
+	path := "Software\\SingManProxyQA-" + newID()
 	key, _, err := registry.CreateKey(registry.CURRENT_USER, path, registry.QUERY_VALUE|registry.SET_VALUE)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer registry.DeleteKey(registry.CURRENT_USER, path)
+	t.Cleanup(func() {
+		if err := registry.DeleteKey(registry.CURRENT_USER, path); err != nil {
+			t.Error(err)
+		}
+	})
 	defer key.Close()
 	if err := key.SetStringValue("ProxyServer", "127.0.0.1:7890"); err != nil {
 		t.Fatal(err)
@@ -266,6 +339,34 @@ func TestWindowIPCShowAndExit(t *testing.T) {
 	}
 }
 
+func TestCaptivePortalAndOfflineStartup(t *testing.T) {
+	portal := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/direct":
+			http.Redirect(w, r, "/login", http.StatusFound)
+		case "/login":
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			fmt.Fprint(w, "<html>Sign in to use Wi-Fi</html>")
+		}
+	}))
+	client := portal.Client()
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	probes := [3]connectionProbe{
+		{portal.URL + "/direct", 204, ""},
+		{portal.URL + "/connecttest.txt", 200, "Microsoft Connect Test"},
+		{portal.URL + "/success.html", 200, "<body>success</body>"},
+	}
+	got := connectionRound(t.Context(), client, probes)
+	portal.Close()
+	if got != "networkUnverified" {
+		t.Fatalf("accepted captive portal: %q", got)
+	}
+	if got := connectionRound(t.Context(), client, probes); got != "networkUnverified" {
+		t.Fatalf("accepted unreachable network: %q", got)
+	}
+}
+
 func TestSmartConnectionUsesDirectAndBaselineResults(t *testing.T) {
 	for _, test := range []struct {
 		name             string
@@ -383,7 +484,11 @@ func TestDesktopCoreLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { registry.DeleteKey(registry.CURRENT_USER, b.proxyKey) })
+	t.Cleanup(func() {
+		if err := registry.DeleteKey(registry.CURRENT_USER, b.proxyKey); err != nil {
+			t.Error(err)
+		}
+	})
 	defer key.Close()
 	if err := key.SetStringValue("ProxyServer", "127.0.0.1:5544"); err != nil {
 		t.Fatal(err)

@@ -15,6 +15,7 @@ async function checkFirstSetup(browser, origin) {
   assert.equal(await name.getAttribute('autocomplete'), 'username')
   assert.equal(await password.getAttribute('autocomplete'), 'new-password')
   await checkFavicon(page)
+  assert.equal(await name.evaluate(el => getComputedStyle(el).userSelect), 'text')
   await name.fill('qa-owner')
   await password.fill('qa test password')
   await confirmation.fill('different')
@@ -181,6 +182,7 @@ async function checkVersionRows(browser) {
       snapshot.canRemoveCore = false
       snapshot.updates.core = { ...update, direct: true, preview: true }
     } else if (state === 'idle') {
+      snapshot.updates.core = { ...update, error: 'Old client release notes' }
       snapshot.status = 'running'
       snapshot.dashboard = { state: 'ready', url: '/ui/', managed: true }
       await page.route('http://sing-man-panel.test/**', route => route.fulfill({ contentType: 'text/html', body: '<h1>Panel fixture</h1>' }))
@@ -220,6 +222,12 @@ async function checkVersionRows(browser) {
       await page.locator('.app-provider').evaluate(provider => { provider.dataset.nativeMica = 'windows' })
       await page.getByRole('button', { name: 'Settings', exact: true }).click()
       await page.getByRole('tab', { name: 'Logs', exact: true }).click()
+      const log = page.locator('.full-log-content')
+      assert.doesNotMatch(await log.innerText(), /Old client release notes/)
+      assert.equal(await log.evaluate(el => getComputedStyle(el).userSelect), 'text')
+      for (const selector of ['.winbox-title', '[role=tab]', '.service-settings-page h2', '.service-settings-actions button']) {
+        assert.equal(await page.locator(selector).first().evaluate(el => getComputedStyle(el).userSelect), 'none', selector)
+      }
       assert.equal(await page.locator('.service-settings-layer').evaluate(el => getComputedStyle(el).backgroundColor), 'rgba(0, 0, 0, 0)')
       assert.equal(await page.locator('.service-dashboard').evaluate(el => getComputedStyle(el).visibility), 'hidden')
       const exit = await page.getByRole('button', { name: 'Back to dashboard', exact: true }).evaluate(button => new Promise(resolve => {
@@ -249,6 +257,7 @@ async function checkVersionRows(browser) {
       const later = page.getByRole('button', { name: 'Later', exact: true })
       const releaseNotes = page.getByRole('link', { name: 'Fixture release notes', exact: true })
       await releaseNotes.waitFor()
+      assert.equal(await releaseNotes.evaluate(el => getComputedStyle(el).userSelect), 'text')
       assert.equal(await releaseNotes.getAttribute('target'), '_blank')
       assert.equal(await releaseNotes.getAttribute('rel'), 'noopener noreferrer')
       await later.click()
@@ -349,7 +358,9 @@ async function main() {
     await page.setViewportSize({ width: 164, height: 350 })
     const more = page.getByRole('button', { name: 'More actions', exact: true })
     await more.click()
-    assert.equal(await page.getByRole('menuitem', { name: 'Settings', exact: true }).isVisible(), true)
+    const menuSettings = page.getByRole('menuitem', { name: 'Settings', exact: true })
+    assert.equal(await menuSettings.isVisible(), true)
+    assert.equal(await menuSettings.evaluate(el => getComputedStyle(el).userSelect), 'none')
     await page.getByRole('menuitem', { name: 'Control panel', exact: true }).click()
     await dialog.waitFor()
     await dialog.getByRole('button', { name: 'Close service controls' }).click()

@@ -196,6 +196,8 @@ func (p *pausePolicy) update() {
 		log.Printf("pause sing-box: %v", err)
 	}
 	p.close()
-	atomic.StoreInt64(e.pause.value(), pausedAt)
+	if e.pause.address != 0 {
+		atomic.StoreInt64(e.pause.value(), pausedAt)
+	}
 	s.notify("coreExited")
 }

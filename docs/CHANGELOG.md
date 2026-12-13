@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.0-rc.1
+
+- Update the Windows desktop host to Wails 3.1.0 and prevent accidental pinch zoom and overscroll.
+- Keep interface labels and menus unselectable while preserving text selection in logs, configuration previews and release notes.
+- Improve Windows installation rollback, remove temporary backups and clean up Start menu records on uninstall.
+- Show Dashboard download failures promptly and keep release notes out of error logs.
+- Recover interrupted updates automatically on Debian and OpenWrt. Remove manual recovery commands and prevent installer downgrades.
+- Verify updates with Ed25519 signatures. Beta clients can use this release to switch to the new signing key.
+
 ## 0.1.0-beta.2
 
 - Pause the Windows kernel during sleep or sustained network loss and reconnect when the network returns.

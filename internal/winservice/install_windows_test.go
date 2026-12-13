@@ -18,6 +18,64 @@ import (
 	"golang.org/x/sys/windows/svc"
 )
 
+func TestCommittedBackupLocked(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "core.previous")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "locked")
+	name, _ := windows.UTF16PtrFromString(path)
+	handle, err := windows.CreateFile(name, windows.GENERIC_WRITE, 0, nil, windows.CREATE_ALWAYS, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if handle != 0 {
+			windows.CloseHandle(handle)
+		}
+	}()
+	if err := recoverCore(root); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dir); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { time.Sleep(125 * time.Millisecond); done <- windows.CloseHandle(handle) }()
+	cleanCommittedBackup(dir)
+	err = <-done
+	handle = 0
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("backup cleanup: %v", err)
+	}
+}
+
+func TestCleanStages(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{"core-update-12", "core-remove-8", "app-update-31", "core-update-manual", "other"} {
+		if err := os.Mkdir(filepath.Join(root, name), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cleanStages(root, entries, "core-update-", "core-remove-")
+	if _, err := os.Stat(filepath.Join(root, "app-update-31")); err != nil {
+		t.Fatal(err)
+	}
+	cleanStages(root, entries, "app-update-")
+	entries, err = os.ReadDir(root)
+	if err != nil || len(entries) != 2 || entries[0].Name() != "core-update-manual" || entries[1].Name() != "other" {
+		t.Fatalf("remaining: %v %v", entries, err)
+	}
+}
+
 func TestInstalledServiceAcceptsOfficialKernel(t *testing.T) {
 	if os.Getenv("SING_MAN_TEST_INSTALLED_SERVICE") != "1" {
 		t.Skip("requires a disposable installed Sing Man Windows service")
@@ -70,6 +128,40 @@ func TestInstalledServiceAcceptsOfficialKernel(t *testing.T) {
 	case <-client.Done():
 	case <-time.After(20 * time.Second):
 		t.Fatal("SCM service did not close the idle controller connection")
+	}
+	waitForInstalledServiceStop(t)
+}
+
+func TestInstalledServiceIdleAfterCoreStop(t *testing.T) {
+	if os.Getenv("SING_MAN_TEST_INSTALLED_SERVICE") != "1" {
+		t.Skip("requires a disposable installed Windows service and official kernel")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
+	defer cancel()
+	client, err := Connect(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	config := []byte(`{"inbounds":[{"type":"mixed","listen":"127.0.0.1","listen_port":0}],"outbounds":[{"type":"direct"}]}`)
+	result, err := client.Call(ctx, Request{Operation: Start, Mode: "mixed", Config: config})
+	if err != nil || result.Status.PID == 0 {
+		t.Fatalf("start: %+v, %v", result, err)
+	}
+	result, err = client.Call(ctx, Request{Operation: Stop})
+	if err != nil || result.Status.PID != 0 {
+		t.Fatalf("stop: %+v, %v", result, err)
+	}
+	start := time.Now()
+	select {
+	case <-client.Done():
+		elapsed := time.Since(start)
+		t.Logf("controller closed after %s", elapsed)
+		if elapsed < idleDelay-time.Second || elapsed > idleDelay+4*time.Second {
+			t.Fatalf("unexpected idle duration: %v", elapsed)
+		}
+	case <-ctx.Done():
+		t.Fatal("controller remained open after stop")
 	}
 	waitForInstalledServiceStop(t)
 }

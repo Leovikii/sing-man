@@ -19,19 +19,18 @@ import (
 	"github.com/Leovikii/sing-man/internal/store"
 )
 
-var appCache = StateDir + "/app-current" + platform.Extension()
 var appPending = StateDir + "/app.pending"
 
 type appUndo struct {
 	Version   string
-	Target    string
 	Directory string
 }
 
-func installApp(ctx context.Context, current string, job updateState) (string, error) {
-	if !fileExists(appCache) {
-		return "", errors.New("previous verified application package unavailable")
-	}
+func (u appUndo) packagePath() string {
+	return filepath.Join(u.Directory, "previous"+platform.Extension())
+}
+
+func installApp(ctx context.Context, current string, job updateState) (_ string, result error) {
 	if err := diskSpace(StateDir, 24<<20); err != nil {
 		return "", err
 	}
@@ -41,10 +40,10 @@ func installApp(ctx context.Context, current string, job updateState) (string, e
 	}
 	defer func() {
 		if !fileExists(appPending) {
-			os.RemoveAll(work)
+			result = errors.Join(result, os.RemoveAll(work))
 		}
 	}()
-	record, err := fetchRelease(ctx, current, job.Version, job.Mirror, work)
+	record, err := fetchRelease(ctx, current, job.Version, work)
 	if err != nil {
 		return "", err
 	}
@@ -62,23 +61,27 @@ func installApp(ctx context.Context, current string, job updateState) (string, e
 	if err := setUpdate("app", job); err != nil {
 		return record.Version, err
 	}
-	old, err := appPackageVersion(ctx, work, appCache, "previous")
+	// Stage the exact installed release before modifying the package database.
+	undo := appUndo{Version: current, Directory: work}
+	previous, err := fetchRelease(ctx, current, current, work)
+	if err != nil {
+		return record.Version, err
+	}
+	if err := previous.Download(ctx, undo.packagePath(), nil); err != nil {
+		return record.Version, err
+	}
+	old, err := appPackageVersion(ctx, work, undo.packagePath(), "previous")
 	if err != nil || old != current {
-		return record.Version, errors.New("cached rollback package version mismatch")
+		return record.Version, errors.New("installed application version mismatch")
 	}
 	next, err := appPackageVersion(ctx, work, candidate, "candidate")
 	if err != nil || next != record.Version {
 		return record.Version, errors.New("new application package version did not match its signed manifest")
 	}
-	if err := store.WriteJSON(appPending, appUndo{Version: current, Target: next, Directory: work}); err != nil {
+	if err := store.WriteJSON(appPending, undo); err != nil {
 		return next, err
 	}
 	if err := applyApp(ctx, candidate, next, false); err != nil {
-		return next, errors.Join(err, recoverApp(context.WithoutCancel(ctx)))
-	}
-	// Commit by renaming on the same filesystem. If the marker remains after a
-	// power loss, recovery can distinguish the committed package by version.
-	if err := os.Rename(candidate, appCache); err != nil {
 		return next, errors.Join(err, recoverApp(context.WithoutCancel(ctx)))
 	}
 	return next, os.Remove(appPending)
@@ -198,60 +201,41 @@ func WaitApp(ctx context.Context, desired string) error {
 }
 
 func recoverApp(ctx context.Context) error {
-	_, err := finishAppRecovery(ctx)
-	return err
-}
-
-func finishAppRecovery(ctx context.Context) (bool, error) {
 	undo, err := store.Read[appUndo](appPending)
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
-	}
 	if err != nil {
-		return false, err
+		return err
 	}
-	cachedVersion, err := appPackageVersion(ctx, undo.Directory, appCache, "recovery")
-	if err != nil {
-		return false, errors.New("cannot validate rollback package")
+	if filepath.Dir(undo.Directory) != StateDir || !strings.HasPrefix(filepath.Base(undo.Directory), "app-update-") {
+		return errors.New("invalid update directory")
 	}
-	committed := cachedVersion == undo.Target
-	if committed {
-		if actual, err := binaryAppVersion(ctx, "/usr/bin/sing-man"); err != nil || actual != undo.Target {
-			return false, errors.New("committed package and installed application disagree")
-		}
-	} else {
-		if cachedVersion != undo.Version {
-			return false, errors.New("rollback package does not match the previous application")
-		}
-		if err := applyApp(ctx, appCache, undo.Version, true); err != nil {
-			return false, fmt.Errorf("application rollback failed: %w", err)
-		}
+	if err := applyApp(ctx, undo.packagePath(), undo.Version, true); err != nil {
+		return err
 	}
 	if err := os.Remove(appPending); err != nil {
-		return false, err
+		return err
 	}
-	return committed, os.RemoveAll(undo.Directory)
+	return os.RemoveAll(undo.Directory)
 }
 
-func RecoverApp(ctx context.Context) error {
-	lock, err := Lock()
+// FinishAppUpdate runs outside the worker because package installation can restart it.
+func FinishAppUpdate(ctx context.Context) error {
+	lock, err := lockDevice()
 	if err != nil {
 		return err
 	}
 	defer lock.Close()
+	return finishAppUpdateLocked(ctx)
+}
+
+func finishAppUpdateLocked(ctx context.Context) error {
 	if !fileExists(appPending) {
 		return nil
 	}
-	defer os.Remove(progressPath("app"))
-	job := readUpdate("app")
-	committed, err := finishAppRecovery(ctx)
-	if err != nil {
+	if err := recoverApp(ctx); err != nil {
 		return err
 	}
-	if committed {
-		job.State, job.Error, job.Progress = "success", "", 100
-	} else {
-		job.State, job.Error = "installError", "interrupted upgrade recovered. Check the installed version"
-	}
+	defer os.Remove(progressPath("app"))
+	job := readUpdate("app")
+	job.State, job.Error, job.Progress = "installError", "Application update interrupted", 0
 	return setUpdate("app", job)
 }

@@ -179,7 +179,10 @@ func (b *Backend) watchDashboard(process *coreProcess, data []byte) {
 			download := process.dashboardDownload[dashboard.DownloadKey(endpoint)]
 			b.mu.Unlock()
 			result = map[string]any{"state": "loading"}
-			if download == dashboard.Downloading {
+			if download != dashboard.DownloadPending {
+				if download == dashboard.DownloadFailed {
+					selected = dashboard.Endpoint{}
+				}
 				result = dashboard.DownloadPreparation(download)
 			}
 		}

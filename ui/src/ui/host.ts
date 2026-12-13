@@ -28,7 +28,7 @@ export interface HostUpdate {
 
 export interface ModeControl { label: string; options: readonly Mode[]; requiresInboundOverride?: boolean }
 
-export type DashboardStatus = { state: 'ready'; url: string; session?: number; managed?: boolean; address?: string; canOpenInBrowser?: boolean }
+export type DashboardStatus = { state: 'ready'; url: string; session?: number; managed?: boolean; canOpenInBrowser?: boolean }
   | { state: 'loading' | 'downloading' }
   | { state: 'disabled' }
   | { state: 'browserOnly'; url?: string }
@@ -90,7 +90,6 @@ export interface FrontendHost {
   execute(command: HostCommand, signal: AbortSignal): Promise<HostSnapshot>
   readConfiguration(profileId: string | null, signal: AbortSignal): Promise<ConfigurationPreview | null>
   subscribe?(invalidate: () => void): () => void
-  takeUpdateRollback?(): Promise<boolean>
   connectDashboard?(path: string): Promise<string>
   signOut?(): Promise<void>
   openDashboard?(url: string): void

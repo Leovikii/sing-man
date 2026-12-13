@@ -30,6 +30,11 @@ func WithStagedApplicationUpdate(source string, currentVersion func() (string, e
 		return err
 	}
 	defer windows.CloseHandle(lock)
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return err
+	}
+	cleanStages(root, entries, "app-update-")
 	current, err := currentVersion()
 	if err != nil {
 		return err
@@ -78,7 +83,7 @@ func stageAppUpdate(source, stage, current string, key []byte) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	signature, err := readUpdateMetadata(filepath.Join(source, "release.manifest.sig"))
+	signature, err := readUpdateMetadata(filepath.Join(source, "release.manifest.ed25519"))
 	if err != nil {
 		return "", err
 	}

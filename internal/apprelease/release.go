@@ -176,7 +176,7 @@ func releaseDownload(ctx context.Context, client *http.Client, address, path str
 	return file.Sync()
 }
 
-func validUpdateMirror(value string) bool {
+func validUpdateSource(value string) bool {
 	address, err := url.Parse(value)
 	return err == nil && address.Scheme == "https" && address.Hostname() != "" &&
 		address.User == nil && address.RawQuery == "" && !address.ForceQuery && address.Fragment == ""
@@ -203,22 +203,15 @@ func selectRelease(releases []releaseCandidate, preview bool) releaseCandidate {
 	return best
 }
 
-func releaseBase(ctx context.Context, client *http.Client, expected, mirror string, source *string, preview bool) (string, string, error) {
-	if mirror != "" && !validUpdateMirror(mirror) {
-		return "", "", errors.New("invalid release mirror")
-	}
-	if source != nil && mirror == "" {
-		if !validUpdateMirror(*source) {
+func releaseBase(ctx context.Context, client *http.Client, expected string, source *string, preview bool) (string, string, error) {
+	if source != nil {
+		if !validUpdateSource(*source) {
 			return "", "", errors.New("invalid release source")
 		}
 		return strings.TrimRight(*source, "/") + "/", "", nil
 	}
-	prefix := ""
-	if mirror != "" {
-		prefix = strings.TrimRight(mirror, "/") + "/"
-	}
 	if expected != "" {
-		return prefix + releaseRepository + "v" + expected + "/", "", nil
+		return releaseRepository + "v" + expected + "/", "", nil
 	}
 	endpoint := releaseAPI + "/latest"
 	if preview {
@@ -245,12 +238,12 @@ func releaseBase(ctx context.Context, client *http.Client, expected, mirror stri
 	if best.Tag == "" {
 		return "", "", errors.New("no Sing Man release is available")
 	}
-	return prefix + releaseRepository + best.Tag + "/", strings.TrimSpace(best.Body), nil
+	return releaseRepository + best.Tag + "/", strings.TrimSpace(best.Body), nil
 }
 
 var ErrOlderRelease = errors.New("signed release is older than the installed version")
 
-func Fetch(ctx context.Context, target Target, current, expected, mirror, directory string) (Release, error) {
+func Fetch(ctx context.Context, target Target, current, expected, directory string) (Release, error) {
 	ctx, cancel := context.WithTimeout(ctx, 70*time.Second)
 	defer cancel()
 	if !archRE.MatchString(target.Arch) || target.BaseAsset == "" || target.Extension == "" {
@@ -260,7 +253,7 @@ func Fetch(ctx context.Context, target Target, current, expected, mirror, direct
 		return Release{}, errors.New("invalid release version")
 	}
 	var source *url.URL
-	if target.Source != nil && mirror == "" && validUpdateMirror(*target.Source) {
+	if target.Source != nil && validUpdateSource(*target.Source) {
 		source, _ = url.Parse(*target.Source)
 	}
 	client, err := releaseClient(target.ExtraCA, source)
@@ -268,33 +261,26 @@ func Fetch(ctx context.Context, target Target, current, expected, mirror, direct
 		return Release{}, err
 	}
 	defer client.CloseIdleConnections()
-	base, notes, err := releaseBase(ctx, client, expected, mirror, target.Source, target.Preview)
+	base, notes, err := releaseBase(ctx, client, expected, target.Source, target.Preview)
 	if err != nil {
 		return Release{}, err
 	}
 	asset := target.BaseAsset + ".manifest"
 	name := filepath.Join(directory, "release.manifest")
 	metadata := base
-	origin := base
-	if mirror != "" {
-		origin = strings.TrimPrefix(base, strings.TrimRight(mirror, "/")+"/")
-	}
 	tag := ""
-	if path, ok := strings.CutPrefix(origin, releaseRepository); ok {
+	if path, ok := strings.CutPrefix(base, releaseRepository); ok {
 		tag = strings.TrimSuffix(path, "/")
 		metadata = releaseMetadata + path
-		if mirror != "" {
-			metadata = strings.TrimRight(mirror, "/") + "/" + metadata
-		}
 	}
 	if err := releaseDownload(ctx, client, metadata+asset, name, 4096, nil); err != nil {
 		return Release{}, err
 	}
-	if err := releaseDownload(ctx, client, metadata+asset+".sig", name+".sig", 4096, nil); err != nil {
+	if err := releaseDownload(ctx, client, metadata+asset+".ed25519", name+".ed25519", 4096, nil); err != nil {
 		return Release{}, err
 	}
 	data, dataErr := os.ReadFile(name)
-	signature, sigErr := os.ReadFile(name + ".sig")
+	signature, sigErr := os.ReadFile(name + ".ed25519")
 	if err := errors.Join(dataErr, sigErr); err != nil {
 		return Release{}, err
 	}

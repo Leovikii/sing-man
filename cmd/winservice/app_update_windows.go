@@ -8,7 +8,6 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/Leovikii/sing-man/cmd/cli/packaging"
 	"github.com/Leovikii/sing-man/internal/apprelease"
 	"github.com/Leovikii/sing-man/internal/winservice"
 	"golang.org/x/sys/windows"
@@ -40,7 +39,7 @@ func installApplicationUpdate(source string) error {
 		}
 		return current, nil
 	}
-	return winservice.WithStagedApplicationUpdate(source, version, []byte(packaging.ReleasePublicKey), func(installer string) error {
+	return winservice.WithStagedApplicationUpdate(source, version, apprelease.PublicKey, func(installer string) error {
 		command := exec.Command(installer)
 		command.Dir = filepath.Dir(installer)
 		// NSIS reads /D as the final, unquoted part of the command line.

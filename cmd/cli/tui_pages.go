@@ -446,9 +446,7 @@ func (s *tui) systemRows() []tuiRow {
 		}),
 	}
 	rows = append(rows, s.updateRows("app", "Sing Man")...)
-	return append(rows, s.section("Maintenance"), s.buttons(
-		s.confirmed("Recover application", "Sing Man", func() { s.execute("Recovering Sing Man…", manager.RecoverApp) }),
-		s.confirmed("Recover kernel", "sing-box", func() { s.execute("Recovering sing-box…", manager.Recover) }),
+	return append(rows, s.buttons(
 		s.confirmed("Uninstall Sing Man", "Sing Man", func() {
 			s.task("Uninstalling Sing Man…", func(ctx context.Context) tuiResult { return tuiResult{exit: true, err: manager.Uninstall(ctx)} })
 		})))

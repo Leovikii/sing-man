@@ -30,7 +30,8 @@ assets=("$windows" "$debian" "$openwrt")
 expected_assets=$(printf '%s\n' "${assets[@]}" | sort)
 metadata=(latest.json)
 for name in sing-man-windows-x64-setup.exe sing-man-debian-amd64.deb sing-man-openwrt-x86_64.apk; do
-    metadata+=("$name.manifest" "$name.manifest.sig")
+    metadata+=("$name.manifest" "$name.manifest.ed25519")
+    if [[ "$version" == 0.1.0-rc.1 ]]; then metadata+=("$name.manifest.sig"); fi
 done
 
 published_release() {
@@ -148,7 +149,7 @@ verify_metadata() {
     local revision asset
     revision=$(git -C "$dest" rev-parse HEAD)
     for asset in "${metadata[@]}"; do
-        download_public "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$branch/$folder/$asset?revision=$revision" |
+        download_public "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$revision/$folder/$asset" |
             cmp - "$asset" || return 1
     done
 }

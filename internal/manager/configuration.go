@@ -346,19 +346,22 @@ func applyOverridesLocked(ctx context.Context, enabled, savePreference bool) err
 		}
 		return nil
 	}
+	old, err := readConfig(core.Config)
+	if err != nil {
+		return err
+	}
+	if previous.Hash != configDigest(old) {
+		if !savePreference && !enabled {
+			return nil
+		}
+		return errors.New("active configuration was modified outside Sing Man")
+	}
 	cache, err := loadProfileCache(active.ID)
 	if err != nil {
 		return err
 	}
 	if cache.Raw == nil {
 		return errors.New("original configuration unavailable")
-	}
-	old, err := readConfig(core.Config)
-	if err != nil {
-		return err
-	}
-	if previous.Hash != configDigest(old) {
-		return errors.New("active configuration was modified outside Sing Man")
 	}
 	level := ""
 	if enabled {
@@ -469,7 +472,7 @@ func recoverConfiguration(ctx context.Context) error {
 	}
 	current, _, err := platform.ConfigPaths(ctx)
 	if err != nil || current != undo.Config {
-		return errors.New("configuration path changed. SSH recovery required")
+		return errors.New("configuration path changed")
 	}
 	if err := safeConfig(undo.Config); err != nil {
 		return err
@@ -490,31 +493,66 @@ func recoverConfiguration(ctx context.Context) error {
 	return os.Remove(configTransaction)
 }
 
-func Recover(ctx context.Context) error {
+// Set once at worker startup, before serving requests. CLI processes recover inline.
+var dispatchAppRecovery func() error
+
+func Recover(dispatch func() error) error {
+	dispatchAppRecovery = dispatch
 	lock, err := Lock()
 	if err != nil {
 		return err
 	}
 	defer lock.Close()
-	coreErr := recoverCore(ctx)
-	for _, target := range []string{"core", "app", "remove-core"} {
-		if target == "app" && fileExists(appPending) {
-			continue
-		}
-		if target != "remove-core" {
-			_ = os.Remove(progressPath(target))
-		}
-		job := readUpdate(target)
-		if job.State == "updating" {
-			job.State = "installError"
-			job.Error = "interrupted update. Check the installed version"
-			if target == "core" && coreErr != nil {
-				job.Error = "interrupted core update requires SSH recovery"
-			}
-			if err := setUpdate(target, job); err != nil {
-				return errors.Join(coreErr, err)
-			}
+	return errors.Join(reconcileQueuedUpdates(), cleanUpdateFiles(StateDir))
+}
+
+func recoverPending(ctx context.Context) error {
+	if fileExists(appPending) {
+		if err := finishAppUpdateLocked(ctx); err != nil {
+			return err
 		}
 	}
-	return errors.Join(coreErr, recoverConfiguration(ctx))
+	if fileExists(corePending) {
+		if err := recoverCore(ctx); err != nil {
+			return err
+		}
+		for _, target := range []string{"core", "remove-core"} {
+			if job := readUpdate(target); job.State == "updating" {
+				job.State, job.Error, job.Progress = "installError", "Interrupted kernel update", 0
+				if err := setUpdate(target, job); err != nil {
+					return err
+				}
+			}
+		}
+		_ = os.Remove(progressPath("core"))
+	}
+	if fileExists(configTransaction) {
+		return recoverConfiguration(ctx)
+	}
+	return nil
+}
+
+// Called with the device lock held. Never remove the files of a pending update.
+func cleanUpdateFiles(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, target := range []string{"app", "core"} {
+		if _, err := os.Stat(filepath.Join(dir, target+".pending")); !errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		for _, entry := range entries {
+			name := entry.Name()
+			if entry.IsDir() && (strings.HasPrefix(name, target+"-update-") || (target == "core" && strings.HasPrefix(name, "core-remove-"))) {
+				if err := os.RemoveAll(filepath.Join(dir, name)); err != nil {
+					return err
+				}
+			}
+		}
+		if err := restoreFile(filepath.Join(dir, target+"-current"+platform.Extension()), nil); err != nil {
+			return err
+		}
+	}
+	return nil
 }

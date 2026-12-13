@@ -46,11 +46,6 @@ jobs:
           REPAIR_SHA: ${{ inputs.source_sha }}
         run: |
           set -euo pipefail
-          if [[ ! -f cmd/gui/build.ps1 ]]; then
-            echo 'Windows GUI packaging is pending. Skipping publication.'
-            echo 'publish=false' >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             [[ "$REPAIR_SHA" =~ ^[0-9a-f]{40}$ ]]
             git rev-list --first-parent HEAD | grep -Fx "$REPAIR_SHA" >/dev/null
@@ -132,7 +127,24 @@ jobs:
         run: |
           bash cmd/cli/build.sh output/server "$OPENWRT_SDK"
           bash .github/scripts/check-server-packages.sh output/server "$OPENWRT_SDK"
-      - name: Sign release manifests
+      - name: Prepare release manifests
+        id: manifests
+        run: |
+          set -euo pipefail
+          version=$(cat VERSION)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          installer="sing-man-windows-x64-$version-setup.exe"
+          digest=$(sha256sum "output/windows/$installer" | cut -d ' ' -f1)
+          size=$(stat -c %s "output/windows/$installer")
+          manifest=sing-man-windows-x64-setup.exe.manifest
+          printf '%s %s %s %s %s\n' "$version" x64 "$installer" "$digest" "$size" > "output/server/$manifest"
+          bash shell/build.sh output/shell
+      - name: Sign and verify Ed25519 manifests
+        env:
+          RELEASE_SIGNING_PRIVATE_KEY: ${{ secrets.RELEASE_SIGNING_PRIVATE_KEY }}
+        run: go run ./cmd/sign output/server/*.manifest output/shell/*.manifest
+      - name: Sign RC 1 for Beta clients
+        if: steps.manifests.outputs.version == '0.1.0-rc.1'
         env:
           SERVER_USIGN_PRIVATE_KEY: ${{ secrets.SERVER_USIGN_PRIVATE_KEY }}
         run: |
@@ -140,20 +152,9 @@ jobs:
           umask 077
           key_dir=$(mktemp -d)
           trap 'rm -rf "$key_dir"' EXIT
-          printf '%s\n' "${SERVER_USIGN_PRIVATE_KEY:?Set SERVER_USIGN_PRIVATE_KEY in the release environment}" > "$key_dir/release.sec"
-          bash cmd/cli/sign-release.sh output/server "$OPENWRT_SDK/staging_dir/host/bin/usign" \
-            "$key_dir/release.sec" cmd/cli/packaging/release.pub
-          version=$(cat VERSION)
-          installer="sing-man-windows-x64-$version-setup.exe"
-          digest=$(sha256sum "output/windows/$installer" | cut -d ' ' -f1)
-          size=$(stat -c %s "output/windows/$installer")
-          manifest=sing-man-windows-x64-setup.exe.manifest
-          printf '%s %s %s %s %s\n' "$version" x64 "$installer" "$digest" "$size" > "output/server/$manifest"
-          bash cmd/cli/sign-release.sh output/server "$OPENWRT_SDK/staging_dir/host/bin/usign" \
-            "$key_dir/release.sec" cmd/cli/packaging/release.pub "$manifest"
-          bash shell/build.sh output/shell
-          bash shell/sign.sh output/shell "$OPENWRT_SDK/staging_dir/host/bin/usign" \
-            "$key_dir/release.sec" cmd/cli/packaging/release.pub
+          printf '%s\n' "${SERVER_USIGN_PRIVATE_KEY:?Missing transition key}" > "$key_dir/release.sec"
+          bash cmd/cli/sign-release.sh "$OPENWRT_SDK/staging_dir/host/bin/usign" \
+            "$key_dir/release.sec" cmd/cli/packaging/release.pub output/server/*.manifest output/shell/*.manifest
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-server

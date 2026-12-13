@@ -31,7 +31,6 @@ type updateState struct {
 	Progress  int    `json:"progress,omitempty"`
 	Error     string `json:"error,omitempty"`
 	Notes     string `json:"notes,omitempty"`
-	Mirror    string `json:"mirror,omitempty"`
 	Preview   bool   `json:"preview,omitempty"`
 	Direct    bool   `json:"direct,omitempty"`
 	CheckedAt int64  `json:"checkedAt,omitempty"`
@@ -113,6 +112,17 @@ func setCoreDirect(direct bool) error {
 	return setUpdate("core", updateState{State: "idle", Direct: direct, Preview: current.Preview})
 }
 
+// Check before network I/O, then recheck under the mutation lock before commit.
+func checkBeforeDownload() error {
+	lock, err := Lock()
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	return CheckMaintenance()
+}
+
+// CheckMaintenance requires the device lock.
 func CheckMaintenance() error {
 	if fileExists(corePending) || fileExists(configTransaction) || fileExists(appPending) {
 		return errBusy
@@ -149,7 +159,8 @@ func staleUpdate(job updateState) bool {
 }
 
 func refreshQueuedUpdates() {
-	if !staleUpdate(readUpdate("app")) && !staleUpdate(readUpdate("core")) && !staleUpdate(readUpdate("remove-core")) {
+	if !fileExists(corePending) && !fileExists(configTransaction) && !fileExists(appPending) &&
+		!staleUpdate(readUpdate("app")) && !staleUpdate(readUpdate("core")) && !staleUpdate(readUpdate("remove-core")) {
 		return
 	}
 	lock, err := Lock()
@@ -220,7 +231,7 @@ func (m Manager) checkUpdate(ctx context.Context, target string, background, dir
 			return tempErr
 		}
 		defer os.RemoveAll(directory)
-		record, fetchErr := fetchRelease(lookup, m.Version, "", "", directory)
+		record, fetchErr := fetchRelease(lookup, m.Version, "", directory)
 		if errors.Is(fetchErr, apprelease.ErrOlderRelease) {
 			record.Version, fetchErr = m.Version, nil
 		}
@@ -283,7 +294,7 @@ func RequestAppUpdate(current, version string) error {
 		return err
 	}
 	defer lock.Close()
-	return startUpdate("app", version, "", nil, nil)
+	return startUpdate("app", version, nil, nil)
 }
 
 func WriteUpdateStatus(w io.Writer, target string) error {
@@ -341,10 +352,10 @@ func UpdateExistingCore(ctx context.Context) error {
 		next.State, next.Version, next.Error = "latest", core.Version, ""
 		return setUpdate("core", next)
 	}
-	return startUpdate("core", release.Version, "", &options.Preview, &options.Direct)
+	return startUpdate("core", release.Version, &options.Preview, &options.Direct)
 }
 
-func startUpdate(target, version, mirror string, preview, direct *bool) error {
+func startUpdate(target, version string, preview, direct *bool) error {
 	if !oneOf(target, "app", "core") {
 		return errors.New("unsupported update target")
 	}
@@ -366,14 +377,14 @@ func startUpdate(target, version, mirror string, preview, direct *bool) error {
 		}
 		return nil
 	}
-	if target == "app" && (!fileExists(trustedReleaseKey) || !fileExists(appCache)) {
+	if target == "app" && !fileExists(trustedReleaseKey) {
 		return errors.New("reinstall a verified Sing Man package before enabling application updates")
 	}
 	if fileExists(corePending) || fileExists(configTransaction) || fileExists(appPending) {
-		return errors.New("a previous operation needs recovery")
+		return errBusy
 	}
 	if version != "" {
-		current = updateState{Version: version, Mirror: mirror, Preview: current.Preview, Direct: current.Direct}
+		current = updateState{Version: version, Preview: current.Preview, Direct: current.Direct}
 	} else if target == "app" && (current.State != "available" || current.Version == "") {
 		return errors.New("check for an application update first")
 	}
@@ -489,7 +500,6 @@ func RunUpdate(ctx context.Context, target, id, appVersion string) error {
 		err = uninstallCoreLocked(ctx, job.Direct)
 	} else {
 		job.Version, err = installApp(ctx, appVersion, job)
-		job.Mirror = ""
 	}
 	if err != nil {
 		job.State, job.Error, job.Progress = "installError", err.Error(), 0
