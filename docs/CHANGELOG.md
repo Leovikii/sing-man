@@ -3,7 +3,8 @@
 ## 0.1.0
 
 - Improve Windows smart startup and resume network monitoring after a connection change or wake.
-- Fix control panel dismissal with Escape and report connection loss and failed operations more accurately.
+- Fix control panel dismissal on startup and Escape, and restore access to profile dialogs.
+- Report connection loss and failed operations more accurately.
 - Recheck failed application updates and confirm changed versions before installation.
 - Keep a successful Windows upgrade when backup cleanup is delayed.
 - Retry busy startup operations on Debian and OpenWrt and restore startup settings if a change fails.

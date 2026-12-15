@@ -392,11 +392,35 @@ async function checkVersionRows(browser) {
       const power = page.getByRole('switch', { name: 'sing-box service' })
       const trigger = page.getByRole('button', { name: 'Control panel', exact: true })
       const controls = page.getByRole('dialog', { name: 'Control panel' })
+      // Role queries can miss a flyout left on screen with inert or aria-hidden.
+      const flyout = page.locator('.service-sheet-flyout')
+      // Wide flyouts have no exit animation. A collapsed trigger must not leave
+      // a surface behind, even if the motion completion callback hasn't run.
+      await trigger.evaluate(button => {
+        new MutationObserver(() => {
+          if (button.getAttribute('aria-expanded') === 'false' && document.querySelector('.service-sheet-flyout')) {
+            window.staleFlyout = true
+          }
+        }).observe(button, { attributes: true, attributeFilter: ['aria-expanded'] })
+      })
+      const expectClosed = async () => {
+        await flyout.waitFor({ state: 'detached' })
+        assert.equal(await trigger.getAttribute('aria-expanded'), 'false')
+        assert.equal(await page.evaluate(() => Boolean(window.staleFlyout)), false, 'flyout outlived its open state')
+      }
+      const checkProfileDialog = async (name, action) => {
+        await trigger.click()
+        await controls.getByRole('button', { name, exact: true }).click()
+        await expectClosed()
+        const dialog = page.locator('.configuration-dialog-' + action)
+        await dialog.getByRole('button', { name: 'Cancel' }).click()
+        await dialog.waitFor({ state: 'detached' })
+      }
       const toggleDuringCommand = async () => {
         await trigger.click()
         await controls.waitFor()
         await trigger.click()
-        await controls.waitFor({ state: 'hidden' })
+        await expectClosed()
       }
       await power.click()
       await toggleDuringCommand()
@@ -405,13 +429,16 @@ async function checkVersionRows(browser) {
       await trigger.click()
       await controls.getByRole('button', { name: 'Update profile' }).click()
       await trigger.click()
-      await controls.waitFor({ state: 'hidden' })
+      await expectClosed()
       await trigger.click()
       await controls.waitFor()
       await page.keyboard.press('Escape')
-      await controls.waitFor({ state: 'hidden' })
+      await expectClosed()
       download.resolve()
+      await checkProfileDialog('Delete profile', 'delete')
+      await trigger.click()
       await power.click()
+      await expectClosed()
       await toggleDuringCommand()
       await trigger.click()
       await controls.waitFor()
@@ -419,16 +446,18 @@ async function checkVersionRows(browser) {
       start.resolve()
       await panel.contentFrame().getByText('Panel fixture').waitFor()
       await page.keyboard.press('Escape')
-      await controls.waitFor({ state: 'hidden' })
+      await expectClosed()
       assert.equal(await trigger.evaluate(el => el === document.activeElement), true)
       await trigger.click()
       await controls.waitFor()
       await trigger.click()
-      await controls.waitFor({ state: 'hidden' })
+      await expectClosed()
       await trigger.click()
       await controls.waitFor()
       await panel.contentFrame().getByText('Panel fixture').click()
-      await controls.waitFor({ state: 'hidden' })
+      await expectClosed()
+      await checkProfileDialog('Add profile', 'add')
+      await checkProfileDialog('Edit profile', 'edit')
       console.log('PASS control panel dismisses after stop, profile update and start')
     }
     if (state === 'available') {

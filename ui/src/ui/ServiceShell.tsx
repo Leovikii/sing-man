@@ -277,8 +277,10 @@ export function ServiceControls({ running, busy, powerBusy = busy, pendingMode, 
   }, [modes, modeLabels, modeNames, portLabels])
   const openSettings = useEventCallback(() => { setOpen(false); onSettings(updateAvailable ? 'app' : 'profiles') })
   const openConfiguration = useEventCallback((action: ConfigurationAction) => {
-    pendingConfiguration.current = action
     setOpen(false)
+    // Only the modal bottom sheet needs to finish exiting before another dialog opens.
+    if (narrow) pendingConfiguration.current = action
+    else onConfiguration(action, gear.current)
   })
   const finishConfiguration = useEventCallback(() => {
     const action = pendingConfiguration.current
@@ -288,6 +290,10 @@ export function ServiceControls({ running, busy, powerBusy = busy, pendingMode, 
     onVisibilityChange?.(false)
     return true
   })
+  useLayoutEffect(() => {
+    // Resizing can unmount the sheet before its exit callback runs.
+    if (!narrow && !visible) finishConfiguration()
+  }, [narrow, visible, finishConfiguration])
   const selectProfile = useEventCallback(onProfile)
   const quickChangePending = modePending || Boolean(portOverride?.busy)
   const otherBusy = busy && !quickChangePending
@@ -397,8 +403,8 @@ export function ServiceControls({ running, busy, powerBusy = busy, pendingMode, 
         </DialogSurface>
       </Dialog>
     ) : (
-        <Popover open={visible} unstable_disableAutoFocus closeOnIframeFocus positioning={{ position: 'below', align: 'end', offset: 8, overflowBoundaryPadding: 12, target: compact ? menuAnchor : undefined }}
-        surfaceMotion={{ onMotionFinish: (_, data) => { if (data.direction === 'exit') finishConfiguration() } }}
+      <Popover open={visible} unstable_disableAutoFocus closeOnIframeFocus positioning={{ position: 'below', align: 'end', offset: 8, overflowBoundaryPadding: 12, target: compact ? menuAnchor : undefined }}
+        surfaceMotion={visible ? undefined : null}
         onOpenChange={(event, data) => {
           if (data.open) focusContent.current = event.type === 'keydown' || ('detail' in event && event.detail === 0)
           if (!data.open && event.type === 'keydown') gear.current?.focus()
