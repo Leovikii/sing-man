@@ -2,9 +2,9 @@
 
 `ui/` 维护共享界面及契约。`cmd/gui` 承载 Windows GUI，`cmd/cli` 承载 Debian 和 OpenWrt 的 CLI、TUI 与 WebUI。宿主共用根 Go 模块中的业务规则，平台适配器负责差异。[前端设计](UI_DESIGN.md)
 
-**当前计划**　[RC 1 开发方案与审计](RC_1_PLAN.md) · [RC 1 验收台账](RC_1_PROGRESS.md)
+**当前计划**　[0.1.0 正式版开发方案](V0_1_0_PLAN.md) · [0.1.0 正式版验收台账](V0_1_0_PROGRESS.md)
 
-**版本记录**　[变更日志](CHANGELOG.md) · [Beta 2 方案](BETA_2_PLAN.md) · [Beta 2 台账](BETA_2_PROGRESS.md) · [Beta 1 结项台账](https://github.com/Leovikii/sing-man/blob/0f16288febbe829ff243d7877fb75f0e0a95fb46/docs/BETA_1_PROGRESS.md)
+**版本记录**　[变更日志](CHANGELOG.md) · [RC 1 结项台账](https://github.com/Leovikii/sing-man/blob/4355e2dc413a6c73b31136bf1e2a7ff913509c6d/docs/RC_1_PROGRESS.md) · [Beta 2 结项台账](https://github.com/Leovikii/sing-man/blob/302e8aaf84b01cf2c09117377c5fa7a2036d52f4/docs/BETA_2_PROGRESS.md)
 
 ## 前端宿主接入
 
@@ -142,7 +142,7 @@ go test ./cmd/sign ./internal/apprelease
 
 - Windows、Debian、OpenWrt 共用 [Ed25519 公钥](../internal/apprelease/release-public.pem)（SPKI PEM）。[Go 签名工具](../cmd/sign/main.go) 读取 PKCS#8 PEM 私钥，核对公钥后对清单原始字节签名并回验。`.manifest.ed25519` 为 64 字节二进制文件。保留原始换行，不做 Base64 转换。[验签](../internal/apprelease/manifest.go)
 - GitHub 仓库 Settings → Environments → `release` → Environment secrets 中设置 `RELEASE_SIGNING_PRIVATE_KEY`，完整粘贴包含首尾标记的多行私钥，仅允许 `main`。不要配置为普通 Variable，不把私钥存入仓库、日志或附件。PR 使用独立临时密钥。私钥缺失、解析失败或公私钥不匹配会终止签名。
-- 仅 `0.1.0-rc.1` 额外读取 `SERVER_USIGN_PRIVATE_KEY`，对同一清单生成 Beta 2 使用的 `.manifest.sig`。保留旧密钥直到无需重发 RC 1。后续版本只生成新签名。跳过过渡版的 Beta 用户可先手动安装 RC 1。[迁移与验证](RC_1_PLAN.md#rc1-s1-发布签名)
+- 仅 `0.1.0-rc.1` 额外读取 `SERVER_USIGN_PRIVATE_KEY`，对同一清单生成 Beta 2 使用的 `.manifest.sig`。保留旧密钥直到无需重发 RC 1。后续版本只生成新签名。跳过过渡版的 Beta 用户可先手动安装 RC 1。[迁移与验证](https://github.com/Leovikii/sing-man/blob/4355e2dc413a6c73b31136bf1e2a7ff913509c6d/docs/RC_1_PLAN.md#rc1-s1-发布签名)
 - Debian 与 OpenWrt 首装分别使用 `openssl` 和 `openssl-util` 提供的 OpenSSL 3 命令验签。Windows 当前无证书，若以后配置 Authenticode，先签安装包再计算清单摘要。独立清单不替代 APK 原生签名。
 
 ## 无限期暂缓
