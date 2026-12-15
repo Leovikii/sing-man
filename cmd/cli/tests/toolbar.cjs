@@ -149,6 +149,118 @@ async function checkSignInCard(card, action, width, forcedColors) {
   }
 }
 
+async function checkHostRecovery(browser) {
+  const page = await browser.newPage({ locale: 'en-US' })
+  await page.clock.install()
+  const snapshot = {
+    status: 'stopped', appVersion: '0.1.0', coreVersion: '1.14.7', activeProfileId: 'a',
+    profiles: [{ id: 'a', name: 'Home', address: 'https://example.test/a' }],
+    logs: [], settings: {}, dashboard: { state: 'disabled' }, canManageProfiles: true,
+  }
+  let stall = true
+  const requests = []
+  await page.route('http://sing-man.test/**', route => {
+    const url = new URL(route.request().url()).pathname
+    const reply = json => route.fulfill({ json })
+    if (url.endsWith('/identity')) return reply({ authenticated: true, platform: 'Debian', version: snapshot.appVersion })
+    if (url.endsWith('/preferences')) return reply({ themeMode: 'system', colorScheme: 'blue', language: 'en' })
+    if (url.endsWith('/snapshot')) {
+      if (stall) { requests.push(route); return }
+      return reply(snapshot)
+    }
+    if (url.endsWith('/commands')) {
+      const command = route.request().postDataJSON()
+      const text = command.kind === 'update' ? 'could not download the subscription' : 'service start failed'
+      return reply({ ...snapshot, notice: { intent: 'error', message: { text } } })
+    }
+    return route.fulfill({ path: path.resolve('cmd/cli/assets/dist', url === '/' ? 'index.html' : url.slice(1)) })
+  })
+  const status = text => page.locator('.service-power-status').filter({ hasText: text }).waitFor()
+  const button = name => page.getByRole('button', { name, exact: true })
+  const online = () => page.evaluate(() => window.dispatchEvent(new Event('online')))
+  const failedRead = async () => {
+    await page.clock.fastForward(61000)
+    await requests.shift().abort()
+    await status('Status unavailable')
+    stall = false
+    await online()
+    await status('Stopped')
+  }
+  const first = page.waitForRequest('**/snapshot')
+  await page.goto('http://sing-man.test/')
+  await first
+  await failedRead()
+  stall = true
+  const read = page.waitForRequest('**/snapshot')
+  await online()
+  await read
+  await failedRead()
+  await button('Control panel').click()
+  await button('Update profile').click()
+  await button('Retry configuration update').waitFor()
+  await page.getByRole('switch', { name: 'sing-box service' }).click()
+  await page.locator('.fui-Toast').filter({ hasText: 'The operation failed' }).waitFor()
+  await button('Control panel').click()
+  assert.doesNotMatch(await page.locator('.service-sheet').innerText(), /Configuration update failed/)
+  await page.close()
+  console.log('PASS queued snapshot failures, recovery and independent command feedback')
+}
+
+async function checkWindowsHost(browser) {
+  const page = await browser.newPage({ locale: 'en-US' })
+  await page.clock.install()
+  await page.route('http://sing-man.test/**', route => {
+    const url = new URL(route.request().url()).pathname
+    if (url === '/wails/runtime.js') return route.fulfill({ contentType: 'text/javascript', body: `
+      window.reads = 0
+      window.acks = []
+      window.trayId = 7
+      export const Events = { On(name, fn) {
+        if (name === 'sing-man:snapshot') window.invalidate = fn
+        return () => {}
+      }}
+      export const Call = { async ByName(method, id) {
+        switch (method.split('.').pop()) {
+          case 'Preferences': return { themeMode: 'system', colorScheme: 'blue', language: 'en' }
+          case 'Version': return '0.1.0'
+          case 'AcknowledgeTrayNotice': window.acks.push(id); return
+          case 'Snapshot':
+            window.reads++
+            return { status: 'stopped', appVersion: '0.1.0', coreVersion: '1.14.7', logs: [], profiles: [],
+              settings: {}, dashboard: { state: 'disabled' },
+              trayNotice: { id: window.trayId, intent: 'error', message: { text: 'tray failure' } } }
+        }
+      }}
+    ` })
+    return route.fulfill({ path: path.resolve('cmd/gui/frontend/dist', url === '/' ? 'index.html' : url.slice(1)) })
+  })
+  await page.goto('http://sing-man.test/')
+  await page.locator('.fui-Toast').filter({ hasText: 'The operation failed' }).waitFor()
+  assert.deepEqual(await page.evaluate(() => window.acks), [7])
+  await page.getByRole('button', { name: 'Dismiss error' }).click()
+  await page.locator('.fui-Toast').waitFor({ state: 'hidden' })
+  const reads = () => page.evaluate(() => window.reads)
+  const initial = await reads()
+  await page.clock.runFor(60000)
+  assert.equal(await reads(), initial + 2)
+  assert.equal(await page.locator('.fui-Toast').count(), 0)
+  const visibility = hidden => page.evaluate(value => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value })
+    document.dispatchEvent(new Event('visibilitychange'))
+    window.invalidate()
+  }, hidden)
+  await visibility(true)
+  await page.clock.runFor(60000)
+  assert.equal(await reads(), initial + 2)
+  await page.evaluate(() => { window.trayId++ })
+  await visibility(false)
+  await page.locator('.fui-Toast').filter({ hasText: 'The operation failed' }).waitFor()
+  assert.ok(await reads() > initial + 2)
+  assert.equal(await page.evaluate(() => window.acks.at(-1)), 8)
+  await page.close()
+  console.log('PASS Windows tray acknowledgement, deduplication, idle and hidden polling')
+}
+
 async function checkVersionRows(browser) {
   const states = {
     idle: ['Check for updates', 'Check for updates'],
@@ -184,12 +296,18 @@ async function checkVersionRows(browser) {
     } else if (state === 'idle') {
       snapshot.updates.core = { ...update, error: 'Old client release notes' }
       snapshot.status = 'running'
+      snapshot.activeProfileId = 'qa'
+      snapshot.profiles = [{ id: 'qa', name: 'QA', address: 'https://example.test/qa' }]
       snapshot.dashboard = { state: 'ready', url: '/ui/', managed: true }
       await page.route('http://sing-man-panel.test/**', route => route.fulfill({ contentType: 'text/html', body: '<h1>Panel fixture</h1>' }))
     }
     let checks = 0
+    const stop = Promise.withResolvers()
+    const download = Promise.withResolvers()
+    const start = Promise.withResolvers()
     await page.route('http://sing-man.test/**', async route => {
       const pathname = new URL(route.request().url()).pathname
+      if (state === 'installError' && pathname.includes('/changelog-')) return route.abort()
       const replies = {
         '/api/v1/identity': { authenticated: true, platform: 'Debian', version: snapshot.appVersion },
         '/api/v1/snapshot': snapshot,
@@ -198,6 +316,25 @@ async function checkVersionRows(browser) {
       if (pathname === '/api/v1/commands') {
         const command = route.request().postDataJSON()
         if (command.background) return route.fulfill({ json: { refresh: false } })
+        if (state === 'installError' && command.target === 'app' && command.kind === 'checkUpdate') {
+          snapshot.updates.app = { ...update, state: 'available', version: '10.0.0' }
+          return route.fulfill({ json: snapshot })
+        }
+        if (command.kind === 'stop') {
+          await stop.promise
+          snapshot.status = 'stopped'
+          snapshot.dashboard = { state: 'disabled' }
+        }
+        if (command.kind === 'update') {
+          await download.promise
+          snapshot.updatedAt = new Date().toISOString()
+        }
+        if (command.kind === 'start') {
+          await start.promise
+          snapshot.status = 'running'
+          snapshot.dashboard = { state: 'ready', url: '/ui/', managed: true }
+        }
+        if (['stop', 'update', 'start'].includes(command.kind)) return route.fulfill({ json: snapshot })
         return route.fulfill({ json: { ...snapshot, notice: { intent: 'success', message: { text: `Fixture notification ${++checks}` } } } })
       }
       if (pathname === '/api/v1/dashboard') {
@@ -252,6 +389,76 @@ async function checkVersionRows(browser) {
       assert.equal(await panel.evaluate((element, before) => element === before, original), true)
       assert.equal(grants, 1)
       console.log('PASS dashboard connects by POST and the iframe survives settings navigation')
+      const power = page.getByRole('switch', { name: 'sing-box service' })
+      const trigger = page.getByRole('button', { name: 'Control panel', exact: true })
+      const controls = page.getByRole('dialog', { name: 'Control panel' })
+      // Role queries can miss a flyout left on screen with inert or aria-hidden.
+      const flyout = page.locator('.service-sheet-flyout')
+      // Wide flyouts have no exit animation. A collapsed trigger must not leave
+      // a surface behind, even if the motion completion callback hasn't run.
+      await trigger.evaluate(button => {
+        new MutationObserver(() => {
+          if (button.getAttribute('aria-expanded') === 'false' && document.querySelector('.service-sheet-flyout')) {
+            window.staleFlyout = true
+          }
+        }).observe(button, { attributes: true, attributeFilter: ['aria-expanded'] })
+      })
+      const expectClosed = async () => {
+        await flyout.waitFor({ state: 'detached' })
+        assert.equal(await trigger.getAttribute('aria-expanded'), 'false')
+        assert.equal(await page.evaluate(() => Boolean(window.staleFlyout)), false, 'flyout outlived its open state')
+      }
+      const checkProfileDialog = async (name, action) => {
+        await trigger.click()
+        await controls.getByRole('button', { name, exact: true }).click()
+        await expectClosed()
+        const dialog = page.locator('.configuration-dialog-' + action)
+        await dialog.getByRole('button', { name: 'Cancel' }).click()
+        await dialog.waitFor({ state: 'detached' })
+      }
+      const toggleDuringCommand = async () => {
+        await trigger.click()
+        await controls.waitFor()
+        await trigger.click()
+        await expectClosed()
+      }
+      await power.click()
+      await toggleDuringCommand()
+      stop.resolve()
+      await panel.waitFor({ state: 'detached' })
+      await trigger.click()
+      await controls.getByRole('button', { name: 'Update profile' }).click()
+      await trigger.click()
+      await expectClosed()
+      await trigger.click()
+      await controls.waitFor()
+      await page.keyboard.press('Escape')
+      await expectClosed()
+      download.resolve()
+      await checkProfileDialog('Delete profile', 'delete')
+      await trigger.click()
+      await power.click()
+      await expectClosed()
+      await toggleDuringCommand()
+      await trigger.click()
+      await controls.waitFor()
+      await page.getByRole('tooltip', { name: 'Control panel' }).waitFor()
+      start.resolve()
+      await panel.contentFrame().getByText('Panel fixture').waitFor()
+      await page.keyboard.press('Escape')
+      await expectClosed()
+      assert.equal(await trigger.evaluate(el => el === document.activeElement), true)
+      await trigger.click()
+      await controls.waitFor()
+      await trigger.click()
+      await expectClosed()
+      await trigger.click()
+      await controls.waitFor()
+      await panel.contentFrame().getByText('Panel fixture').click()
+      await expectClosed()
+      await checkProfileDialog('Add profile', 'add')
+      await checkProfileDialog('Edit profile', 'edit')
+      console.log('PASS control panel dismisses after stop, profile update and start')
     }
     if (state === 'available') {
       const later = page.getByRole('button', { name: 'Later', exact: true })
@@ -276,7 +483,17 @@ async function checkVersionRows(browser) {
         assert.equal(await row.getByRole('status').filter({ hasText: progress === 100 ? 'Installing…' : `${progress}%` }).count(), 1)
       }
     }
-    if (missingKernel) {
+    if (state === 'installError' && !missingKernel) {
+      const nextCommand = () => page.waitForRequest(request => new URL(request.url()).pathname === '/api/v1/commands' && !request.postDataJSON().background)
+      const retry = nextCommand()
+      await rows.first().getByRole('button', { name: 'Retry update' }).click()
+      assert.deepEqual((await retry).postDataJSON(), { kind: 'checkUpdate', target: 'app' })
+      await page.getByRole('dialog', { name: 'Update Sing Man' }).getByText(/10\.0\.0/).waitFor()
+      await page.getByRole('region', { name: 'Release notes' }).getByText(/Fixture release notes/).waitFor()
+      const approved = nextCommand()
+      await page.getByRole('button', { name: 'Update now' }).click()
+      assert.deepEqual((await approved).postDataJSON(), { kind: 'installUpdate', target: 'app', expectedVersion: '10.0.0' })
+    } else if (missingKernel) {
       const actions = page.getByRole('tabpanel').getByRole('button', { name: /^(Download|Download sing-box|Retry download)$/ })
       assert.equal(await actions.count(), state === 'updating' ? 0 : 1)
       if (state !== 'updating') {
@@ -427,6 +644,8 @@ async function main() {
     console.log('PASS configuration override layout, 320–1040 px, English and Chinese, text scaling and keyboard focus')
     await checkSetupErrors(browser)
     await checkSignInLayout(browser)
+    await checkHostRecovery(browser)
+    await checkWindowsHost(browser)
     await checkVersionRows(browser)
   } finally {
     await browser?.close()

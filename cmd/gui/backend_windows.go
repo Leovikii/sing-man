@@ -72,18 +72,19 @@ type desktopSettings struct {
 }
 
 type Command struct {
-	Kind        string          `json:"kind"`
-	ID          string          `json:"id"`
-	Name        string          `json:"name"`
-	Address     string          `json:"address"`
-	Content     string          `json:"content"`
-	RequestID   string          `json:"requestId"`
-	Value       string          `json:"value"`
-	Target      string          `json:"target"`
-	Enabled     bool            `json:"enabled"`
-	CoreDirect  *bool           `json:"coreDirect"`
-	CorePreview *bool           `json:"corePreview"`
-	Settings    desktopSettings `json:"settings"`
+	ExpectedVersion string          `json:"expectedVersion"`
+	Kind            string          `json:"kind"`
+	ID              string          `json:"id"`
+	Name            string          `json:"name"`
+	Address         string          `json:"address"`
+	Content         string          `json:"content"`
+	RequestID       string          `json:"requestId"`
+	Value           string          `json:"value"`
+	Target          string          `json:"target"`
+	Enabled         bool            `json:"enabled"`
+	CoreDirect      *bool           `json:"coreDirect"`
+	CorePreview     *bool           `json:"corePreview"`
+	Settings        desktopSettings `json:"settings"`
 }
 
 type Backend struct {
@@ -103,6 +104,7 @@ type Backend struct {
 	coreVersion        string
 	status             string
 	trayError          string
+	traySequence       uint64
 	logs               []map[string]any
 	logSequence        uint64
 	updates            map[string]map[string]any
@@ -352,6 +354,14 @@ func (b *Backend) saveSettings(settings desktopSettings) (result error) {
 		}
 		b.mu.Lock()
 		b.state = next
+		if next.AutoConnect != previous.AutoConnect {
+			b.cancelAutomaticLocked()
+			b.pausedAt = 0
+			switch b.status {
+			case "standby", "detecting", "networkUnverified", "networkTimeout":
+				b.status = ""
+			}
+		}
 		b.mu.Unlock()
 	}
 	if changed {
@@ -437,8 +447,7 @@ func (b *Backend) Snapshot() map[string]any {
 		"configOverrides": b.state.Overrides,
 	}
 	if b.trayError != "" {
-		result["notice"] = map[string]any{"intent": "error", "message": map[string]string{"text": b.trayError}}
-		b.trayError = ""
+		result["trayNotice"] = map[string]any{"id": b.traySequence, "intent": "error", "message": map[string]string{"text": b.trayError}}
 	}
 	if configured {
 		if b.state.Overrides {
@@ -494,6 +503,14 @@ func (b *Backend) notifyFrontend() {
 	}
 }
 
+func (b *Backend) AcknowledgeTrayNotice(id uint64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if id == b.traySequence {
+		b.trayError = ""
+	}
+}
+
 func (b *Backend) Execute(input Command) (map[string]any, error) {
 	if !b.action.TryLock() {
 		return nil, errors.New("another operation is in progress")
@@ -504,18 +521,20 @@ func (b *Backend) Execute(input Command) (map[string]any, error) {
 	if input.Kind == "stop" {
 		b.autoStopped = true
 	}
-	if input.Kind == "start" || input.Kind == "stop" || input.Kind == "restart" ||
-		input.Kind == "selectProfile" || input.Kind == "removeProfile" || input.Kind == "saveProfile" ||
+	editing := input.Kind == "selectProfile" || input.Kind == "removeProfile" || input.Kind == "saveProfile" ||
 		input.Kind == "mode" || input.Kind == "setConfigOverrides" || input.Kind == "setInboundOverride" ||
-		input.Kind == "setIPv6Override" || input.Kind == "setLogLevel" ||
-		input.Kind == "update" || input.Kind == "removeCore" || input.Kind == "saveSettings" && input.Settings.AutoConnect != nil {
+		input.Kind == "setIPv6Override" || input.Kind == "setLogLevel" || input.Kind == "update"
+	keepWatch := b.core == nil && b.cancelAutomatic != nil && b.state.AutoConnect == "smart"
+	changeRunningPolicy := b.core != nil && input.Kind == "saveSettings" && input.Settings.AutoConnect != nil
+	if input.Kind == "start" || input.Kind == "stop" || input.Kind == "restart" ||
+		input.Kind == "removeCore" || changeRunningPolicy || editing && !keepWatch {
 		b.lastManual, b.pausedAt, b.wakingCore = winservice.UptimeMillis(), 0, nil
 		b.cancelAutomaticLocked()
 		if b.core != nil && b.core.pause.PausedAt() != 0 {
 			paused, service = b.core, b.service
 		}
 		switch b.status {
-		case "detecting", "networkUnverified", "networkTimeout":
+		case "standby", "detecting", "networkUnverified", "networkTimeout":
 			b.status = ""
 		}
 	}

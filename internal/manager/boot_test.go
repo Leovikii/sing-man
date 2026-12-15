@@ -1,0 +1,107 @@
+package manager
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"testing/synctest"
+	"time"
+)
+
+func TestBootLockRecovery(t *testing.T) {
+	isolatedMaintenance(t)
+	synctest.Test(t, func(t *testing.T) {
+		lock, err := Lock()
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		time.AfterFunc(time.Second, cancel)
+		if _, err := bootLock(ctx); !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+		if _, err := bootLock(t.Context()); !errors.Is(err, errBusy) {
+			t.Fatal(err)
+		}
+		time.AfterFunc(2*time.Second, func() { lock.Close() })
+		acquired, err := bootLock(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		acquired.Close()
+	})
+}
+
+func TestRollbackBootSettings(t *testing.T) {
+	for _, step := range []string{"service", "save", "sync", "success"} {
+		t.Run(step, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			native, helper := true, false
+			disk := State{}
+			failure := errors.New("injected")
+			capture := func(context.Context) (func(context.Context) error, error) {
+				return func(ctx context.Context) error { native, helper = true, false; return ctx.Err() }, nil
+			}
+			apply := func(context.Context, bool, bool) error {
+				native = false
+				if step == "service" {
+					cancel()
+					return failure
+				}
+				helper = true
+				return nil
+			}
+			save := func(next State) error {
+				if step == "save" {
+					return failure
+				}
+				disk = next
+				if step == "sync" && next.Delayed {
+					return failure
+				}
+				return nil
+			}
+			err := changeBoot(ctx, disk, true, true, capture, apply, save, func() (State, error) { return disk, nil })
+			if step == "success" {
+				if err != nil || native || !helper || !disk.Delayed || disk.Boot == nil || !*disk.Boot {
+					t.Fatal(err)
+				}
+			} else if err == nil || err.Error() != "could not change sing-box startup" || !native || helper || disk.Delayed || disk.Boot != nil {
+				t.Fatalf("rollback: %v %+v", err, disk)
+			}
+		})
+	}
+}
+
+func TestOverrideCache(t *testing.T) {
+	c := &overrideCache{}
+	for _, item := range []struct{ id, raw string }{{"a", "{}"}, {"a", "{}"}, {"b", "{}"}, {"b", "invalid"}, {"b", "{}"}} {
+		raw := []byte(item.raw)
+		p, l := c.available(item.id, raw)
+		wp, wl := overrideAvailability(raw)
+		if p != wp || l != wl || c.profile != item.id || c.digest != configDigest(raw) {
+			t.Fatal(item)
+		}
+	}
+}
+
+func TestRejectChangedRelease(t *testing.T) {
+	isolatedMaintenance(t)
+	for _, target := range []string{"app", "core"} {
+		if err := setUpdate(target, updateState{State: "available", Version: "2.0.0"}); err != nil {
+			t.Fatal(err)
+		}
+		err := (Manager{}).mutate(t.Context(), command{Kind: "installUpdate", Target: target, ExpectedVersion: "1.0.0"})
+		if err == nil || readUpdate(target).State != "available" {
+			t.Fatal(target, err)
+		}
+		if target == "core" {
+			preview := true
+			err = (Manager{}).mutate(t.Context(), command{Kind: "installUpdate", Target: target, ExpectedVersion: "2.0.0", CorePreview: &preview})
+			if err == nil || readUpdate(target).State != "available" {
+				t.Fatal("changed channel was accepted")
+			}
+		}
+	}
+}

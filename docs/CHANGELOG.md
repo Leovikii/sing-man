@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.0
+
+- Improve Windows smart startup and resume network monitoring after a connection change or wake.
+- Fix control panel dismissal on startup and Escape, and restore access to profile dialogs.
+- Report connection loss and failed operations more accurately.
+- Recheck failed application updates and confirm changed versions before installation.
+- Keep a successful Windows upgrade when backup cleanup is delayed.
+- Retry busy startup operations on Debian and OpenWrt and restore startup settings if a change fails.
+- Reduce repeated configuration processing, idle desktop refreshes and initial interface download size.
+
 ## 0.1.0-rc.1
 
 - Update the Windows desktop host to Wails 3.1.0 and prevent accidental pinch zoom and overscroll.

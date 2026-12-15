@@ -174,7 +174,20 @@ func (s *tui) confirmed(label, target string, action func()) tuiCell {
 }
 
 func (s *tui) updateRows(target, display string) []tuiRow {
-	action := s.command(manager.Command{Kind: "installUpdate", Target: target})
+	state := s.state.coreUpdate
+	if target == "app" {
+		state = s.state.appUpdate
+	}
+	command := manager.Command{Kind: "installUpdate", Target: target}
+	if state.State == "available" {
+		command.ExpectedVersion = state.Version
+	} else if target == "app" {
+		command.Kind = "checkUpdate"
+	}
+	action := s.command(command)
+	if command.Kind == "checkUpdate" {
+		return []tuiRow{s.heading(s.updateLine(target, display)), s.buttons(s.button("Check for updates", action))}
+	}
 	label := "Install update"
 	if target == "core" {
 		label = "Install / update"

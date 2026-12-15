@@ -9,7 +9,6 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -86,23 +85,25 @@ type Manager struct {
 	Defaults     Preferences
 	dashboard    *dashboard.Wait
 	panelTargets *panelTargetCache
+	overrides    *overrideCache
 }
 
 type Command struct {
-	Kind         string `json:"kind"`
-	ID           string `json:"id"`
-	Name         string `json:"name"`
-	RequestID    string `json:"requestId"`
-	Address      string `json:"address"`
-	Value        string `json:"value"`
-	Target       string `json:"target"`
-	Background   bool   `json:"background"`
-	CorePreview  *bool  `json:"corePreview"`
-	CoreDirect   *bool  `json:"coreDirect"`
-	Raw          []byte `json:"-"`
-	remoteSource string
-	remoteBase   string
-	Settings     struct {
+	ExpectedVersion string `json:"expectedVersion"`
+	Kind            string `json:"kind"`
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	RequestID       string `json:"requestId"`
+	Address         string `json:"address"`
+	Value           string `json:"value"`
+	Target          string `json:"target"`
+	Background      bool   `json:"background"`
+	CorePreview     *bool  `json:"corePreview"`
+	CoreDirect      *bool  `json:"coreDirect"`
+	Raw             []byte `json:"-"`
+	remoteSource    string
+	remoteBase      string
+	Settings        struct {
 		Autostart *bool `json:"autostart"`
 		Delay     *bool `json:"startupDelay"`
 	} `json:"settings"`
@@ -193,6 +194,7 @@ func lockDevice() (*os.File, error) {
 func (m Manager) Handler() http.Handler {
 	m.dashboard = &dashboard.Wait{}
 	m.panelTargets = &panelTargetCache{}
+	m.overrides = &overrideCache{}
 	routes := http.NewServeMux()
 	routes.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
 		if _, err := readState(); err != nil {
@@ -300,7 +302,7 @@ func (m Manager) snapshot(w http.ResponseWriter, ctx context.Context, problem er
 	if WebUIEnabled() {
 		result["configOverrides"] = state.Overrides
 		if state.Overrides && core.Version != "" && cache.Raw != nil && !externalEdit {
-			ports, logs := overrideAvailability(cache.Raw)
+			ports, logs := m.overrides.available(active.ID, cache.Raw)
 			if ports {
 				result["portOverride"] = active.AllPorts
 			}
@@ -587,6 +589,15 @@ func (input *Command) prepareSubscription(ctx context.Context) error {
 
 func (m Manager) mutate(ctx context.Context, input command) error {
 	if input.Kind == "installUpdate" {
+		if !oneOf(input.Target, "app", "core") {
+			return errors.New("unsupported update target")
+		}
+		current := readUpdate(input.Target)
+		if input.ExpectedVersion != "" && (current.State != "available" || current.Version != input.ExpectedVersion ||
+			input.Target == "core" && (input.CorePreview != nil && *input.CorePreview != current.Preview ||
+				input.CoreDirect != nil && *input.CoreDirect != current.Direct)) {
+			return errors.New("the update changed before installation")
+		}
 		return startUpdate(input.Target, "", input.CorePreview, input.CoreDirect)
 	}
 	if err := CheckMaintenance(); err != nil {
@@ -668,18 +679,7 @@ func (m Manager) mutate(ctx context.Context, input command) error {
 		if state.needsConfiguration() && enabled {
 			return errors.New("apply a configuration before enabling startup")
 		}
-		if err := platform.SetBoot(ctx, enabled, delay); err != nil {
-			var failure *exec.ExitError
-			if errors.As(err, &failure) && len(failure.Stderr) != 0 {
-				log.Printf("set sing-box startup: %v: %s", err, strings.TrimSpace(string(failure.Stderr)))
-			} else {
-				log.Printf("set sing-box startup: %v", err)
-			}
-			return errors.New("could not change sing-box startup")
-		}
-		state.Delayed = delay
-		state.Boot = &enabled
-		return saveState(state)
+		return changeBoot(ctx, state, enabled, delay, platform.CaptureBoot, platform.SetBoot, saveState, readState)
 	case "update", "mode", "setLogLevel":
 		if input.Kind == "update" && input.ID != "" && input.ID != state.ActiveProfileID {
 			return errors.New("the active profile changed before the update started")
@@ -703,11 +703,14 @@ func Boot(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	lock, err := Lock()
+	lock, err := bootLock(ctx)
 	if err != nil {
 		return err
 	}
 	defer lock.Close()
+	if ctx.Err() != nil || fileExists(bootCancelled) {
+		return ctx.Err()
+	}
 	state, err := readState()
 	if err != nil {
 		return err

@@ -27,6 +27,7 @@ const client: FrontendHost = {
     save: preferences => call('SetPreferences', preferences),
   },
   read: signal => checked(signal, () => call('Snapshot')),
+  acknowledgeTrayNotice: id => call('AcknowledgeTrayNotice', id),
   execute: (command, signal) => checked(signal, () => call('Execute', command)),
   connectDashboard: () => call('DashboardURL'),
   readConfiguration: (id, signal) => checked(signal, () => call('Configuration', id ?? '')),
@@ -36,9 +37,16 @@ const client: FrontendHost = {
   },
   subscribe: invalidate => {
     const stop = runtime.Events.On('sing-man:snapshot', invalidate)
-    const timer = window.setInterval(() => { if (!document.hidden) invalidate() }, 3000)
+    let timer: number | undefined
+    const schedule = () => {
+      window.clearInterval(timer)
+      if (!document.hidden) timer = window.setInterval(invalidate, 30000)
+    }
+    schedule()
+    document.addEventListener('visibilitychange', schedule)
     return () => {
       stop()
+      document.removeEventListener('visibilitychange', schedule)
       window.clearInterval(timer)
     }
   },

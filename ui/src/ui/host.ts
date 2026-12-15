@@ -61,6 +61,7 @@ export interface HostSnapshot {
   logLevelOverride?: string
   updates?: Partial<Record<UpdateTarget, HostUpdate>>
   notice?: HostNotice
+  trayNotice?: HostNotice & { id: number }
 }
 
 export type HostCommand = Operation
@@ -74,7 +75,7 @@ export type HostCommand = Operation
   | { kind: 'setCoreDirect'; coreDirect: boolean }
   | { kind: 'removeCore' }
   | { kind: 'checkUpdate'; target: UpdateTarget; background?: boolean; coreDirect?: boolean; corePreview?: boolean }
-  | { kind: 'installUpdate'; target: UpdateTarget; coreDirect?: boolean; corePreview?: boolean }
+  | { kind: 'installUpdate'; target: UpdateTarget; expectedVersion?: string; coreDirect?: boolean; corePreview?: boolean }
   | ProfileCommand
 
 export type ProfileCommand = { kind: 'saveProfile'; id: string | null; name: string; address: string; requestId?: string; content?: string }
@@ -90,6 +91,7 @@ export interface FrontendHost {
   execute(command: HostCommand, signal: AbortSignal): Promise<HostSnapshot>
   readConfiguration(profileId: string | null, signal: AbortSignal): Promise<ConfigurationPreview | null>
   subscribe?(invalidate: () => void): () => void
+  acknowledgeTrayNotice?(id: number): Promise<void>
   connectDashboard?(path: string): Promise<string>
   signOut?(): Promise<void>
   openDashboard?(url: string): void

@@ -51,7 +51,7 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
 }) {
   const { t } = useLanguage()
   const text = uiText[locale]
-  const { snapshot, status, pending, execute, notice, setNotice } = useHost(client)
+  const { snapshot, status, pending, execute, notice, noticeProfile, setNotice } = useHost(client)
   const [settings, setSettings] = useState<SettingsTab | null>(null)
   const [serviceControlsOpen, setServiceControlsOpen] = useState(false)
   const [clearedLogs, setClearedLogs] = useState<{ lines: string[]; sequence?: number; errors: string[] }>({ lines: [], errors: [] })
@@ -77,12 +77,12 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
   const actionMessage = diagnostic === 'reinstall a verified Sing Man package before enabling application updates'
     ? t('Install a verified Sing Man package to enable updates.')
     : diagnostic === 'the active profile changed before the update started' ? t('The active profile changed. Try again.') : undefined
+  const profileError = notice?.intent === 'error' && noticeProfile !== undefined && noticeProfile === profileId
   const noticeMessage = !notice ? undefined : notice.intent === 'success' || 'key' in notice.message
     ? hostMessage(notice.message, text)
     : actionMessage ?? (diagnostic.startsWith('could not download the configuration:') || diagnostic === 'could not download the subscription' || diagnostic === 'subscription server did not return a configuration'
       ? t('Could not download configuration')
-      : update.state === 'failed' ? t('Configuration update failed.') : text.messages.operationFailed)
-  const profileError = update.state === 'failed'
+      : profileError ? t('Configuration update failed.') : text.messages.operationFailed)
   const profileUpdate = { ...update, error: profileError ? noticeMessage : undefined }
   const configuration = useConfigurationDialog(selectedProfile, profileUpdate.updated)
   const settingPending = pending && ['saveSettings', 'setCoreDirect', 'setUpdatePreview', 'setConfigOverrides', 'setInboundOverride', 'setIPv6Override', 'setLogLevel'].includes(pending.kind)
@@ -145,7 +145,12 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
   const runUpdate = (target: UpdateTarget, kind: 'checkUpdate' | 'installUpdate') => {
     const options = target === 'core' ? coreOptions : {}
     dismissUpdateFailure()
-    void execute({ kind, target, ...options })
+    const update = snapshot.updates?.[target]
+    if (kind === 'installUpdate' && update?.state === 'available') {
+      void execute({ kind, target, ...options, expectedVersion: update.version })
+    } else {
+      void execute({ kind, target, ...options })
+    }
   }
   const versionInfo = (target: UpdateTarget, version: string | null): VersionInfo => {
     const update = snapshot.updates?.[target]
@@ -157,7 +162,11 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
       state: pending?.kind === 'checkUpdate' && pending.target === target ? 'checking'
         : update.state,
       progress: update.progress ?? 0, remoteVersion: update.version ?? '', onUpdate: target === 'app' ? updatePrompt.show : install,
-      onRetry: install, onCheck: () => runUpdate(target, 'checkUpdate'),
+      onRetry: target === 'app' ? () => {
+        updatePrompt.allowRetry()
+        runUpdate(target, 'checkUpdate')
+      } : version ? () => runUpdate('core', 'checkUpdate') : install,
+      onCheck: () => runUpdate(target, 'checkUpdate'),
       disabled: busy || updateBusy, restartOnSuccess: false,
     } }
   }
@@ -291,7 +300,7 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
           : tab === 'logs' ? <ApplicationLogs text={logText} copied={copiedLogs === logText}
             onCopy={() => void copyLogText(logText).then(() => setCopiedLogs(logText)).catch(reportWindowError)}
             onClear={() => { setClearedLogs({ lines: logLines, sequence: snapshot.logs.at(-1)?.sequence, errors: logErrors }); setLastError(''); setCopiedLogs(undefined) }} />
-            : <ConfigurationPage profiles={snapshot.profiles} profileId={profileId} profileUpdate={profileUpdate} showUpdateError={!serviceControlsOpen}
+            : <ConfigurationPage profiles={snapshot.profiles} profileId={profileId} profileUpdate={profileUpdate} showUpdateError={!serviceControlsOpen && profileError}
                 running={snapshot.status === 'running'} busy={busy || installing}
                 canManage={snapshot.canManageProfiles} onSelect={id => executeOrThrow({ kind: 'selectProfile', id })}
                 onOpen={configuration.open}

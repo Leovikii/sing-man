@@ -68,10 +68,12 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          ./cmd/gui/build.ps1
+          ./cmd/gui/build.ps1 -BuildCleanupTest
           go test ./cmd/gui ./cmd/winservice ./internal/apprelease ./internal/configuration ./internal/corefetch ./internal/dashboard ./internal/downloadprogress ./internal/winservice
           $version = (Get-Content -Raw -LiteralPath VERSION).Trim()
-          ./.github/scripts/check-windows-install.ps1 "output/windows/sing-man-windows-x64-$version-setup.exe" -TestRegisteredUpgrade
+          $installer = "output/windows/sing-man-windows-x64-$version-setup.exe"
+          ./.github/scripts/check-windows-install.ps1 $installer -TestRegisteredUpgrade
+          $cleanupTest = @{ Installer = $installer; CleanupTestInstaller = 'output/windows-build/locked-backups.exe' }
           git fetch --no-tags --depth=1 origin $env:BASE_SHA
           $baseVersion = (git show "${env:BASE_SHA}:VERSION").Trim()
           if ($baseVersion -ne $version) {
@@ -88,8 +90,11 @@ jobs:
             if ((Get-FileHash -LiteralPath $previous -Algorithm SHA256).Hash -ne $digest) {
               throw "Windows upgrade baseline digest mismatch for $tag."
             }
-            ./.github/scripts/check-windows-install.ps1 $previous -UpgradeInstaller "output/windows/sing-man-windows-x64-$version-setup.exe" -TestRegisteredUpgrade
+            ./.github/scripts/check-windows-install.ps1 $previous -UpgradeInstaller $installer -TestRegisteredUpgrade
+            $cleanupTest.Installer = $previous
+            $cleanupTest.UpgradeInstaller = $installer
           }
+          ./.github/scripts/check-windows-install.ps1 @cleanupTest -TestRegisteredUpgrade
           pnpm test
           pnpm --filter sing-ui build
           pnpm build:webui

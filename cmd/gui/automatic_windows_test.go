@@ -62,7 +62,7 @@ func TestFollowDefaultRoutesRecoversWithoutRepeatingSameRoute(t *testing.T) {
 	}, func(wake chan struct{}) (func(), error) {
 		registered <- wake
 		return func() { close(unregistered) }, nil
-	}, nil, nil, false, func(ready bool) bool {
+	}, nil, nil, false, func(ready bool, _ func() bool) bool {
 		attempts <- ready
 		return ready && route.Load() == 2
 	})
@@ -84,7 +84,7 @@ func TestFollowDefaultRoutesRecoversWithoutRepeatingSameRoute(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("route listener was not registered")
 	}
-	for _, want := range []uint64{0, 0, 1, 1, 2} {
+	for _, want := range []uint64{0, 1, 1, 2} {
 		switch want {
 		case 1, 2:
 			route.Store(want)
@@ -130,7 +130,7 @@ func TestManualStopCancelsRouteWaitAndBlocksWake(t *testing.T) {
 		func(chan struct{}) (func(), error) {
 			close(registered)
 			return func() { close(unregistered) }, nil
-		}, nil, nil, false, func(bool) bool { return false })
+		}, nil, nil, false, func(bool, func() bool) bool { return false })
 	select {
 	case <-registered:
 	case <-time.After(5 * time.Second):
@@ -181,7 +181,7 @@ func TestConnectivityChangeRetriesSamePhysicalRoute(t *testing.T) {
 		}, func(events chan struct{}) (func(), error) {
 			listener <- events
 			return func() {}, nil
-		}, nil, true, func(ready bool) bool {
+		}, nil, true, func(ready bool, _ func() bool) bool {
 			if !ready {
 				return false
 			}
@@ -212,7 +212,7 @@ func TestAutomaticRecoveryUsesTheSelectedMode(t *testing.T) {
 		finished       bool
 	}{
 		{"smart", "networkUnverified", 1, 0, false},
-		{"smart", "standby", 1, 0, true},
+		{"smart", "standby", 1, 0, false},
 		{"smart", "", 1, 1, true},
 		{"always", "networkUnverified", 0, 1, true},
 	} {
@@ -226,14 +226,14 @@ func TestAutomaticRecoveryUsesTheSelectedMode(t *testing.T) {
 			b.state.Active, b.coreVersion, b.state.AutoConnect = "test", "1.14.8", tc.mode
 			b.pausedAt = winservice.UptimeMillis()
 			probes, starts := 0, 0
-			finished := b.tryAutomaticConnection(b.context, true, func(context.Context) string {
+			finished := b.tryAutomaticConnection(b.context, true, func() bool { return true }, func(context.Context) string {
 				probes++
 				return tc.decision
 			}, func(context.Context, string) error {
 				starts++
 				return nil
 			})
-			if probes != tc.probes || starts != tc.starts || finished != tc.finished || (b.pausedAt == 0) != tc.finished {
+			if probes != tc.probes || starts != tc.starts || finished != tc.finished || (b.pausedAt == 0) != (tc.finished || tc.decision == "standby") {
 				t.Fatalf("probes=%d, starts=%d, finished=%v, pausedAt=%d", probes, starts, finished, b.pausedAt)
 			}
 		})
@@ -256,5 +256,114 @@ func TestRecoveryRequiresPriorPauseAndPowerResume(t *testing.T) {
 	b.startAutomaticConnection(false)
 	if b.cancelAutomatic != nil {
 		t.Fatal("sleep-paused kernel may only recover after a newer wake")
+	}
+}
+
+func TestSmartStandbyRechecksAndDiscardsStaleStart(t *testing.T) {
+	b, err := newBackend(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.cancel()
+	b.state.Profiles = []Profile{{ID: "p"}}
+	b.state.Active, b.coreVersion, b.state.AutoConnect = "p", "1.14.8", "smart"
+	ctx, cancel := context.WithTimeout(b.context, 3*time.Second)
+	defer cancel()
+	b.cancelAutomatic = cancel
+	b.automaticWake = make(chan struct{}, 1)
+	var routeEvents, connectivity chan struct{}
+	var probes, starts int
+	route := uint64(1)
+	followDefaultRoutes(ctx, time.Millisecond, func() (map[defaultRoute]struct{}, error) {
+		return map[defaultRoute]struct{}{{LUID: route}: {}}, nil
+	}, func(events chan struct{}) (func(), error) {
+		routeEvents = events
+		return func() {}, nil
+	}, func(events chan struct{}) (func(), error) {
+		connectivity = events
+		return func() {}, nil
+	}, b.automaticWake, false, func(ready bool, current func() bool) bool {
+		done := b.tryAutomaticConnection(ctx, ready, current, func(context.Context) string {
+			probes++
+			switch probes {
+			case 1, 3:
+				return "standby"
+			case 2:
+				route++
+				routeEvents <- struct{}{}
+			case 4:
+				connectivity <- struct{}{}
+			}
+			return ""
+		}, func(context.Context, string) error {
+			starts++
+			return nil
+		})
+		if probes == 1 || probes == 3 {
+			if b.status != "standby" || done {
+				t.Fatal("standby ended monitoring")
+			}
+			if probes == 1 {
+				b.suspendAutomaticConnection()
+				b.resumeAutomaticConnection()
+			} else {
+				connectivity <- struct{}{}
+			}
+		}
+		return done
+	})
+	if probes != 5 || starts != 1 || ctx.Err() != nil {
+		t.Fatalf("probes=%d starts=%d err=%v", probes, starts, ctx.Err())
+	}
+}
+
+func TestStandbyProfileAndPolicyChanges(t *testing.T) {
+	b, err := newBackend(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.cancel()
+	b.state.Profiles = []Profile{{ID: "p"}}
+	b.state.Active, b.state.AutoConnect, b.status = "p", "smart", "standby"
+	ctx, cancel := context.WithCancel(b.context)
+	defer cancel()
+	b.cancelAutomatic = cancel
+	if _, err := b.Execute(Command{Kind: "selectProfile", ID: "p"}); err != nil {
+		t.Fatal(err)
+	}
+	if ctx.Err() != nil || b.status != "standby" {
+		t.Fatal("editing canceled standby")
+	}
+	off := "off"
+	if _, err := b.Execute(Command{Kind: "saveSettings", Settings: desktopSettings{AutoConnect: &off}}); err != nil {
+		t.Fatal(err)
+	}
+	if ctx.Err() == nil || b.status == "standby" || b.cancelAutomatic != nil {
+		t.Fatal("disabling smart mode retained standby")
+	}
+}
+
+func TestManualStopDuringSmartProbe(t *testing.T) {
+	b, err := newBackend(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.cancel()
+	b.state.Profiles = []Profile{{ID: "p"}}
+	b.state.Active, b.state.AutoConnect, b.coreVersion = "p", "smart", "1.14.8"
+	ctx, cancel := context.WithCancel(b.context)
+	defer cancel()
+	b.cancelAutomatic = cancel
+	done := b.tryAutomaticConnection(ctx, true, func() bool { return true }, func(context.Context) string {
+		if _, err := b.Execute(Command{Kind: "stop"}); err != nil {
+			t.Fatal(err)
+		}
+		return ""
+	}, func(context.Context, string) error {
+		t.Fatal("started after manual stop")
+		return nil
+	})
+	if !done || !b.autoStopped || ctx.Err() == nil {
+		t.Fatal("manual stop did not cancel detection")
 	}
 }

@@ -4,7 +4,6 @@ import { Button } from './Button'
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useLanguage } from './LanguageProvider'
 import { ProductDialog } from './ProductDialog'
-import { httpURL, renderChangelog } from './changelog'
 
 export type UpdateState = 'idle' | 'checking' | 'available' | 'updating' | 'success' | 'latest' | 'checkError' | 'installError'
 
@@ -17,18 +16,24 @@ export function UpdateProgress({ kind, progress }: { kind: 'program' | 'kernel';
 }
 
 export function useUpdatePrompt(version: string | undefined, blocked: boolean) {
-  const [open, setOpen] = useState(false)
+  const [shown, setShown] = useState<string>()
+  const open = Boolean(shown && shown === version)
+  const retry = useRef(false)
   const prompted = useRef(new Set<string>())
   const show = () => {
     if (version) prompted.current.add(version)
-    setOpen(true)
+    setShown(version)
   }
   useEffect(() => {
-    if (!version || blocked || open || prompted.current.has(version)) return
+    if (shown && shown !== version) setShown(undefined)
+    if (!version && !blocked) retry.current = false
+    if (!version || blocked || open || (!retry.current && prompted.current.has(version))) return
     const showWhenClear = () => {
-      if (document.hidden || prompted.current.has(version) || document.querySelector('[role="dialog"]:not([inert])')) return
+      if (document.hidden || document.querySelector('[role="dialog"]:not([inert])')) return
+      if (!retry.current && prompted.current.has(version)) return
+      retry.current = false
       prompted.current.add(version)
-      setOpen(true)
+      setShown(version)
     }
     const observer = new MutationObserver(showWhenClear)
     observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['inert', 'aria-modal'] })
@@ -38,8 +43,8 @@ export function useUpdatePrompt(version: string | undefined, blocked: boolean) {
       observer.disconnect()
       document.removeEventListener('visibilitychange', showWhenClear)
     }
-  }, [version, blocked, open])
-  return { open, setOpen, show }
+  }, [version, blocked, open, shown])
+  return { open, setOpen: (value: boolean) => setShown(value ? version : undefined), show, allowRetry: () => { retry.current = true } }
 }
 
 export function AppUpdateDialog({ open, onOpenChange, version, nextVersion, notes, disabled, onUpdate }: {
@@ -52,7 +57,14 @@ export function AppUpdateDialog({ open, onOpenChange, version, nextVersion, note
   onUpdate(): void
 }) {
   const { t } = useLanguage()
-  const changelog = useMemo(() => notes?.trim() ? renderChangelog(notes) : '', [notes])
+  const [renderer, setRenderer] = useState<typeof import('./changelog')>()
+  useEffect(() => {
+    if (open && notes?.trim() && !renderer) {
+      // An older tab can outlive the chunk on the server. Keep plain text usable.
+      void import('./changelog').then(setRenderer).catch(() => undefined)
+    }
+  }, [open, notes, renderer])
+  const changelog = useMemo(() => open && notes?.trim() ? renderer?.renderChangelog(notes) : '', [open, notes, renderer])
   return <ProductDialog open={open} onOpenChange={onOpenChange} title={t('Update Sing Man')} closeLabel={t('Close')}
     footer={<div className="update-dialog-actions">
       <Button appearance="secondary" onClick={() => onOpenChange(false)}>{t('Later')}</Button>
@@ -60,14 +72,14 @@ export function AppUpdateDialog({ open, onOpenChange, version, nextVersion, note
     </div>}>
     <p>{version} → {nextVersion}</p>
     <p>{t('Sing Man will restart after the update.')}</p>
-    {changelog ? <div key={nextVersion} className="update-release-notes" role="region" aria-label={t('Release notes')} tabIndex={0}>
-      <div className="markdown-body" dangerouslySetInnerHTML={{ __html: changelog }} onClick={event => {
+    {notes?.trim() ? <div key={nextVersion} className="update-release-notes" role="region" aria-label={t('Release notes')} tabIndex={0}>
+      {changelog ? <div className="markdown-body" dangerouslySetInnerHTML={{ __html: changelog }} onClick={event => {
         const link = (event.target as Element).closest('a')
         if (!link) return
         event.preventDefault()
-        const url = httpURL(link.getAttribute('href') ?? '')
+        const url = renderer?.httpURL(link.getAttribute('href') ?? '')
         if (url) window.open(url.href, '_blank', 'noopener,noreferrer')
-      }} />
+      }} /> : notes}
     </div> : <p>{t('Release notes unavailable')}</p>}
   </ProductDialog>
 }

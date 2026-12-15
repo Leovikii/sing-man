@@ -1,4 +1,4 @@
-param([string] $CertificateThumbprint)
+param([string] $CertificateThumbprint, [switch] $BuildCleanupTest)
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -41,7 +41,12 @@ try {
     }
     Push-Location $PSScriptRoot
     try {
-        & $nsisPath /INPUTCHARSET UTF8 "/DAPP_BINARY=$exe" "/DSERVICE_BINARY=$service" "/DINSTALLER_OUTPUT=$installer" "/DPRODUCT_VERSION=$version" "/DNUMERIC_VERSION=$numericVersion" installer.nsi
+        $defines = @("/DAPP_BINARY=$exe", "/DSERVICE_BINARY=$service", "/DPRODUCT_VERSION=$version", "/DNUMERIC_VERSION=$numericVersion")
+        & $nsisPath /INPUTCHARSET UTF8 @defines "/DINSTALLER_OUTPUT=$installer" installer.nsi
+        if ($BuildCleanupTest) {
+            $testInstaller = Join-Path $work 'locked-backups.exe'
+            & $nsisPath /INPUTCHARSET UTF8 @defines /DTEST_LOCK_BACKUPS "/DINSTALLER_OUTPUT=$testInstaller" installer.nsi
+        }
     } finally { Pop-Location }
     if ($CertificateThumbprint) {
         & $signTool sign /fd SHA256 /sha1 $CertificateThumbprint /tr http://timestamp.digicert.com /td SHA256 $installer

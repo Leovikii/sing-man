@@ -5,7 +5,8 @@ param(
     [switch]$TestInteractive,
     [switch]$TestRunningHandoff,
     [switch]$TestRegisteredUpgrade,
-    [switch]$TestUninstallFallback
+    [switch]$TestUninstallFallback,
+    [string]$CleanupTestInstaller
 )
 
 $ErrorActionPreference = 'Stop'
@@ -49,7 +50,7 @@ function Invoke-SetupProcess([string]$Exe, [string]$Arguments, [int]$ExpectedExi
     }
 }
 
-function Confirm-Installation {
+function Confirm-Installation([switch]$ExpectBackups) {
     $installedVersion = Get-ItemPropertyValue -LiteralPath $uninstallKey -Name DisplayVersion
     if ((Get-ItemPropertyValue -LiteralPath $uninstallKey -Name InstallLocation) -ne $installDir) {
         throw 'Setup did not use the protected installation location.'
@@ -57,8 +58,9 @@ function Confirm-Installation {
     Invoke-SetupProcess $app '--verify-install'
     if (Test-Path -LiteralPath "$uninstaller.new") { throw "Setup left $uninstaller.new." }
     foreach ($binary in @($app, $service)) {
-        foreach ($suffix in '.old', '.new') {
-            if (Test-Path -LiteralPath "$binary$suffix") { throw "Setup left $binary$suffix." }
+        if (Test-Path -LiteralPath "$binary.new") { throw "Setup left $binary.new." }
+        if ((Test-Path -LiteralPath "$binary.old" -PathType Leaf) -ne $ExpectBackups.IsPresent) {
+            throw "Unexpected backup state for $binary."
         }
         $versionInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo($binary)
         if ($versionInfo.ProductVersion -ne $installedVersion -or $versionInfo.ProductName -ne 'Sing Man') {
@@ -177,14 +179,34 @@ try {
     $alternate = Join-Path $qaRoot 'Alternate Folder'
     if ($TestRegisteredUpgrade) { Invoke-SetupProcess $next "/S /UPDATE /D=$alternate" 1 }
     $upgradeArgs = if ($TestRegisteredUpgrade -or $TestRunningHandoff -or $TestInteractive) { "/S /UPDATE /D=$installDir" } else { "/S /D=$alternate" }
-    Invoke-SetupProcess $next $upgradeArgs
-    if ($preceding -and !$preceding.WaitForExit(10000)) { throw 'Upgrade left the preceding GUI running.' }
     $hasDesktop = Get-Process -Name explorer -ErrorAction SilentlyContinue |
         Where-Object SessionId -eq (Get-Process -Id $PID).SessionId | Select-Object -First 1
+    if ($CleanupTestInstaller) {
+        $before = @{}
+        foreach ($binary in @($app, $service)) {
+            $before[$binary] = (Get-FileHash -LiteralPath $binary).Hash
+        }
+        Invoke-SetupProcess (Resolve-Path -LiteralPath $CleanupTestInstaller).Path $upgradeArgs
+        if ($TestRegisteredUpgrade -and $hasDesktop) { Confirm-GUI }
+        $committedVersion = Confirm-Installation -ExpectBackups
+        foreach ($binary in @($app, $service)) {
+            if ((Get-FileHash -LiteralPath "$binary.old").Hash -ne $before[$binary]) {
+                throw "Setup did not retain the preceding $binary."
+            }
+        }
+        if ($UpgradeInstaller -and $committedVersion -eq $initialVersion) {
+            throw 'Locked backups prevented the new version from being registered.'
+        }
+    }
+    Invoke-SetupProcess $next $upgradeArgs
+    if ($preceding -and !$preceding.WaitForExit(10000)) { throw 'Upgrade left the preceding GUI running.' }
     if ($TestRunningHandoff -or $TestInteractive -or ($TestRegisteredUpgrade -and $hasDesktop)) { Confirm-GUI }
     elseif ($TestRegisteredUpgrade) { Write-Output 'No interactive Explorer in this session. Skipped GUI launch integrity check.' }
     if (Test-Path -LiteralPath $alternate) { throw 'Setup used an alternate path.' }
     $nextVersion = Confirm-Installation
+    if ($CleanupTestInstaller -and $committedVersion -ne $nextVersion) {
+        throw 'Deferred cleanup changed the installed version.'
+    }
     if ($UpgradeInstaller -and $nextVersion -eq $initialVersion) { throw 'Upgrade did not change the version.' }
     if ((Get-Content -LiteralPath $profile -Raw).Trim() -ne 'fixture' -or
         (Get-Content -LiteralPath $coreMarker -Raw).Trim() -ne 'kernel-data-fixture') {

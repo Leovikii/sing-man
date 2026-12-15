@@ -82,15 +82,24 @@ func (b *Backend) saveUpdateOptions(input Command) (State, string, error) {
 	return next, currentCore, nil
 }
 
+func (input Command) confirmedUpdate(resolved string, missingCore bool) bool {
+	if input.Kind != "installUpdate" || resolved == "" {
+		return false
+	}
+	if input.ExpectedVersion == "" {
+		return input.Target == "core" && missingCore
+	}
+	return resolved == input.ExpectedVersion
+}
+
 func (b *Backend) update(ctx context.Context, input Command, next State, currentCore string) error {
-	install := input.Kind == "installUpdate"
 	work, err := os.MkdirTemp(b.dir, "update-")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(work)
 	if input.Target == "app" {
-		return b.updateApp(ctx, work, install, next.AppPreview)
+		return b.updateApp(ctx, work, input, next.AppPreview)
 	}
 	client, err := corefetch.New(corefetch.Options{Platform: "windows", Arch: "amd64", Direct: next.Direct, Preview: next.Preview})
 	if err != nil {
@@ -101,7 +110,7 @@ func (b *Backend) update(ctx context.Context, input Command, next State, current
 	if err != nil {
 		return err
 	}
-	if !install {
+	if !input.confirmedUpdate(asset.Version, currentCore == "") {
 		status := "available"
 		if currentCore != "" && corefetch.Compare(asset.Version, currentCore) <= 0 {
 			status = "latest"
@@ -226,7 +235,8 @@ func (b *Backend) checkAppInBackground() {
 	}
 }
 
-func (b *Backend) updateApp(ctx context.Context, work string, install, preview bool) error {
+func (b *Backend) updateApp(ctx context.Context, work string, input Command, preview bool) error {
+	install := input.Kind == "installUpdate" && input.ExpectedVersion != ""
 	release, err := fetchWindowsRelease(ctx, work, preview)
 	if errors.Is(err, apprelease.ErrOlderRelease) && !install {
 		b.setUpdate("app", "latest", version, "", 0)
@@ -239,7 +249,7 @@ func (b *Backend) updateApp(ctx context.Context, work string, install, preview b
 		b.setUpdate("app", "latest", release.Version, "", 0)
 		return nil
 	}
-	if !install {
+	if !input.confirmedUpdate(release.Version, false) {
 		b.setUpdate("app", "available", release.Version, release.Notes, 0)
 		return nil
 	}

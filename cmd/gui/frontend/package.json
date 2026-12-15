@@ -1,6 +1,6 @@
 {
   "name": "sing-man-gui",
-  "version": "0.1.0-rc.1",
+  "version": "0.1.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -8,15 +8,15 @@
     "build": "pnpm check && vite build"
   },
   "dependencies": {
-    "react": "19.3.0",
-    "react-dom": "19.3.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
     "sing-ui": "workspace:*"
   },
   "devDependencies": {
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
-    "@vitejs/plugin-react": "6.1.1",
+    "@vitejs/plugin-react": "6.3.1",
     "typescript": "5.9.3",
-    "vite": "8.3.0"
+    "vite": "8.3.3"
   }
 }
