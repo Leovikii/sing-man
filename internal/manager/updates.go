@@ -389,6 +389,11 @@ func startUpdate(target, version string, preview, direct *bool) error {
 		return errors.New("check for an application update first")
 	}
 	if target == "core" {
+		// A failed download can leave an old version in the status file.
+		// Only a checked release or an explicit target pins the next job.
+		if version == "" && current.State != "available" {
+			current.Version = ""
+		}
 		nextDirect, nextPreview := current.Direct, current.Preview
 		if direct != nil {
 			nextDirect = *direct
@@ -479,9 +484,7 @@ func RunUpdate(ctx context.Context, target, id, appVersion string) error {
 		if err == nil {
 			if !canInstallCore(core) {
 				err = errors.New("installed sing-box version could not be verified")
-			} else if core.Version == "" {
-				job.Version = ""
-			} else if job.Version == "" {
+			} else if core.Version != "" && job.Version == "" {
 				var release corefetch.Asset
 				release, err = coreLatest(ctx, job.Direct, job.Preview)
 				job.Version = release.Version

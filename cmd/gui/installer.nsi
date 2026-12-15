@@ -38,6 +38,8 @@ LangString WebViewFailed ${LANG_ENGLISH} "WebView2 could not be installed. Check
 LangString WebViewFailed ${LANG_SIMPCHINESE} "无法安装 WebView2。请检查网络连接后重试。"
 LangString FailedUpdate ${LANG_ENGLISH} "Sing Man could not be installed. Close Sing Man and try again."
 LangString FailedUpdate ${LANG_SIMPCHINESE} "无法安装 Sing Man。请退出 Sing Man 后重试。"
+LangString CleanupDeferred ${LANG_ENGLISH} "Installation complete. Busy backup files will be removed on the next upgrade or uninstall."
+LangString CleanupDeferred ${LANG_SIMPCHINESE} "安装已完成。被占用的备份文件将在下次升级或卸载时清理。"
 LangString LaunchFailed ${LANG_ENGLISH} "Sing Man is installed but could not open. Retry now or open Sing Man from Start."
 LangString LaunchFailed ${LANG_SIMPCHINESE} "Sing Man 已安装，但未能启动。请重试，或从开始菜单打开 Sing Man。"
 LangString UninstallTitle ${LANG_ENGLISH} "Uninstall Sing Man"
@@ -209,6 +211,11 @@ activate:
   WriteRegStr HKLM "${UNINSTALL_KEY}" "DisplayVersion" "$PriorVersion"
   Goto rollback
 committed:
+!ifdef TEST_LOCK_BACKUPS
+  ; CI only. Hold both old binaries until cleanup finishes, without racing Rename.
+  FileOpen $8 "$INSTDIR\sing-man.exe.old" r
+  FileOpen $9 "$INSTDIR\sing-man-service.exe.old" r
+!endif
   StrCpy $2 20
 cleanup_backups:
   Delete "$INSTDIR\sing-man.exe.old"
@@ -217,10 +224,17 @@ cleanup_backups:
   IfFileExists "$INSTDIR\sing-man-service.exe.old" cleanup_busy cleanup_done
 cleanup_busy:
   IntOp $2 $2 - 1
-  IntCmp $2 0 failed failed
+  IntCmp $2 0 cleanup_deferred cleanup_deferred
   Sleep 200
   Goto cleanup_backups
+cleanup_deferred:
+  DetailPrint "$(CleanupDeferred)"
+  ClearErrors
 cleanup_done:
+!ifdef TEST_LOCK_BACKUPS
+  FileClose $8
+  FileClose $9
+!endif
   StrCmp $Updating "1" launch
   IfSilent finished
 launch:

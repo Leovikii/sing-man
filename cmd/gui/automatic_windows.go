@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"log"
 	"maps"
 	"time"
 
@@ -19,14 +20,40 @@ func followDefaultRoutes(ctx context.Context, delay time.Duration, snapshot func
 	var checked, wasReady bool
 	network := make(chan struct{}, 1)
 	wake := make(chan struct{}, 1)
-	if unwatch, err := watch(wake); err == nil {
-		defer unwatch()
-	}
-	if connectivity != nil {
-		if unwatch, err := connectivity(network); err == nil {
-			defer unwatch()
+	var stops []func()
+	var retry <-chan time.Time
+	var retries int
+	register := func() bool {
+		retry = nil
+		before := len(stops)
+		for _, source := range []struct {
+			name   string
+			start  *func(chan struct{}) (func(), error)
+			events chan struct{}
+		}{{"routes", &watch, wake}, {"connectivity", &connectivity, network}} {
+			if *source.start == nil {
+				continue
+			}
+			stop, err := (*source.start)(source.events)
+			if err != nil {
+				log.Printf("watch %s: %v", source.name, err)
+				continue
+			}
+			stops = append(stops, stop)
+			*source.start = nil
 		}
+		if (watch != nil || connectivity != nil) && retries < 4 {
+			retry = time.After(time.Second << retries)
+			retries++
+		}
+		return len(stops) > before
 	}
+	register()
+	defer func() {
+		for _, stop := range stops {
+			stop()
+		}
+	}()
 	try := func(force bool) bool {
 		if ctx.Err() != nil {
 			return true
@@ -68,6 +95,12 @@ func followDefaultRoutes(ctx context.Context, delay time.Duration, snapshot func
 			select {
 			case <-ctx.Done():
 				return
+			case <-retry:
+				// Recheck changes missed before registration succeeded.
+				if !register() {
+					continue
+				}
+				force = true
 			case <-wake:
 			case <-network:
 				force = true
@@ -86,6 +119,10 @@ func followDefaultRoutes(ctx context.Context, delay time.Duration, snapshot func
 			select {
 			case <-ctx.Done():
 				return
+			case <-retry:
+				if register() {
+					force = true
+				}
 			case <-wake:
 				timer.Reset(delay)
 			case <-network:

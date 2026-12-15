@@ -6,6 +6,9 @@ export function useHost(client: FrontendHost) {
   const [pending, setPending] = useState<HostCommand | null>(null)
   const [unavailable, setUnavailable] = useState(false)
   const [notice, setNotice] = useState<HostNotice | null>(null)
+  const [noticeProfile, setNoticeProfile] = useState<string>()
+  const lastTray = useRef(0)
+  const retryAfter = useRef(0)
   const reading = useRef<AbortController | null>(null)
   const writing = useRef<{ controller: AbortController; command: HostCommand; result?: Promise<boolean> } | null>(null)
   const refreshQueued = useRef(false)
@@ -23,27 +26,47 @@ export function useHost(client: FrontendHost) {
       if (!request.signal.aborted) {
         setSnapshot(next)
         setUnavailable(false)
+        retryAfter.current = 0
       }
     } catch {
-      if (!request.signal.aborted && !refreshQueued.current) setUnavailable(true)
+      if (!request.signal.aborted) {
+        setUnavailable(true)
+        refreshQueued.current = false
+        retryAfter.current = Date.now() + 5000
+      }
     } finally {
       if (reading.current === request) {
         reading.current = null
         if (refreshQueued.current) {
           refreshQueued.current = false
-          void refresh()
+          if (!document.hidden) void refresh()
         }
       }
     }
   }, [client])
 
   useEffect(() => {
+    const tray = snapshot.trayNotice
+    if (!tray || document.hidden || !client.acknowledgeTrayNotice) return
+    if (tray.id > lastTray.current) {
+      lastTray.current = tray.id
+      setNoticeProfile(undefined)
+      setNotice(tray)
+    }
+    void client.acknowledgeTrayNotice(tray.id).catch(() => undefined)
+  }, [client, snapshot.trayNotice])
+
+  useEffect(() => {
     setPending(null)
     setNotice(null)
+    setNoticeProfile(undefined)
+    lastTray.current = 0
+    retryAfter.current = 0
     void refresh()
     const visibleRefresh = () => { if (!document.hidden) void refresh() }
-    const unsubscribe = client.subscribe?.(visibleRefresh)
-    const timer = unsubscribe ? undefined : window.setInterval(visibleRefresh, 15000)
+    const poll = () => { if (Date.now() >= retryAfter.current) visibleRefresh() }
+    const unsubscribe = client.subscribe?.(poll)
+    const timer = unsubscribe ? undefined : window.setInterval(poll, 15000)
     document.addEventListener('visibilitychange', visibleRefresh)
     window.addEventListener('online', visibleRefresh)
     return () => {
@@ -72,12 +95,14 @@ export function useHost(client: FrontendHost) {
     writing.current = request
     setPending(command)
     setNotice(null)
+    setNoticeProfile(command.kind === 'update' ? command.id : undefined)
     request.result = (async () => {
       try {
         const next = await client.execute(command, controller.signal)
         if (controller.signal.aborted) return false
         setSnapshot(next)
         setUnavailable(false)
+        retryAfter.current = 0
         setNotice(next.notice ?? null)
         return next.notice?.intent !== 'error'
       } catch (error) {
@@ -100,5 +125,11 @@ export function useHost(client: FrontendHost) {
     return request.result
   }, [client, refresh])
 
-  return { snapshot, status: unavailable ? 'unavailable' as const : snapshot.status, pending, notice, setNotice, execute }
+  const reportNotice = useCallback((value: HostNotice | null) => {
+    setNoticeProfile(undefined)
+    setNotice(value)
+  }, [])
+
+  return { snapshot, status: unavailable ? 'unavailable' as const : snapshot.status, pending, notice, noticeProfile,
+    setNotice: reportNotice, execute }
 }

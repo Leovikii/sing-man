@@ -272,6 +272,7 @@ func main() {
 				if problem != "" {
 					backend.mu.Lock()
 					backend.trayError = problem
+					backend.traySequence++
 					backend.mu.Unlock()
 					show()
 				}

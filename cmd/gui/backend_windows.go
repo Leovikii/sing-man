@@ -72,18 +72,19 @@ type desktopSettings struct {
 }
 
 type Command struct {
-	Kind        string          `json:"kind"`
-	ID          string          `json:"id"`
-	Name        string          `json:"name"`
-	Address     string          `json:"address"`
-	Content     string          `json:"content"`
-	RequestID   string          `json:"requestId"`
-	Value       string          `json:"value"`
-	Target      string          `json:"target"`
-	Enabled     bool            `json:"enabled"`
-	CoreDirect  *bool           `json:"coreDirect"`
-	CorePreview *bool           `json:"corePreview"`
-	Settings    desktopSettings `json:"settings"`
+	ExpectedVersion string          `json:"expectedVersion"`
+	Kind            string          `json:"kind"`
+	ID              string          `json:"id"`
+	Name            string          `json:"name"`
+	Address         string          `json:"address"`
+	Content         string          `json:"content"`
+	RequestID       string          `json:"requestId"`
+	Value           string          `json:"value"`
+	Target          string          `json:"target"`
+	Enabled         bool            `json:"enabled"`
+	CoreDirect      *bool           `json:"coreDirect"`
+	CorePreview     *bool           `json:"corePreview"`
+	Settings        desktopSettings `json:"settings"`
 }
 
 type Backend struct {
@@ -103,6 +104,7 @@ type Backend struct {
 	coreVersion        string
 	status             string
 	trayError          string
+	traySequence       uint64
 	logs               []map[string]any
 	logSequence        uint64
 	updates            map[string]map[string]any
@@ -445,8 +447,7 @@ func (b *Backend) Snapshot() map[string]any {
 		"configOverrides": b.state.Overrides,
 	}
 	if b.trayError != "" {
-		result["notice"] = map[string]any{"intent": "error", "message": map[string]string{"text": b.trayError}}
-		b.trayError = ""
+		result["trayNotice"] = map[string]any{"id": b.traySequence, "intent": "error", "message": map[string]string{"text": b.trayError}}
 	}
 	if configured {
 		if b.state.Overrides {
@@ -499,6 +500,14 @@ func (b *Backend) notify() {
 func (b *Backend) notifyFrontend() {
 	if b.app != nil && b.dashboardVisible.Load() {
 		b.app.Event.Emit("sing-man:snapshot")
+	}
+}
+
+func (b *Backend) AcknowledgeTrayNotice(id uint64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if id == b.traySequence {
+		b.trayError = ""
 	}
 }
 
