@@ -1,20 +1,47 @@
 # 0.1.0 正式版验收台账
 
-`0.1.0` · 2026-12-15 启动开发 · **0/2 已验收**
+`0.1.0` · 2026-12-15 启动开发 · **0/3 已验收**
 
 [开发方案](V0_1_0_PLAN.md) · [开发规范](DEVELOPMENT.md) · [RC 1 结项台账](https://github.com/Leovikii/sing-man/blob/4355e2dc413a6c73b31136bf1e2a7ff913509c6d/docs/RC_1_PROGRESS.md)
 
 | 优先级 | 编号 | 任务 | 状态 | 结项依据 |
 | --- | --- | --- | --- | --- |
-| P0 | V010-W1 | Windows 智能自动连接探测修复与优化 | 待开发 | 2026-12-15 已在当前双栈网络实测确认根因：`clients3.google.com/generate_204` 经 IPv6 直连返回 `204` 导致误入 `standby`。待实施修复、单测回归与实机验收。 |
+| P0 | V010-W1 | Windows 智能自动连接探测修复与优化 | 已实现，部分验收 | 分阶段超时与待机监听已通过自动化回归。透明代理实测有 1 次超时误判，待补直连 WLAN 及物理睡眠验收。 |
+| P0 | V010-U1 | 停核、更新配置、启动后控制面板无法关闭 | 部分修复，待实机验收 | 已修复入口提示框拦截首次 Esc。Edge 模拟 WebUI 回归通过，鼠标无法关闭仍待复现。 |
 | P0 | V010-R1 | 0.1.0 三平台正式发行验收 | 待开始 | 待完成 `0.1.0-rc.1` → `0.1.0` 升级（停签旧 `.manifest.sig`）、全新安装、卸载及正式渠道签名与元数据复核。 |
 
-## 2026-12-15 问题核实记录
+## 2026-12-15 控制面板与网络排查
+
+- **控制面板，待实机复核**。在 Edge 模拟 WebUI 停核、更新档案、启动内核，在启动期间重新打开面板并将鼠标停留在入口。提示框在捕获阶段拦截 Esc，导致首次按键只关闭提示框。[共享入口](../ui/src/ui/ServiceShell.tsx) 已处理该按键。[浏览器回归](../cmd/cli/tests/toolbar.cjs) 覆盖仪表盘重新加载后按一次 Esc、再次点击入口和点击仪表盘。尚未复现鼠标点击也无法关闭的现象，需在实际使用的宿主上核对。
+- **代理速度**。WRT 绑定 PPPoE 接口进行三轮探测，其中一轮使用 1380 字节负载。国内对照地址共 56 次全部成功，代理服务器 IPv4 丢失 7/56，IPv6 丢失 11/56。服务器 443 端口已建立连接的一次采样中，双栈 TCP 重传字节均约占发送字节的 16%。优先排查两端之间的公网路径。现有数据无法定位具体丢包跳点，也未验证其他节点的路径。
+
+## 2026-12-15 智能连接实现与验收
+
+- [探测](../cmd/gui/startup_windows.go) 使用 Google 主站。建连预算 1.5 秒，成功建连或复用连接后单次请求上限 3 秒，基线各 1.5 秒，含重试共 4 秒。海外失败且任一基线成功即取消其余请求。
+- [待机恢复](../cmd/gui/automatic_windows.go) 保留事件监听。换网、连通性变化和唤醒后合并事件重测，丢弃过期决策。手动停止、禁用智能模式及移除最后一个档案时释放监听。
+- Windows 开发规范列出的 8 个 Go 包和 `go vet ./cmd/gui` 通过。[探测计时](../cmd/gui/startup_windows_test.go) 与[待机专项](../cmd/gui/automatic_windows_test.go) 新增用例连续通过 50 轮，覆盖建连失败、慢握手、复用、全局超时、提前取消、换网、同路由事件、唤醒及手动停止。计时用例使用虚拟时钟。
+- 双栈以太网经 WRT 透明代理，8 轮真实探测中 7 次待机（1.069–2.014 秒），其中 2 次在 1.5 秒后成功。另 1 次至 3 秒未完成 TLS 握手，基线通过后判为启动，存在弱网误启动风险。未实际启动内核。
+- 单独在临时后端注册 Windows 路由和连通性监听。首次探测和模拟唤醒后的探测分别用时 2.017 秒和 1.915 秒，均进入待机。计时不含唤醒后 1.25 秒的事件合并等待。
+- 待验收项包括受限直连 WLAN 上的实际冷启动与内核启动、物理睡眠唤醒及真实门户网络。当前环境经 WRT 转发，未切换用户网络或触发系统睡眠。
+
+## 2026-12-15 RC 1 问题核实记录
 
 - **现象**：启用智能自动连接（`smart`）时，Windows 客户端在当前国内网络下误判网络状态并进入 `standby`（智能待机）。
-- **代码定位**：[startup_windows.go](../cmd/gui/startup_windows.go#L29-L35) 与 [startup_windows.go](../cmd/gui/startup_windows.go#L74-L76) 仅在 `probes[0]`（`https://clients3.google.com/generate_204`）返回 `204` 时输出 `"standby"`；[automatic_windows.go](../cmd/gui/automatic_windows.go#L259-L266) 据此置为智能待机并停止自动连接。
+- **RC 1 代码定位**。[旧探测](https://github.com/Leovikii/sing-man/blob/4355e2dc413a6c73b31136bf1e2a7ff913509c6d/cmd/gui/startup_windows.go) 在 `clients3.google.com` 返回 `204` 时判为待机。
 - **实测证据**（中国电信双栈 `WLAN`，绕过 `tun0` 绑定物理源 IP）：
   - AliDNS（`dns.alidns.com`）：`clients3.google.com` 未被污染（`142.251.150–157.14`、`2001:4860:4826–482d:e00::`）；`www.google.com` 正常污染（`157.240.7.20`、`2001::1`）。
   - 物理网卡 IPv4 直连 `https://clients3.google.com/generate_204` 超时；物理网卡 IPv6 直连返回 `HTTP/1.1 204 No Content`。
   - 物理网卡 IPv6 直连 `https://www.google.com/generate_204` 超时；经代理访问返回 `HTTP/1.1 204 No Content`。
-- **方案结论**：保留 HTTPS `204` 探针策略，将 `probes[0]` 换为 `https://www.google.com/generate_204`，并同步优化 `connectionRound` 的失败短路等待与海外探针超时，详见 [V010-W1](V0_1_0_PLAN.md#v010-w1-windows-智能自动连接探测修复与优化)。
+
+## 2026-12-15 智能连接复核
+
+Windows 双栈以太网经 WRT 透明代理。使用临时 Go 测试调用现有 `smartConnection` 与替换探针的 `detectConnection`，仅采集决策，不执行启动。每组 6 轮，表中为返回待机的次数，其余均判为启动。
+
+| 单次请求上限 | clients3.google.com | www.google.com | www.youtube.com |
+| --- | --- | --- | --- |
+| 1.5 秒 | 1/6 | 2/6 | 4/6 |
+| 3 秒 | 未测 | 6/6 | 6/6 |
+
+- 两组分时采样，第二组临时放宽了整个 HTTP 客户端超时。Google 主站成功耗时 1.092–2.903 秒，其中 4 次超过 1.5 秒。原定 1–1.2 秒上限会漏掉这组中的 5 次成功响应。样本仅代表当时网络，不能替代直连 WLAN、冷启动和唤醒验收。
+- [RC 1 待机逻辑](https://github.com/Leovikii/sing-man/blob/4355e2dc413a6c73b31136bf1e2a7ff913509c6d/cmd/gui/automatic_windows.go) 清空恢复标记并结束监听，同时 `automaticAllowed` 排除待机状态。换网或唤醒后不会自动重新判断。
+- [V010-W1](V0_1_0_PLAN.md#v010-w1-windows-智能自动连接探测修复与优化) 已确定分阶段超时与待机恢复策略。

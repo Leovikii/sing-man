@@ -42,7 +42,7 @@ Go 按档案原文判定可用项，剔除逻辑规则中针对 `direct` / Windo
 
 Windows 使用 [Wails v3.1.0 正式版](https://github.com/wailsapp/wails/releases/tag/v3.1.0)，Go 最低版本为 1.26。真实内核测试需在隔离安装中先经 GUI 下载官方内核，关闭 GUI 后设置 `SING_MAN_TEST_INSTALLED_SERVICE=1` 运行。涉及服务生命周期的改动须在物理机验证系统代理恢复与睡眠唤醒；稳态服务私有工作集目标 ≤ 10 MB、空闲 CPU 接近 0%、无周期性定时器唤醒。
 
-GUI 日志页记录 Sing Man 事件，sing-box 日志由 Dashboard 提供。启用自动连接时，服务在内核运行期间按需监听物理默认路由与电源事件。停核后由 GUI 监听恢复条件，`smart` 还监听连通性变化，恢复完成即释放监听。手动停止取消本次恢复，直到下一次手动启动或重启成功后才重新启用策略。
+GUI 日志页记录 Sing Man 事件，sing-box 日志由 Dashboard 提供。启用自动连接时，服务在内核运行期间按需监听物理默认路由与电源事件。停核后由 GUI 监听恢复条件，`smart` 还监听连通性变化，智能待机保留事件监听，换网或唤醒时重新检测。启动成功、手动停止或关闭自动连接后释放 GUI 监听。手动停止取消本次恢复，直到下一次手动启动或重启成功后才重新启用策略。
 
 ```powershell
 pnpm install --frozen-lockfile

@@ -184,10 +184,13 @@ async function checkVersionRows(browser) {
     } else if (state === 'idle') {
       snapshot.updates.core = { ...update, error: 'Old client release notes' }
       snapshot.status = 'running'
+      snapshot.activeProfileId = 'qa'
+      snapshot.profiles = [{ id: 'qa', name: 'QA', address: 'https://example.test/qa' }]
       snapshot.dashboard = { state: 'ready', url: '/ui/', managed: true }
       await page.route('http://sing-man-panel.test/**', route => route.fulfill({ contentType: 'text/html', body: '<h1>Panel fixture</h1>' }))
     }
     let checks = 0
+    const start = Promise.withResolvers()
     await page.route('http://sing-man.test/**', async route => {
       const pathname = new URL(route.request().url()).pathname
       const replies = {
@@ -198,6 +201,17 @@ async function checkVersionRows(browser) {
       if (pathname === '/api/v1/commands') {
         const command = route.request().postDataJSON()
         if (command.background) return route.fulfill({ json: { refresh: false } })
+        if (command.kind === 'stop') {
+          snapshot.status = 'stopped'
+          snapshot.dashboard = { state: 'disabled' }
+        }
+        if (command.kind === 'update') snapshot.updatedAt = new Date().toISOString()
+        if (command.kind === 'start') {
+          await start.promise
+          snapshot.status = 'running'
+          snapshot.dashboard = { state: 'ready', url: '/ui/', managed: true }
+        }
+        if (['stop', 'update', 'start'].includes(command.kind)) return route.fulfill({ json: snapshot })
         return route.fulfill({ json: { ...snapshot, notice: { intent: 'success', message: { text: `Fixture notification ${++checks}` } } } })
       }
       if (pathname === '/api/v1/dashboard') {
@@ -252,6 +266,32 @@ async function checkVersionRows(browser) {
       assert.equal(await panel.evaluate((element, before) => element === before, original), true)
       assert.equal(grants, 1)
       console.log('PASS dashboard connects by POST and the iframe survives settings navigation')
+      const power = page.getByRole('switch', { name: 'sing-box service' })
+      const trigger = page.getByRole('button', { name: 'Control panel', exact: true })
+      const controls = page.getByRole('dialog', { name: 'Control panel' })
+      await power.click()
+      await panel.waitFor({ state: 'detached' })
+      await trigger.click()
+      await controls.getByRole('button', { name: 'Update profile' }).click()
+      await power.click()
+      await controls.waitFor({ state: 'hidden' })
+      await trigger.click()
+      await controls.waitFor()
+      await page.getByRole('tooltip', { name: 'Control panel' }).waitFor()
+      start.resolve()
+      await panel.contentFrame().getByText('Panel fixture').waitFor()
+      await page.keyboard.press('Escape')
+      await controls.waitFor({ state: 'hidden' })
+      assert.equal(await trigger.evaluate(el => el === document.activeElement), true)
+      await trigger.click()
+      await controls.waitFor()
+      await trigger.click()
+      await controls.waitFor({ state: 'hidden' })
+      await trigger.click()
+      await controls.waitFor()
+      await panel.contentFrame().getByText('Panel fixture').click()
+      await controls.waitFor({ state: 'hidden' })
+      console.log('PASS control panel dismisses after stop, profile update and start')
     }
     if (state === 'available') {
       const later = page.getByRole('button', { name: 'Later', exact: true })

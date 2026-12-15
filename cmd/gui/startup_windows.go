@@ -6,10 +6,16 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"strings"
 	"time"
 
 	"github.com/Leovikii/sing-man/internal/winservice"
+)
+
+const (
+	connectBudget = 1500 * time.Millisecond
+	directBudget  = 3 * time.Second
 )
 
 type connectionProbe struct {
@@ -22,16 +28,41 @@ func smartConnection(ctx context.Context) string {
 	if winservice.HasCaptivePortal() {
 		return "networkUnverified"
 	}
-	transport := &http.Transport{}
+	// Transport may finish a dial after the originating request is canceled.
+	dialer := &net.Dialer{Timeout: connectBudget}
+	transport := &http.Transport{DialContext: dialer.DialContext, TLSHandshakeTimeout: directBudget}
 	defer transport.CloseIdleConnections()
-	client := &http.Client{Transport: transport, Timeout: 1500 * time.Millisecond,
+	client := &http.Client{Transport: transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	probes := [3]connectionProbe{
-		{"https://clients3.google.com/generate_204", http.StatusNoContent, ""},
+		{"https://www.google.com/generate_204", http.StatusNoContent, ""},
 		{"http://www.msftconnecttest.com/connecttest.txt", http.StatusOK, "Microsoft Connect Test"},
 		{"https://www.apple.com/library/test/success.html", http.StatusOK, "<body>success</body>"},
 	}
 	return detectConnection(ctx, client, probes)
+}
+
+// GotConn alone is too late for HTTPS: the TLS handshake can still be in progress.
+func probeContext(parent context.Context, direct bool) (context.Context, context.CancelFunc) {
+	if !direct {
+		return context.WithTimeout(parent, connectBudget)
+	}
+	limit, stop := context.WithTimeout(parent, directBudget)
+	ctx, cancel := context.WithCancelCause(limit)
+	timer := time.AfterFunc(connectBudget, func() { cancel(context.DeadlineExceeded) })
+	trace := &httptrace.ClientTrace{
+		ConnectDone: func(network, _ string, err error) {
+			if err == nil && strings.HasPrefix(network, "tcp") {
+				timer.Stop()
+			}
+		},
+		GotConn: func(httptrace.GotConnInfo) { timer.Stop() },
+	}
+	return httptrace.WithClientTrace(ctx, trace), func() {
+		timer.Stop()
+		cancel(nil)
+		stop()
+	}
 }
 
 func detectConnection(parent context.Context, client *http.Client, probes [3]connectionProbe) string {
@@ -61,26 +92,36 @@ func connectionRound(ctx context.Context, client *http.Client, probes [3]connect
 	results := make(chan result, len(probes))
 	for index, probe := range probes {
 		go func() {
-			verified, timeout, unexpected := probe.check(ctx, client)
+			request, stop := probeContext(ctx, index == 0)
+			defer stop()
+			verified, timeout, unexpected := probe.check(request, client)
+			timeout = timeout || errors.Is(context.Cause(request), context.DeadlineExceeded)
 			results <- result{index, verified, timeout, unexpected}
 		}()
 	}
-	var baseline, timeout, unexpected bool
+	var directFailed, baseline, timeout, unexpected bool
 	for range probes {
 		select {
 		case <-ctx.Done():
 			return "networkTimeout"
 		case result := <-results:
-			if result.index == 0 && result.verified {
-				return "standby"
+			if ctx.Err() != nil {
+				return "networkTimeout"
 			}
-			baseline = baseline || result.verified
+			if result.index == 0 {
+				if result.verified {
+					return "standby"
+				}
+				directFailed = true
+			} else if result.verified {
+				baseline = true
+			}
+			if directFailed && baseline {
+				return ""
+			}
 			timeout = timeout || result.timeout
 			unexpected = unexpected || result.unexpected
 		}
-	}
-	if baseline {
-		return ""
 	}
 	if timeout && !unexpected {
 		return "networkTimeout"

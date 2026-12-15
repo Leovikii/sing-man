@@ -299,7 +299,13 @@ export function ServiceControls({ running, busy, powerBusy = busy, pendingMode, 
   const shownRunning = quickChangePending ? runningBeforeChange.current : running
   const trigger = (
     <IconButton ref={gear} appearance="subtle" className="service-tool" icon={<DocumentSettings16Regular />} label={t('Control panel')}
-      aria-expanded={visible} />
+      aria-expanded={visible} onKeyDown={event => {
+        // The trigger tooltip can consume Escape in the document capture phase.
+        if (!narrow && visible && event.key === 'Escape') {
+          event.preventDefault()
+          setOpen(false)
+        }
+      }} />
   )
   const updateDescription = updateAvailable ? titleId + '-update' : undefined
   const updateDot = updateAvailable && <span className="service-update-dot" aria-hidden="true" />

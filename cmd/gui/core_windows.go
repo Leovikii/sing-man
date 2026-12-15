@@ -214,7 +214,11 @@ func (b *Backend) applyState(ctx context.Context, previous, next State, running 
 	}
 	b.mu.Lock()
 	b.state = next
-	if !running || !configured {
+	if !configured {
+		b.cancelAutomaticLocked()
+		b.pausedAt = 0
+	}
+	if !configured || !running && b.cancelAutomatic == nil {
 		b.status = ""
 	}
 	b.mu.Unlock()

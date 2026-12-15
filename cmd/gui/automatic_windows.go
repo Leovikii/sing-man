@@ -14,10 +14,14 @@ const resumeRecoveryWindow = 30 * time.Second
 type defaultRoute = winservice.DefaultRoute
 
 func followDefaultRoutes(ctx context.Context, delay time.Duration, snapshot func() (map[defaultRoute]struct{}, error),
-	watch, connectivity func(chan struct{}) (func(), error), resume <-chan struct{}, settleFirst bool, attempt func(bool) bool) {
+	watch, connectivity func(chan struct{}) (func(), error), resume <-chan struct{}, settleFirst bool, attempt func(bool, func() bool) bool) {
 	var previous map[defaultRoute]struct{}
 	var checked, wasReady bool
 	network := make(chan struct{}, 1)
+	wake := make(chan struct{}, 1)
+	if unwatch, err := watch(wake); err == nil {
+		defer unwatch()
+	}
 	if connectivity != nil {
 		if unwatch, err := connectivity(network); err == nil {
 			defer unwatch()
@@ -33,15 +37,21 @@ func followDefaultRoutes(ctx context.Context, delay time.Duration, snapshot func
 			return false
 		}
 		checked, wasReady, previous = true, ready, routes
-		return attempt(ready)
-	}
-	if !settleFirst && try(false) {
-		return
-	}
-	wake := make(chan struct{}, 1)
-	unwatch, err := watch(wake)
-	if err == nil {
-		defer unwatch()
+		// Leave pending notifications queued for the settle loop. Interface
+		// notifications alone need not mean the default route changed.
+		return attempt(ready, func() bool {
+			if len(network) != 0 || len(resume) != 0 {
+				return false
+			}
+			if len(wake) != 0 {
+				now, err := snapshot()
+				if err != nil || !maps.Equal(routes, now) {
+					checked = false
+					return false
+				}
+			}
+			return true
+		})
 	}
 	if !settleFirst && try(false) {
 		return
@@ -132,7 +142,7 @@ func (b *Backend) automaticAllowed() bool {
 	_, configured := b.state.active()
 	return !b.autoStopped && configured && b.coreVersion != "" &&
 		(b.state.AutoConnect == "smart" || b.state.AutoConnect == "always") &&
-		b.status != "recoveryFailed" && b.status != "standby"
+		b.status != "recoveryFailed"
 }
 
 func (b *Backend) setAutoPause(ctx context.Context, call func(context.Context, winservice.Request) (winservice.Response, error), mode string, started bool) error {
@@ -190,8 +200,8 @@ func (b *Backend) startAutomaticConnection(cold bool) {
 		defer b.automaticRouteMu.Unlock()
 		if ctx.Err() == nil {
 			followDefaultRoutes(ctx, routeSettleDelay, winservice.ReadDefaultRoutes, winservice.WatchDefaultRoutes,
-				connectivity, wake, !cold, func(ready bool) bool {
-					return b.tryAutomaticConnection(ctx, ready, smartConnection, b.coreAction)
+				connectivity, wake, !cold, func(ready bool, current func() bool) bool {
+					return b.tryAutomaticConnection(ctx, ready, current, smartConnection, b.coreAction)
 				})
 		}
 	}()
@@ -217,7 +227,7 @@ func (b *Backend) checkServiceCore(ctx context.Context, client *winservice.Clien
 	}
 }
 
-func (b *Backend) tryAutomaticConnection(ctx context.Context, ready bool,
+func (b *Backend) tryAutomaticConnection(ctx context.Context, ready bool, current func() bool,
 	probe func(context.Context) string, action func(context.Context, string) error) bool {
 	b.mu.Lock()
 	if ctx.Err() != nil || !b.automaticAllowed() || b.core != nil {
@@ -247,6 +257,9 @@ func (b *Backend) tryAutomaticConnection(ctx context.Context, ready bool,
 	}
 	b.action.Lock()
 	defer b.action.Unlock()
+	if ctx.Err() == nil && !current() {
+		return false
+	}
 	b.mu.Lock()
 	if ctx.Err() != nil || !b.automaticAllowed() || b.core != nil || b.state.AutoConnect != mode {
 		b.mu.Unlock()
@@ -263,7 +276,7 @@ func (b *Backend) tryAutomaticConnection(ctx context.Context, ready bool,
 	b.mu.Unlock()
 	if decision != "" {
 		b.notify()
-		return decision == "standby"
+		return false
 	}
 	start, cancel := context.WithTimeout(ctx, 40*time.Second)
 	defer cancel()
