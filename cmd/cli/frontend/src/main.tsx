@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { Checkbox, Field, Input, Spinner, type InputProps } from '@fluentui/react-components'
 import { Button, PasswordVisibilityButton } from 'sing-ui/button'
 import { translate, useDisplayLanguage } from 'sing-ui/language'
-import { FrontendApp } from 'sing-ui'
+import { FrontendApp, SettingsMotion } from 'sing-ui'
 import { AppearanceProvider } from 'sing-ui/appearance'
 import { useSystemDark } from 'sing-ui/preferences'
 import { authenticate, getIdentity, makeHost } from './client'
@@ -18,25 +18,14 @@ function PasswordInput({ showLabel, hideLabel, ...props }: InputProps & { showLa
   } />
 }
 
+type Identity = Awaited<ReturnType<typeof getIdentity>>
+
 function BrowserEntry() {
-  const [identity, setIdentity] = useState<Awaited<ReturnType<typeof getIdentity>>>()
-  const [password, setPassword] = useState('')
-  const [username, setUsername] = useState('')
-  const [confirmation, setConfirmation] = useState('')
-  const [remember, setRemember] = useState(true)
+  const [identity, setIdentity] = useState<Identity>()
+  const [reset, setReset] = useState(false)
   const [loading, setLoading] = useState(true)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState(false)
   const identityRequest = useRef<AbortController>(null)
-  const client = useMemo(() => identity?.authenticated ? makeHost(identity) : undefined, [identity])
-  const locale = useDisplayLanguage('system')
-  const systemDark = useSystemDark()
-  const t = (message: string) => translate(locale, message)
-  const passwordLabels = { showLabel: t('Show password'), hideLabel: t('Hide password') }
-  const setup = identity?.setupRequired === true
-  const shortPassword = setup && password !== '' && [...password].length < 4
-  const mismatch = confirmation !== '' && confirmation !== password
-  const canSubmit = !busy && Boolean(username.trim() && password) && (!setup || (!shortPassword && confirmation === password))
+  const client = useMemo(() => identity?.authenticated ? makeHost(identity, () => setReset(true)) : undefined, [identity])
   const refreshIdentity = useCallback(() => {
     identityRequest.current?.abort()
     const current = new AbortController()
@@ -51,13 +40,43 @@ function BrowserEntry() {
     })
   }, [])
   useEffect(() => {
+    if (reset) return
     refreshIdentity()
     window.addEventListener('sing-man-sign-out', refreshIdentity)
     return () => {
       identityRequest.current?.abort()
       window.removeEventListener('sing-man-sign-out', refreshIdentity)
     }
-  }, [refreshIdentity])
+  }, [refreshIdentity, reset])
+
+  return <SettingsMotion visible key={client && !reset ? 'app' : 'sign-in'}>
+    {client && !reset ? <div className="server-signed-in"><FrontendApp client={client} /></div>
+      : <div className="server-entry"><SignIn {...{ identity, reset, loading, refreshIdentity, setIdentity }} /></div>}
+  </SettingsMotion>
+}
+
+function SignIn({ identity, loading, reset, refreshIdentity, setIdentity }: {
+  identity?: Identity
+  loading: boolean
+  reset: boolean
+  refreshIdentity(): void
+  setIdentity(value: Identity): void
+}) {
+  const [password, setPassword] = useState('')
+  const [username, setUsername] = useState('')
+  const [confirmation, setConfirmation] = useState('')
+  const [remember, setRemember] = useState(true)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState(false)
+  const locale = useDisplayLanguage('system')
+  const systemDark = useSystemDark()
+  const t = (message: string) => translate(locale, message)
+  const passwordLabels = { showLabel: t('Show password'), hideLabel: t('Hide password') }
+  const setup = identity?.setupRequired === true
+  const shortPassword = setup && password !== '' && [...password].length < 4
+  const mismatch = confirmation !== '' && confirmation !== password
+  const canSubmit = !busy && Boolean(username.trim() && password) && (!setup || (!shortPassword && confirmation === password))
+
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -74,7 +93,6 @@ function BrowserEntry() {
     finally { setBusy(false) }
   }
 
-  if (client) return <div className="server-signed-in"><FrontendApp client={client} /></div>
   return <AppearanceProvider mode="system" systemDark={systemDark} scheme="blue">
     <main className="server-sign-in" lang={locale}>
       <section className="settings-card server-sign-in-card" aria-labelledby="server-sign-in-title">
@@ -82,7 +100,7 @@ function BrowserEntry() {
           <img src={logo} width={24} height={24} alt="" />
           <h1 id="server-sign-in-title">{setup ? t('Set up administrator credentials') : 'Sing Man'}</h1>
         </header>
-        {loading ? <Spinner label={t('Connecting…')} /> : !identity
+        {reset ? <p role="status">{t('WebUI stopped')}</p> : loading ? <Spinner label={t('Connecting…')} /> : !identity
           ? <div className="server-sign-in-form"><p role="alert">{t('Check your connection.')}</p>
             <Button className="server-sign-in-action" appearance="primary" onClick={refreshIdentity}>{t('Retry')}</Button></div>
           :

@@ -20,7 +20,6 @@ const checked = async <T,>(signal: AbortSignal, request: () => Promise<T>) => {
 
 const client: FrontendHost = {
   platform: 'windows',
-  acceptsLocalProfile: true,
   appVersion: await call<string>('Version'),
   preferences: {
     read: () => call('Preferences'),
@@ -30,7 +29,9 @@ const client: FrontendHost = {
   acknowledgeTrayNotice: id => call('AcknowledgeTrayNotice', id),
   execute: (command, signal) => checked(signal, () => call('Execute', command)),
   connectDashboard: () => call('DashboardURL'),
-  readConfiguration: (id, signal) => checked(signal, () => call('Configuration', id ?? '')),
+  openDirectory: kind => call('OpenDirectory', kind),
+  previewDraft: (input, signal) => checked(signal, () => call('PreviewDraft', input)),
+  readConfiguration: (id, signal, preview = false) => checked(signal, () => call('Configuration', id, preview)),
   loopbackExemptions: {
     read: () => call('UWPApps'),
     save: changes => call('SetUWPExemptions', changes),
@@ -54,6 +55,8 @@ const client: FrontendHost = {
     minimize: () => call('Minimize'),
     close: () => call('CloseWindow'),
     onNativeClose: listener => runtime.Events.On('sing-man:window-close-request', listener),
+    onQuitRequest: listener => runtime.Events.On('sing-man:quit-request', listener),
+    hideEditor: () => call('HideEditor'),
     onCloseRequest: listener => runtime.Events.On('sing-man:close', listener),
     resolveClose: quit => call('ResolveClose', quit),
   },

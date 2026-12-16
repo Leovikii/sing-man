@@ -28,6 +28,7 @@ staging=$(mktemp -d)
 trap 'rm -rf "$staging"' EXIT
 cd "$root"
 pnpm --filter sing-man-server build
+node ui/compress.mjs cmd/cli/assets/dist/assets
 cp ui/preferences.defaults.json cmd/cli/assets/dist/
 GOOS=linux GOARCH=amd64 GOAMD64=v1 CGO_ENABLED=0 go build \
     -trimpath -ldflags="-s -w -X main.version=$version" -o "$staging/sing-man" ./cmd/cli

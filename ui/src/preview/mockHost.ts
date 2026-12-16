@@ -18,7 +18,7 @@ function wait(milliseconds: number, signal: AbortSignal) {
 
 export function createMockHost(configuration: ConfigurationFixture, scenario: Scenario): FrontendHost {
   const openwrt = configuration === 'openwrt'
-  let availableProfiles: HostProfile[] = profiles.map(name => ({ id: name, name, address: `https://example.net/${name.toLowerCase()}.json` }))
+  let availableProfiles: HostProfile[] = profiles.map(name => ({ id: name, name, source: 'subscription', address: `https://example.net/${name.toLowerCase()}.json` }))
   let model = createPreview(configuration, scenario)
   let settings: SettingsModel = openwrt ? { autostart: true, startupDelay: true } : {}
   let appearance = defaultPreferences
@@ -26,6 +26,7 @@ export function createMockHost(configuration: ConfigurationFixture, scenario: Sc
   let runningWithOverride = overrideInbounds
   const updatedAt = scenario === 'config-missing' ? null : new Date(Date.now() - 120 * 60_000).toISOString()
   const profileDownloaded = new Map(availableProfiles.map(({ id }) => [id, updatedAt]))
+  const originals = new Map<string, string>()
   const allPorts = new Map<string, boolean>()
   const logLevels = new Map<string, string>()
   let overridesEnabled = true
@@ -43,7 +44,7 @@ export function createMockHost(configuration: ConfigurationFixture, scenario: Sc
     configOverrides: openwrt && profileDownloaded.get(model.profile) ? overridesEnabled : undefined,
     portOverride: openwrt && overridesEnabled && profileDownloaded.get(model.profile) ? model.mode === 'all' : undefined,
     logLevelOverride: openwrt && overridesEnabled && profileDownloaded.get(model.profile) ? logLevels.get(model.profile) ?? '' : undefined,
-    activeProfileId: model.profile || null, profiles: availableProfiles, settings,
+    activeProfileId: model.profile || null, profiles: availableProfiles.map(p => ({ ...p, updatedAt: profileDownloaded.get(p.id) ?? undefined })), settings,
     inboundOverride: { editable: !openwrt, enabled: overrideInbounds, restartRequired: model.status === 'running' && runningWithOverride !== overrideInbounds },
     updatedAt: profileDownloaded.get(model.profile) ?? null,
     dashboard: { state: 'browserOnly' }, canManageProfiles: true,
@@ -78,27 +79,29 @@ export function createMockHost(configuration: ConfigurationFixture, scenario: Sc
         if (!availableProfiles.some(profile => profile.id === command.id)) throw new HostError('configurationInvalid')
         activateProfile(command.id)
       } else if (command.kind === 'saveProfile') {
-        const address = configAddress(command.address)
+        const { source, content } = command
+        const address = source === 'local' ? undefined : configAddress(command.address)?.href
         const name = command.name.trim()
-        if (!address || !name) throw new HostError('configurationInvalid')
-        if (command.id === null) {
-          const id = command.requestId ?? crypto.randomUUID()
-          const existing = availableProfiles.find(profile => profile.id === id)
-          if (existing) {
-            if (existing.name === name && existing.address === address.href) return snapshot()
-            throw new HostError('configurationInvalid')
-          }
-          availableProfiles = [...availableProfiles, { id, name, address: address.href }]
-          profileDownloaded.set(id, openwrt ? new Date().toISOString() : null)
-          if (!model.profile) activateProfile(id)
-        } else {
-          if (!availableProfiles.some(item => item.id === command.id)) throw new HostError('configurationInvalid')
-          availableProfiles = availableProfiles.map(item => item.id === command.id ? { ...item, name, address: address.href } : item)
+        const id = command.id ?? command.requestId ?? crypto.randomUUID()
+        const old = availableProfiles.find(item => item.id === id)
+        if (command.expectedRevision !== undefined && command.expectedRevision !== (profileDownloaded.get(id) ?? '')) {
+          return { ...snapshot(), notice: { intent: 'error', message: { text: 'configuration changed outside Sing Man' } } }
         }
+        if (!name || (command.id && !old) || (source === 'local' ? !content && !originals.has(id) : !address)) throw new HostError('configurationInvalid')
+        if (old && !command.id && (old.name !== name || old.address !== address || old.source !== source)) throw new HostError('configurationInvalid')
+        const next = { id, name, address, source }
+        if (content) {
+          JSON.parse(content)
+          originals.set(id, content)
+        } else if (source !== 'local') originals.delete(id)
+        if (!old || address !== old.address || source !== old.source || content) profileDownloaded.set(id, new Date().toISOString())
+        if (availableProfiles.length === 0) activateProfile(id)
+        availableProfiles = old ? availableProfiles.map(item => item.id === id ? next : item) : [...availableProfiles, next]
       } else if (command.kind === 'removeProfile') {
         if (!availableProfiles.some(item => item.id === command.id)) throw new HostError('configurationInvalid')
         if (command.id === model.profile && model.status === 'running') throw new HostError('operationFailed')
         availableProfiles = availableProfiles.filter(item => item.id !== command.id)
+        originals.delete(command.id)
         profileDownloaded.delete(command.id)
         allPorts.delete(command.id)
         logLevels.delete(command.id)
@@ -114,28 +117,37 @@ export function createMockHost(configuration: ConfigurationFixture, scenario: Sc
       } else if (command.kind === 'setLogLevel') {
         if (!openwrt || !overridesEnabled || !profileDownloaded.get(model.profile)) throw new HostError('operationFailed')
         logLevels.set(model.profile, command.value)
-      } else if (command.kind === 'removeCore' || command.kind === 'setCoreDirect' || command.kind === 'setUpdatePreview' || command.kind === 'checkUpdate' || command.kind === 'installUpdate' || command.kind === 'setIPv6Override') {
+      } else if (command.kind === 'cleanDirectory' || command.kind === 'removeCore' || command.kind === 'setCoreDirect' || command.kind === 'setUpdatePreview' || command.kind === 'checkUpdate' || command.kind === 'installUpdate' || command.kind === 'setIPv6Override') {
         throw new HostError('operationFailed')
       } else {
         if (command.kind === 'mode' && openwrt && !overridesEnabled) throw new HostError('operationFailed')
         if (command.kind === 'mode' && !openwrt && !overrideInbounds) throw new HostError('operationFailed')
+        if (command.kind === 'update' && !availableProfiles.some(p => p.id === (command.id ?? model.profile) && p.source !== 'local')) throw new HostError('configurationInvalid')
         const time = new Date().toLocaleTimeString('en-GB')
         model = finishOperation(model, command, time)
         if (model.status === 'running' && (command.kind === 'start' || command.kind === 'restart')) runningWithOverride = overrideInbounds
         if (command.kind === 'mode' && openwrt) allPorts.set(model.profile, model.mode === 'all')
         if (command.kind === 'update' && model.notice?.intent !== 'error') {
-          profileDownloaded.set(model.profile, new Date().toISOString())
-          if (model.status === 'configMissing') model = { ...model, status: 'stopped' }
+          profileDownloaded.set(command.id ?? model.profile, new Date().toISOString())
+          if ((!command.id || command.id === model.profile) && model.status === 'configMissing') model = { ...model, status: 'stopped' }
         }
       }
       return snapshot()
     },
-    async readConfiguration(profileId, signal) {
+    async previewDraft(input, signal) {
+      await wait(130, signal)
+      const raw = input.source === 'local' ? input.content : previewConfiguration(configuration, model.profile).content
+      try { return { content: JSON.stringify(JSON.parse(raw ?? ''), null, 2) } }
+      catch { return { error: 'Invalid configuration' } }
+    },
+    async readConfiguration(profileId, signal, preview) {
       await wait(130, signal)
       if (!profileId || !profileDownloaded.get(profileId)) return null
       const profile = availableProfiles.find(item => item.id === profileId)
       if (!profile) return null
-      return { ...previewConfiguration(configuration, profileId), filename: `${profile.name.toLowerCase()}.json` }
+      const sample = previewConfiguration(configuration, profileId)
+      const content = originals.get(profileId) ?? sample.content
+      return preview ? { content: JSON.stringify(JSON.parse(content), null, 2) } : { revision: profileDownloaded.get(profileId) ?? undefined, content }
     },
   }
 }

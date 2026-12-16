@@ -22,4 +22,6 @@ wget -O install-sing-man.sh https://cdn.jsdelivr.net/gh/Leovikii/sing-man@main/s
 
 Choose **Install** for the latest stable release or **Install preview** for the newest eligible stable or preview version. Downloads connect directly to GitHub by default. In scripts, use `install --preview` to include preview versions and `--accelerate` to enable acceleration.
 
+Run `sing-man` to open the terminal UI. Use `sing-man -h` for the new `app`, `core`, `webui`, `config` and `override` commands.
+
 [Installation and setup](docs/SERVER.md)

@@ -8,26 +8,18 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/Leovikii/sing-man/cmd/cli/packaging"
 	"github.com/Leovikii/sing-man/internal/apprelease"
 	"github.com/Leovikii/sing-man/internal/platform"
-	"github.com/Leovikii/sing-man/internal/store"
 )
 
-const trustedReleaseKey = ConfigDir + "/release.pub"
+var trustedReleaseKey = ConfigDir + "/release.pub"
 
-// A Beta installation already verified the transition package with its old key.
-// Only migrate the exact shipped pin, never a locally supplied unrelated key.
 func releaseKey(path string) ([]byte, error) {
 	saved, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	if bytes.Equal(bytes.TrimSpace(saved), bytes.TrimSpace([]byte(packaging.ReleasePublicKey))) {
-		if err := store.Replace(path, apprelease.PublicKey); err != nil {
-			return nil, err
-		}
-	} else if !bytes.Equal(bytes.TrimSpace(saved), bytes.TrimSpace(apprelease.PublicKey)) {
+	if !bytes.Equal(bytes.TrimSpace(saved), bytes.TrimSpace(apprelease.PublicKey)) {
 		return nil, errors.New("installed release key differs from the application key")
 	}
 	return apprelease.PublicKey, nil

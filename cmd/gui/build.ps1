@@ -26,6 +26,7 @@ if ($CertificateThumbprint) {
 Push-Location $root
 try {
     pnpm build:gui
+    node ui/compress.mjs cmd/gui/frontend/dist/assets
     $env:GOOS = 'windows'
     $env:GOARCH = 'amd64'
     $env:CGO_ENABLED = '0'

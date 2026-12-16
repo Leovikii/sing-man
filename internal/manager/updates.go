@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/Leovikii/sing-man/internal/apprelease"
+	"github.com/Leovikii/sing-man/internal/configuration"
 	"github.com/Leovikii/sing-man/internal/corefetch"
 	"github.com/Leovikii/sing-man/internal/downloadprogress"
 	"github.com/Leovikii/sing-man/internal/platform"
@@ -44,11 +45,29 @@ func updatePath(target string) string {
 }
 
 func readUpdate(target string) updateState {
+	if target == "app" || target == "core" {
+		if cfg, err := configuration.ReadSettings(SettingsPath); err == nil {
+			return readUpdateWithSettings(target, &cfg)
+		}
+	}
+	return readUpdateWithSettings(target, nil)
+}
+
+func readUpdateWithSettings(target string, cfg *configuration.Settings) updateState {
 	update, err := store.Read[updateState](updatePath(target))
 	if err != nil {
-		return updateState{State: "idle"}
+		update = updateState{State: "idle"}
 	}
 	if target == "app" || target == "core" {
+		if cfg != nil && update.State != "updating" {
+			preview, direct := cfg.Updates.AppPreview, false
+			if target == "core" {
+				preview, direct = cfg.Updates.CorePreview, !cfg.Updates.Accelerate
+			}
+			if preview != update.Preview || direct != update.Direct {
+				return updateState{State: "idle", Preview: preview, Direct: direct}
+			}
+		}
 		return mergeDownloadProgress(progressPath(target), update)
 	}
 	return update
@@ -95,6 +114,27 @@ func writeDownloadProgress(path string, progress progressRecord) error {
 	return os.Rename(file.Name(), path)
 }
 
+func setUpdateOptions(target string, update updateState) error {
+	if target == "app" || target == "core" {
+		cfg, err := configuration.ReadSettings(SettingsPath)
+		if err != nil {
+			return err
+		}
+		previous := cfg.Updates
+		if target == "app" {
+			cfg.Updates.AppPreview = update.Preview
+		} else {
+			cfg.Updates.CorePreview, cfg.Updates.Accelerate = update.Preview, !update.Direct
+		}
+		if previous != cfg.Updates {
+			if err := store.WriteJSON(SettingsPath, cfg); err != nil {
+				return err
+			}
+		}
+	}
+	return setUpdate(target, update)
+}
+
 func setUpdate(target string, update updateState) error {
 	return store.WriteJSON(updatePath(target), update)
 }
@@ -109,7 +149,7 @@ func setCoreDirect(direct bool) error {
 	if current.Direct == direct {
 		return nil
 	}
-	return setUpdate("core", updateState{State: "idle", Direct: direct, Preview: current.Preview})
+	return setUpdateOptions("core", updateState{State: "idle", Direct: direct, Preview: current.Preview})
 }
 
 // Check before network I/O, then recheck under the mutation lock before commit.
@@ -160,7 +200,7 @@ func staleUpdate(job updateState) bool {
 
 func refreshQueuedUpdates() {
 	if !fileExists(corePending) && !fileExists(configTransaction) && !fileExists(appPending) &&
-		!staleUpdate(readUpdate("app")) && !staleUpdate(readUpdate("core")) && !staleUpdate(readUpdate("remove-core")) {
+		!staleUpdate(readUpdateWithSettings("app", nil)) && !staleUpdate(readUpdateWithSettings("core", nil)) && !staleUpdate(readUpdate("remove-core")) {
 		return
 	}
 	lock, err := Lock()
@@ -173,13 +213,13 @@ func refreshQueuedUpdates() {
 	}
 }
 
-func (m Manager) updates(core platform.Core, readable bool) map[string]updateState {
+func (m Manager) updates(core platform.Core, readable bool, cfg *configuration.Settings) map[string]updateState {
 	refreshQueuedUpdates()
 	updates := make(map[string]updateState)
 	if fileExists(trustedReleaseKey) {
-		updates["app"] = readUpdate("app")
+		updates["app"] = readUpdateWithSettings("app", cfg)
 	}
-	coreUpdate := readUpdate("core")
+	coreUpdate := readUpdateWithSettings("core", cfg)
 	if readable && canInstallCore(core) || oneOf(coreUpdate.State, "updating", "success", "installError") {
 		updates["core"] = coreUpdate
 	}
@@ -418,7 +458,7 @@ func launchUpdate(target string, current updateState) error {
 	current.ID = hex.EncodeToString(bytes[:])
 	current.State, current.Error, current.Progress = "updating", "", 0
 	current.QueuedAt = time.Now().Unix()
-	if err := setUpdate(target, current); err != nil {
+	if err := setUpdateOptions(target, current); err != nil {
 		return err
 	}
 	cmd := exec.Command(executable, "apply-update", target, current.ID)
@@ -567,7 +607,7 @@ func restoreNativeCore(ctx context.Context) error {
 	}
 	var removed bool
 	if origin.Path == core.Config {
-		removed, err = restoreCoreConfigOnUninstall(ctx, core, state, origin.Content)
+		removed, err = restoreCoreConfigOnUninstall(ctx, core, state, origin)
 		if err != nil {
 			return err
 		}
@@ -599,12 +639,13 @@ func restoreNativeCore(ctx context.Context) error {
 	return nil
 }
 
-func restoreCoreConfigOnUninstall(ctx context.Context, core platform.Core, state State, original []byte) (bool, error) {
+func restoreCoreConfigOnUninstall(ctx context.Context, core platform.Core, state State, origin coreOrigin) (bool, error) {
+	original := origin.Content
 	active, err := readConfig(core.Config)
 	if err != nil || bytes.Equal(active, original) {
 		return active == nil && original == nil, err
 	}
-	if configDigest(active) != state.Hash && !bytes.Equal(active, []byte(defaultCoreConfig)) {
+	if !(active == nil && state.needsConfiguration()) && configDigest(active) != state.Hash && !bytes.Equal(active, []byte(defaultCoreConfig)) {
 		return false, nil
 	}
 	if original == nil && core.Running {
@@ -615,7 +656,11 @@ func restoreCoreConfigOnUninstall(ctx context.Context, core platform.Core, state
 			return false, err
 		}
 	}
-	if err := restoreFile(core.Config, original); err != nil {
+	if original != nil {
+		if err := store.WriteOwned(core.Config, original, origin.Mode, origin.Group); err != nil {
+			return false, err
+		}
+	} else if err := restoreFile(core.Config, nil); err != nil {
 		return false, err
 	}
 	if original != nil && core.Running {
@@ -626,7 +671,7 @@ func restoreCoreConfigOnUninstall(ctx context.Context, core platform.Core, state
 			return platform.Wait(ctx, true)
 		}
 		if err := restart(ctx); err != nil {
-			if rollback := restoreFile(core.Config, active); rollback != nil {
+			if rollback := store.Write(core.Config, active, 0600); rollback != nil {
 				return false, errors.Join(err, rollback)
 			}
 			rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), 45*time.Second)

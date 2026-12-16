@@ -75,10 +75,8 @@ export function finishOperation(model: PreviewModel, operation: Operation, time:
       return report({ ...next, status: 'stopped' }, 'reconnected', 'INFO', time)
     case 'dashboard':
       return report(next, 'dashboardPreview', 'INFO', time)
-    case 'update': {
-      const message = openwrt ? (model.status === 'running' ? 'configApplied' : 'configStaged') : 'profileUpdated'
-      return report({ ...next, updated: true }, message, 'INFO', time)
-    }
+    case 'update':
+      return { ...next, updated: true }
     case 'mode': {
       const message = openwrt ? portMessages[operation.value as PortMode] : 'modeChanged'
       if (!message) return next

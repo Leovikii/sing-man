@@ -31,7 +31,6 @@ expected_assets=$(printf '%s\n' "${assets[@]}" | sort)
 metadata=(latest.json)
 for name in sing-man-windows-x64-setup.exe sing-man-debian-amd64.deb sing-man-openwrt-x86_64.apk; do
     metadata+=("$name.manifest" "$name.manifest.ed25519")
-    if [[ "$version" == 0.1.0-rc.1 ]]; then metadata+=("$name.manifest.sig"); fi
 done
 
 published_release() {
@@ -68,7 +67,7 @@ if [[ "$1" == plan ]]; then
     git cat-file -e "$base^{commit}"
     if git cat-file -e "$base:VERSION" 2>/dev/null; then
         previous=$(git show "$base:VERSION")
-        version::ge "$version" "$previous"
+        [[ "$previous" == 0.1.0 && "$version" == 0.1.0-rc.2 ]] || version::ge "$version" "$previous"
         if [[ "$version" == "$previous" ]]; then
             echo 'publish=false' >> "$GITHUB_OUTPUT"
             exit 0

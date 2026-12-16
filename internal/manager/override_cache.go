@@ -1,6 +1,10 @@
 package manager
 
-import "sync"
+import (
+	"sync"
+
+	"github.com/Leovikii/sing-man/internal/configuration"
+)
 
 // A handler shares one entry across reads. Never retain profile contents.
 type overrideCache struct {
@@ -9,15 +13,14 @@ type overrideCache struct {
 	ports, logs     bool
 }
 
-func (c *overrideCache) available(id string, raw []byte) (bool, bool) {
+func (c *overrideCache) available(id, digest string, raw []byte) (bool, bool) {
 	if c == nil {
-		return overrideAvailability(raw)
+		return configuration.LinuxOverrides(raw)
 	}
-	digest := configDigest(raw)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.profile != id || c.digest != digest {
-		c.ports, c.logs = overrideAvailability(raw)
+		c.ports, c.logs = configuration.LinuxOverrides(raw)
 		c.profile, c.digest = id, digest
 	}
 	return c.ports, c.logs

@@ -4,6 +4,15 @@ const http = require('node:http')
 const path = require('node:path')
 const { chromium } = require(path.resolve(process.argv[2]))
 
+async function serveAsset(route, file) {
+  const contentType = { '.js': 'text/javascript', '.css': 'text/css' }[path.extname(file)]
+  if (contentType && require('node:fs').existsSync(file + '.gz')) {
+    const body = require('node:zlib').gunzipSync(await fs.readFile(file + '.gz'))
+    return route.fulfill({ contentType, body })
+  }
+  return route.fulfill({ path: file })
+}
+
 async function checkFirstSetup(browser, origin) {
   const page = await browser.newPage({ locale: 'en-US', reducedMotion: 'reduce' })
   await page.goto(origin)
@@ -56,7 +65,7 @@ async function checkSetupErrors(browser) {
       setupRequired = true
       return route.fulfill({ status: 409 })
     }
-    return route.fulfill({ path: path.join(root, pathname === '/' ? 'index.html' : pathname.slice(1)) })
+    return serveAsset(route, path.join(root, pathname === '/' ? 'index.html' : pathname.slice(1)))
   })
   await page.goto('http://sing-man.test/')
   const username = page.getByRole('textbox', { name: 'Administrator username' })
@@ -114,7 +123,7 @@ async function checkSignInLayout(browser) {
         }
         return route.fulfill({ json: { authenticated: false, setupRequired, platform: 'Debian', version: '0.1.0-test.1' } })
       }
-      return route.fulfill({ path: path.join(root, pathname === '/' ? 'index.html' : pathname.slice(1)) })
+      return serveAsset(route, path.join(root, pathname === '/' ? 'index.html' : pathname.slice(1)))
     })
     await page.goto('http://sing-man.test/')
     const card = page.getByRole('region', { name: 'Sing Man' })
@@ -154,7 +163,7 @@ async function checkHostRecovery(browser) {
   await page.clock.install()
   const snapshot = {
     status: 'stopped', appVersion: '0.1.0', coreVersion: '1.14.7', activeProfileId: 'a',
-    profiles: [{ id: 'a', name: 'Home', address: 'https://example.test/a' }],
+    profiles: [{ id: 'a', name: 'Home', source: 'subscription', address: 'https://example.test/a' }, { id: 'b', name: 'Local', source: 'local' }],
     logs: [], settings: {}, dashboard: { state: 'disabled' }, canManageProfiles: true,
   }
   let stall = true
@@ -168,12 +177,18 @@ async function checkHostRecovery(browser) {
       if (stall) { requests.push(route); return }
       return reply(snapshot)
     }
+    if (url.endsWith('/configuration')) return reply({ revision: 'opened', content: '{}' })
     if (url.endsWith('/commands')) {
       const command = route.request().postDataJSON()
+      if (command.kind === 'selectProfile') {
+        snapshot.activeProfileId = command.id
+        return reply(snapshot)
+      }
+      if (command.kind === 'saveProfile') return reply({ ...snapshot, notice: { intent: 'error', message: { text: 'configuration changed outside Sing Man' } } })
       const text = command.kind === 'update' ? 'could not download the subscription' : 'service start failed'
       return reply({ ...snapshot, notice: { intent: 'error', message: { text } } })
     }
-    return route.fulfill({ path: path.resolve('cmd/cli/assets/dist', url === '/' ? 'index.html' : url.slice(1)) })
+    return serveAsset(route, path.resolve('cmd/cli/assets/dist', url === '/' ? 'index.html' : url.slice(1)))
   })
   const status = text => page.locator('.service-power-status').filter({ hasText: text }).waitFor()
   const button = name => page.getByRole('button', { name, exact: true })
@@ -202,7 +217,21 @@ async function checkHostRecovery(browser) {
   await page.locator('.fui-Toast').filter({ hasText: 'The operation failed' }).waitFor()
   await button('Control panel').click()
   assert.doesNotMatch(await page.locator('.service-sheet').innerText(), /Configuration update failed/)
+  await page.keyboard.press('Escape')
+  await button('Settings').click()
+  await page.locator('.profile-card').getByRole('combobox').click()
+  await page.getByRole('option', { name: 'Local', exact: true }).click()
+  await button('Edit profile').click()
+  const editor = page.getByRole('textbox', { name: 'JSON' })
+  await editor.fill('{"log":{}}')
+  const save = page.waitForRequest(request => request.url().endsWith('/commands') && request.postDataJSON().kind === 'saveProfile')
+  await button('Save').click()
+  assert.equal((await save).postDataJSON().expectedRevision, 'opened')
+  await page.getByText('Configuration changed. Reopen it.').waitFor()
+  assert.equal(await editor.inputValue(), '{"log":{}}')
+  await page.waitForFunction(() => document.activeElement?.tagName === 'TEXTAREA')
   await page.close()
+  console.log('PASS editor conflict preserves draft and focus')
   console.log('PASS queued snapshot failures, recovery and independent command feedback')
 }
 
@@ -215,24 +244,28 @@ async function checkWindowsHost(browser) {
       window.reads = 0
       window.acks = []
       window.trayId = 7
+      window.hostCalls = []
+      window.callbacks = {}
       export const Events = { On(name, fn) {
+        window.callbacks[name] = fn
         if (name === 'sing-man:snapshot') window.invalidate = fn
         return () => {}
       }}
       export const Call = { async ByName(method, id) {
+        window.hostCalls.push([method.split('.').pop(),id])
         switch (method.split('.').pop()) {
           case 'Preferences': return { themeMode: 'system', colorScheme: 'blue', language: 'en' }
           case 'Version': return '0.1.0'
           case 'AcknowledgeTrayNotice': window.acks.push(id); return
           case 'Snapshot':
             window.reads++
-            return { status: 'stopped', appVersion: '0.1.0', coreVersion: '1.14.7', logs: [], profiles: [],
-              settings: {}, dashboard: { state: 'disabled' },
+            return { status: 'stopped', appVersion: '0.1.0', coreVersion: '1.14.7', logs: [], profiles: [], canManageProfiles: true,
+              settings: { closeAction: 'ask' }, dashboard: { state: 'disabled' },
               trayNotice: { id: window.trayId, intent: 'error', message: { text: 'tray failure' } } }
         }
       }}
     ` })
-    return route.fulfill({ path: path.resolve('cmd/gui/frontend/dist', url === '/' ? 'index.html' : url.slice(1)) })
+    return serveAsset(route, path.resolve('cmd/gui/frontend/dist', url === '/' ? 'index.html' : url.slice(1)))
   })
   await page.goto('http://sing-man.test/')
   await page.locator('.fui-Toast').filter({ hasText: 'The operation failed' }).waitFor()
@@ -257,6 +290,24 @@ async function checkWindowsHost(browser) {
   await page.locator('.fui-Toast').filter({ hasText: 'The operation failed' }).waitFor()
   assert.ok(await reads() > initial + 2)
   assert.equal(await page.evaluate(() => window.acks.at(-1)), 8)
+  const button = name => page.getByRole('button', { name, exact: true })
+  await button('Settings').click()
+  await button('Add profile').click()
+  const draft = page.getByRole('textbox').first()
+  await draft.fill('Tray draft')
+  await page.evaluate(() => window.callbacks['sing-man:window-close-request']())
+  await button('Minimize to tray').click()
+  await page.waitForFunction(() => window.hostCalls.some(([name]) => name === 'HideEditor'))
+  assert.equal(await draft.inputValue(), 'Tray draft')
+  await page.evaluate(() => window.callbacks['sing-man:quit-request']())
+  await page.getByText('Unsaved changes', { exact: true }).waitFor()
+  await page.keyboard.press('Escape')
+  assert.equal(await draft.inputValue(), 'Tray draft')
+  await button('Cancel').click()
+  await page.locator('.configuration-dialog').waitFor({ state: 'detached' })
+  await page.evaluate(() => window.callbacks['sing-man:quit-request']())
+  await page.waitForFunction(() => window.hostCalls.some(([name, quit]) => name === 'ResolveClose' && quit))
+  console.log('PASS Windows close intent, tray draft, cancel quit and discard')
   await page.close()
   console.log('PASS Windows tray acknowledgement, deduplication, idle and hidden polling')
 }
@@ -281,7 +332,7 @@ async function checkVersionRows(browser) {
   ]
   for (const [state, labels, missingKernel, progress = 36] of cases) {
     const page = await browser.newPage({ viewport: { width: 1040, height: 720 }, locale: 'en-US' })
-    const update = { state, version: '9.9.9', progress, notes: '[Fixture release notes](https://example.test/notes)' }
+    const update = { state, version: '9.9.9', progress, notes: '[Fixture release notes](https://example.test/notes)\n\n[Unsafe](javascript:alert(1)) <img src=x onerror=alert(1)>' }
     const snapshot = {
       status: 'stopped', coreVersion: '1.14.7', appVersion: '0.1.0-test.1',
       profiles: [], logs: [], settings: {}, canManageProfiles: true, canRemoveCore: true, dashboard: { state: 'disabled' },
@@ -296,8 +347,10 @@ async function checkVersionRows(browser) {
     } else if (state === 'idle') {
       snapshot.updates.core = { ...update, error: 'Old client release notes' }
       snapshot.status = 'running'
+      snapshot.ipv6Override = true
+      snapshot.logs = Array.from({ length: 150 }, (_, i) => ({ level: 'INFO', time: '', message: { text: 'line ' + i } }))
       snapshot.activeProfileId = 'qa'
-      snapshot.profiles = [{ id: 'qa', name: 'QA', address: 'https://example.test/qa' }]
+      snapshot.profiles = [{ id: 'qa', name: 'QA', source: 'subscription', address: 'https://example.test/qa' }]
       snapshot.dashboard = { state: 'ready', url: '/ui/', managed: true }
       await page.route('http://sing-man-panel.test/**', route => route.fulfill({ contentType: 'text/html', body: '<h1>Panel fixture</h1>' }))
     }
@@ -344,7 +397,7 @@ async function checkVersionRows(browser) {
         return route.fulfill({ json: { url: 'http://sing-man-panel.test/ui/' } })
       }
       if (pathname in replies) return route.fulfill({ json: replies[pathname] })
-      return route.fulfill({ path: path.join(root, pathname === '/' ? 'index.html' : pathname.slice(1)) })
+      return serveAsset(route, path.join(root, pathname === '/' ? 'index.html' : pathname.slice(1)))
     })
     await page.goto('http://sing-man.test/')
     if (missingKernel && state !== 'updating') {
@@ -358,8 +411,14 @@ async function checkVersionRows(browser) {
       const original = await panel.elementHandle()
       await page.locator('.app-provider').evaluate(provider => { provider.dataset.nativeMica = 'windows' })
       await page.getByRole('button', { name: 'Settings', exact: true }).click()
+      await page.getByRole('switch', { name: 'IPv6' }).waitFor()
+      await page.waitForFunction(() => document.activeElement?.matches('.service-settings-content h3'))
       await page.getByRole('tab', { name: 'Logs', exact: true }).click()
       const log = page.locator('.full-log-content')
+      await log.evaluate(el => { el.scrollTop = 147; el.dispatchEvent(new Event('scroll')) })
+      await page.getByRole('tab', { name: 'Application', exact: true }).click()
+      await page.getByRole('tab', { name: 'Logs', exact: true }).click()
+      assert.equal(await log.evaluate(el => el.scrollTop), 147)
       assert.doesNotMatch(await log.innerText(), /Old client release notes/)
       assert.equal(await log.evaluate(el => getComputedStyle(el).userSelect), 'text')
       for (const selector of ['.winbox-title', '[role=tab]', '.service-settings-page h2', '.service-settings-actions button']) {
@@ -386,6 +445,7 @@ async function checkVersionRows(browser) {
       assert.ok(exit.during.length > 0, 'the settings layer stays mounted during its exit')
       assert.ok(exit.during.every(value => value === 'hidden'), 'the dashboard stays hidden during the exit')
       assert.equal(exit.after, 'visible')
+      await page.waitForFunction(() => document.activeElement?.ariaLabel === 'Settings')
       assert.equal(await panel.evaluate((element, before) => element === before, original), true)
       assert.equal(grants, 1)
       console.log('PASS dashboard connects by POST and the iframe survives settings navigation')
@@ -467,6 +527,8 @@ async function checkVersionRows(browser) {
       assert.equal(await releaseNotes.evaluate(el => getComputedStyle(el).userSelect), 'text')
       assert.equal(await releaseNotes.getAttribute('target'), '_blank')
       assert.equal(await releaseNotes.getAttribute('rel'), 'noopener noreferrer')
+      assert.equal(await page.locator('.markdown-body a').count(), 1)
+      assert.equal(await page.locator('.markdown-body img, .markdown-body [onerror]').count(), 0)
       await later.click()
     }
     await page.getByRole('button', { name: 'Settings', exact: true }).click()
@@ -537,6 +599,61 @@ async function checkFavicon(page) {
   assert.match(body, /<svg\b/)
 }
 
+async function checkProfiles(page) {
+  page.setDefaultTimeout(6000)
+  const button = name => page.getByRole('button', { name, exact: true })
+  const card = page.locator('.profile-card')
+  await card.getByRole('combobox').click()
+  await page.getByRole('option', { name: 'Travel', exact: true }).click()
+  await button('Preview configuration').click()
+  const dialog = page.locator('.configuration-dialog')
+  const preview = dialog.locator('textarea:visible')
+  assert.ok(await preview.evaluate(el => el.readOnly && JSON.parse(el.value)))
+  await dialog.getByRole('tab', { name: 'Edit' }).click()
+  const source = page.getByRole('combobox', { name: 'Source' })
+  const choose = async label => {
+    await source.click()
+    await page.getByRole('option', { name: label, exact: true }).click()
+  }
+  const url = page.getByLabel('Subscription URL')
+  const initial = await url.inputValue()
+  await choose('Remote nodes')
+  await url.fill('https://example.test/nodes')
+  await choose('Local configuration')
+  await page.getByRole('textbox', { name: 'JSON' }).fill('{"log":{}}')
+  await choose('Remote configuration')
+  assert.equal(await url.inputValue(), initial)
+  await choose('Remote nodes')
+  assert.equal(await url.inputValue(), 'https://example.test/nodes')
+  await choose('Local configuration')
+  const json = page.getByRole('textbox', { name: 'JSON' })
+  assert.equal(await json.inputValue(), '{"log":{}}')
+  await json.focus()
+  await page.keyboard.press('Escape')
+  await dialog.getByText('Unsaved changes', { exact: true }).waitFor()
+  await page.mouse.click(4, 4)
+  assert.equal(await page.getByRole('dialog').count(), 1)
+  assert.equal(await json.inputValue(), '{"log":{}}')
+  await json.fill('{')
+  await button('Save').click()
+  await page.getByText('Choose a valid JSON configuration up to 4 MiB').waitFor()
+  await json.fill('{"log":{}}')
+  await button('Save').click()
+  await dialog.waitFor({ state: 'detached' })
+  assert.equal(await card.getByRole('button', { name: 'Update profile' }).count(), 0)
+  await button('Edit profile').click()
+  await json.fill('{}')
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+  await dialog.waitFor({ state: 'detached' })
+  await button('Delete profile').click()
+  await button('Delete').click()
+  await dialog.waitFor({ state: 'detached' })
+  await card.getByRole('combobox').click()
+  assert.equal(await page.getByRole('option', { name: 'Travel', exact: true }).count(), 0)
+  await page.keyboard.press('Escape')
+  console.log('PASS direct selection, shared preview, drafts, invalid JSON, save, discard and delete')
+}
+
 async function main() {
   if (process.argv[3]) {
     const browser = await chromium.launch({ channel: process.platform === 'win32' ? 'msedge' : 'chromium', headless: true })
@@ -569,6 +686,7 @@ async function main() {
     await dialog.waitFor({ state: 'hidden' })
     await page.getByRole('button', { name: 'Settings', exact: true }).click()
     await page.getByRole('tab', { name: 'Configuration', exact: true }).waitFor()
+    await checkProfiles(page)
     await page.setViewportSize({ width: 320, height: 350 })
     await panel.waitFor()
     await page.getByRole('button', { name: 'Settings', exact: true }).waitFor()
@@ -595,7 +713,7 @@ async function main() {
     await desktop.route('http://sing-man-gui.test/**', route => {
       const pathname = new URL(route.request().url()).pathname
       if (route.request().resourceType() === 'script') return route.abort()
-      return route.fulfill({ path: path.join(guiDist, pathname === '/' ? 'index.html' : pathname.slice(1)) })
+      return serveAsset(route, path.join(guiDist, pathname === '/' ? 'index.html' : pathname.slice(1)))
     })
     await desktop.goto('http://sing-man-gui.test/')
     await checkFavicon(desktop)
@@ -613,7 +731,7 @@ async function main() {
       await toggle.press('Space')
       await settingsPage.getByRole('switch', { name: labels.ports, exact: true }).waitFor({ state: 'hidden' })
       assert.equal(await toggle.evaluate(element => element === document.activeElement), true)
-      for (const [width, height] of [[1040, 720], [640, 480], [400, 480], [320, 350]]) {
+      for (const [width, height] of [[1040, 720], [641, 480], [640, 480], [400, 480], [320, 350]]) {
         await settingsPage.setViewportSize({ width, height })
         for (const size of [100, 150]) {
           await settingsPage.evaluate(value => { document.documentElement.style.fontSize = `${value}%` }, size)
@@ -628,13 +746,13 @@ async function main() {
               switchWidth: element.getBoundingClientRect().width,
               trackWidth: track.getBoundingClientRect().width,
               rightGap: heading.getBoundingClientRect().right - element.getBoundingClientRect().right,
-              cardContainsOnlyHeading: heading === heading.parentElement.lastElementChild,
+              showsTarget: heading.parentElement.querySelector('.configuration-meta')?.textContent.includes('Home'),
             }
           })
           assert.equal(layout.titleLines, 1, `${labels.locale} at ${width}px, ${size}%`)
           assert.ok(layout.switchWidth >= 48 && layout.trackWidth === 40)
           assert.ok(Math.abs(layout.rightGap) < 1)
-          assert.equal(layout.cardContainsOnlyHeading, true)
+          assert.ok(!layout.showsTarget)
         }
       }
       await toggle.press('Space')
@@ -645,6 +763,7 @@ async function main() {
     await checkSetupErrors(browser)
     await checkSignInLayout(browser)
     await checkHostRecovery(browser)
+    await require('./profile-copy.cjs')(browser, serveAsset)
     await checkWindowsHost(browser)
     await checkVersionRows(browser)
   } finally {

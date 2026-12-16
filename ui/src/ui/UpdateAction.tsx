@@ -1,6 +1,6 @@
 import { ProgressBar, Spinner } from '@fluentui/react-components'
 import { CheckmarkCircle16Regular } from '@fluentui/react-icons'
-import { Button } from './Button'
+import { Button, SettingsAction } from './Button'
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useLanguage } from './LanguageProvider'
 import { ProductDialog } from './ProductDialog'
@@ -121,13 +121,12 @@ export function VersionRow({ label, version, update, unavailableReason, actions 
       : missingKernel ? t('Download') : available ? t(program ? 'View update' : 'Update') : t('Check for updates')
   const action = state === 'installError' ? update?.onRetry
     : state !== 'checkError' && (available || missingKernel) ? update?.onUpdate : update?.onCheck
-  const checkButton = working || latest || (!missingKernel && !available && !failure)
   const checkAgain = latest || updated ? t('Check again') : undefined
   return <div className="setting-row version-row">
     <div className="version-details" id={statusId}>
       <div className="version-summary"><span className="setting-label">{label}</span><span>{version ?? '—'}</span></div>
       <span className="version-announcement" role={failure ? undefined : 'status'}>
-        {status}{remoteVersion && ` · ${remoteVersion}`}
+        {remoteVersion ? t('{name} {version} is available').replace('{name}', program ? 'Sing Man' : 'sing-box').replace('{version}', () => remoteVersion) : status}
       </span>
       {unavailableReason && !update && <span>{unavailableReason}</span>}
       {checkAgain && <span id={`${statusId}-check`} hidden>{checkAgain}</span>}
@@ -135,11 +134,11 @@ export function VersionRow({ label, version, update, unavailableReason, actions 
     {(update || actions) && <div className="version-action">
       {actions}
       {update && (state === 'updating' ? <UpdateProgress kind={update.kind} progress={update.progress} />
-        : <Button className={checkButton ? 'update-check-button' : undefined}
-          aria-describedby={checkAgain ? `${statusId} ${statusId}-check` : statusId} title={checkAgain}
+        : <SettingsAction
+          aria-describedby={remoteVersion ? undefined : checkAgain ? `${statusId} ${statusId}-check` : statusId} title={checkAgain}
           disabled={update.disabled && !working} disabledFocusable={working} aria-busy={working || undefined}
           icon={working ? <Spinner size="tiny" aria-hidden="true" /> : latest ? <CheckmarkCircle16Regular aria-hidden="true" /> : undefined}
-          onClick={action}>{actionLabel}</Button>)}
+          onClick={action}>{actionLabel}</SettingsAction>)}
     </div>}
   </div>
 }

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Leovikii/sing-man/internal/apprelease"
+	"github.com/Leovikii/sing-man/internal/configuration"
 	"github.com/Leovikii/sing-man/internal/corefetch"
 	"github.com/Leovikii/sing-man/internal/downloadprogress"
 	"github.com/Leovikii/sing-man/internal/winservice"
@@ -56,7 +57,7 @@ func (b *Backend) saveUpdateOptions(input Command) (State, string, error) {
 		} else {
 			next.Preview = *input.CorePreview
 		}
-		if err := b.save("settings.json", next); err != nil {
+		if err := b.saveDesktopSettings(next); err != nil {
 			return next, currentCore, err
 		}
 		b.mu.Lock()
@@ -72,7 +73,7 @@ func (b *Backend) saveUpdateOptions(input Command) (State, string, error) {
 		next.Preview = *input.CorePreview
 	}
 	if input.Kind == "setCoreDirect" || input.Target == "core" && (input.CoreDirect != nil || input.CorePreview != nil) {
-		if err := b.save("settings.json", next); err != nil {
+		if err := b.saveDesktopSettings(next); err != nil {
 			return next, currentCore, err
 		}
 		b.mu.Lock()
@@ -142,19 +143,15 @@ func (b *Backend) update(ctx context.Context, input Command, next State, current
 			return err
 		}
 	}
-	service, err := b.serviceConnection(ctx)
-	if err != nil {
-		return err
-	}
 	body, err := os.Open(archive)
 	if err != nil {
 		return err
 	}
 	defer body.Close()
-	result, installErr := service.Upload(ctx, winservice.Request{
+	service, result, installErr := b.idleCall(ctx, winservice.Request{
 		Operation: winservice.InstallCore, Version: asset.Version, Config: candidate.data, Direct: next.Direct, Preview: next.Preview,
 	}, body, asset.Size)
-	if old != nil && int(result.Status.PID) != old.pid {
+	if old != nil && service != nil && (int(result.Status.PID) != old.pid || result.Status.Created != old.created) {
 		if result.Status.PID == 0 {
 			b.setCore(nil)
 			installErr = errors.Join(installErr, b.restoreProxyOrReport())
@@ -168,7 +165,7 @@ func (b *Backend) update(ctx context.Context, input Command, next State, current
 		b.mu.Unlock()
 	}
 	if installErr != nil {
-		return errors.New(publicLog(installErr.Error()))
+		return errors.New(configuration.PublicLog(installErr.Error()))
 	}
 	b.setUpdate("core", "success", asset.Version, "", 100)
 	return nil
@@ -290,11 +287,7 @@ func (b *Backend) updateApp(ctx context.Context, work string, input Command, pre
 func (b *Backend) removeCore() error {
 	ctx, cancel := context.WithTimeout(b.context, 15*time.Second)
 	defer cancel()
-	client, err := b.serviceConnection(ctx)
-	if err != nil {
-		return err
-	}
-	result, err := client.Call(ctx, winservice.Request{Operation: winservice.RemoveCore})
+	_, result, err := b.idleCall(ctx, winservice.Request{Operation: winservice.RemoveCore}, nil, 0)
 	if !result.ConfirmsStopped(err) {
 		if err == nil {
 			return errors.New("kernel is still running")

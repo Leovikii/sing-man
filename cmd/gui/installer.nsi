@@ -1,6 +1,7 @@
 Unicode true
 RequestExecutionLevel admin
 SetCompressor /SOLID lzma
+SetCompressorDictSize 16
 
 !include "MUI2.nsh"
 !include "FileFunc.nsh"

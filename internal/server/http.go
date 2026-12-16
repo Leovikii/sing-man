@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/Leovikii/sing-man/internal/dashboard"
+	"github.com/Leovikii/sing-man/ui"
 )
 
 type Web struct {
@@ -53,13 +54,13 @@ func (web *Web) Handler() http.Handler {
 	routes.HandleFunc("POST /api/v1/dashboard", web.connectDashboard)
 	for _, pattern := range []string{
 		"GET /api/v1/snapshot", "GET /api/v1/preferences", "PUT /api/v1/preferences",
-		"GET /api/v1/configuration", "POST /api/v1/commands",
+		"GET /api/v1/configuration", "POST /api/v1/configuration", "POST /api/v1/commands",
 		"GET /api/v1/jobs/{id}",
 	} {
 		routes.HandleFunc(pattern, web.forward)
 	}
 	routes.Handle("/api/", http.NotFoundHandler())
-	routes.Handle("/", http.FileServerFS(web.Files))
+	routes.Handle("/", ui.CompressedAssets(web.Files, http.FileServerFS(web.Files)))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !web.Site.acceptsHost(r.Host) && !acceptsLocalDestination(r) {
 			http.Error(w, "invalid management host", http.StatusMisdirectedRequest)
@@ -87,11 +88,15 @@ func (web *Web) Handler() http.Handler {
 					return
 				}
 			}
-			if r.ContentLength > MaxRequestBody {
+			limit := int64(MaxRequestBody)
+			if r.URL.Path == "/api/v1/commands" || r.URL.Path == "/api/v1/configuration" {
+				limit += 8 << 20
+			}
+			if r.ContentLength > limit {
 				http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
 				return
 			}
-			r.Body = http.MaxBytesReader(w, r.Body, MaxRequestBody)
+			r.Body = http.MaxBytesReader(w, r.Body, limit)
 		}
 		routes.ServeHTTP(w, r)
 	})

@@ -239,7 +239,7 @@ func TestPanelLimitsClonedStreamingRequest(t *testing.T) {
 func TestProfilePreviewForwardsID(t *testing.T) {
 	site := Site{Username: "admin", Names: []string{"router.test"}, SessionKey: []byte(strings.Repeat("x", 32))}
 	web := Web{Site: site, Worker: &http.Client{Transport: workerTransport(func(request *http.Request) (*http.Response, error) {
-		if request.URL.Path != "/configuration" || request.URL.Query().Get("profileId") != "requested-id" {
+		if request.URL.Path != "/configuration" || (request.Method == "GET" && request.URL.Query().Get("profileId") != "requested-id") {
 			t.Errorf("worker received %s", request.URL)
 		}
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("null"))}, nil
@@ -250,6 +250,19 @@ func TestProfilePreviewForwardsID(t *testing.T) {
 	web.Handler().ServeHTTP(reply, request)
 	if reply.Code != http.StatusOK || reply.Body.String() != "null" {
 		t.Fatalf("response: %d %s", reply.Code, reply.Body.String())
+	}
+	for _, status := range []int{http.StatusUnauthorized, http.StatusOK} {
+		request := httptest.NewRequest("POST", "http://router.test/api/v1/configuration", strings.NewReader("{}"))
+		request.Header.Set("Origin", "http://router.test")
+		request.Header.Set("Content-Type", "application/json")
+		if status == http.StatusOK {
+			request.AddCookie(registeredTestSession(t, &web, time.Now().Add(time.Minute), false))
+		}
+		reply := httptest.NewRecorder()
+		web.Handler().ServeHTTP(reply, request)
+		if reply.Code != status || reply.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("preview: %d %s", reply.Code, reply.Body.String())
+		}
 	}
 }
 

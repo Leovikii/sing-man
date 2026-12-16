@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,46 +12,15 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode/utf8"
 
 	"github.com/Leovikii/sing-man/internal/configuration"
 	"github.com/Leovikii/sing-man/internal/dashboard"
 	"github.com/Leovikii/sing-man/internal/winservice"
-	shared "github.com/Leovikii/sing-man/ui"
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
-type Preferences struct {
-	Theme    string `json:"themeMode"`
-	Color    string `json:"colorScheme"`
-	Language string `json:"language"`
-}
-
-type Profile struct {
-	ID           string `json:"id"`
-	Name         string `json:"name"`
-	Address      string `json:"address"`
-	Raw          []byte `json:"raw"`
-	UpdatedAt    string `json:"updatedAt"`
-	AllPorts     bool   `json:"allPorts,omitempty"`
-	LogLevel     string `json:"logLevel,omitempty"`
-	Inbound      bool   `json:"inbound,omitempty"`
-	NoIPv6       bool   `json:"noIPv6,omitempty"`
-	Mode         string `json:"mode,omitempty"`
-	capabilities profileCapabilities
-}
-
-type profileCapabilities struct {
-	ports, logs, ipv6 bool
-	modes             []string
-}
-
-func (p *Profile) readCapabilities() {
-	_, ports := configuration.WithoutPortLimits(p.Raw, true)
-	_, logs := configuration.ApplyLogLevel(p.Raw, "info")
-	p.capabilities = profileCapabilities{ports: ports == nil, logs: logs == nil,
-		modes: configuration.DesktopModes(p.Raw), ipv6: configuration.DesktopIPv6Available(p.Raw)}
-}
+type Preferences = configuration.Preferences
+type Profile = configuration.Profile
 
 type State struct {
 	Active      string    `json:"active"`
@@ -72,22 +40,27 @@ type desktopSettings struct {
 }
 
 type Command struct {
-	ExpectedVersion string          `json:"expectedVersion"`
-	Kind            string          `json:"kind"`
-	ID              string          `json:"id"`
-	Name            string          `json:"name"`
-	Address         string          `json:"address"`
-	Content         string          `json:"content"`
-	RequestID       string          `json:"requestId"`
-	Value           string          `json:"value"`
-	Target          string          `json:"target"`
-	Enabled         bool            `json:"enabled"`
-	CoreDirect      *bool           `json:"coreDirect"`
-	CorePreview     *bool           `json:"corePreview"`
-	Settings        desktopSettings `json:"settings"`
+	PreviewDigest    string          `json:"previewDigest"`
+	Source           string          `json:"source"`
+	ExpectedRevision *string         `json:"expectedRevision"`
+	ExpectedVersion  string          `json:"expectedVersion"`
+	Kind             string          `json:"kind"`
+	ID               string          `json:"id"`
+	Name             string          `json:"name"`
+	Address          string          `json:"address"`
+	Content          string          `json:"content"`
+	RequestID        string          `json:"requestId"`
+	Value            string          `json:"value"`
+	Target           string          `json:"target"`
+	Enabled          bool            `json:"enabled"`
+	CoreDirect       *bool           `json:"coreDirect"`
+	CorePreview      *bool           `json:"corePreview"`
+	Settings         desktopSettings `json:"settings"`
 }
 
 type Backend struct {
+	previews           configuration.PreviewCache
+	checkConfig        func(context.Context, []byte) error
 	dir                string
 	mu                 sync.Mutex
 	action             sync.Mutex
@@ -121,6 +94,7 @@ type Backend struct {
 	app                *application.App
 	window             atomic.Pointer[application.WebviewWindow]
 	windowClosing      atomic.Bool
+	resetData          atomic.Bool
 	autostart          atomic.Bool
 	reopenWindow       bool // Main thread.
 	showWindow         func()
@@ -145,6 +119,7 @@ func newBackend(dir string) (*Backend, error) {
 	b := &Backend{dir: dir, proxyKey: internetSettings, dashboardWake: make(chan struct{}, 1), logs: []map[string]any{}, updates: map[string]map[string]any{
 		"core": {"state": "idle"}, "app": {"state": "idle"},
 	}}
+	b.autostart.Store(autostartEnabled())
 	b.state.CloseAction = "tray"
 	b.state.AutoConnect = "smart"
 	b.state.Overrides = true
@@ -162,25 +137,9 @@ func newBackend(dir string) (*Backend, error) {
 			}
 		}
 	}
-	if err := json.Unmarshal([]byte(shared.DefaultPreferences), &b.prefs); err != nil {
+	if err := b.loadDesktop(); err != nil {
 		return nil, err
 	}
-	for name, value := range map[string]any{"settings.json": &b.state, "appearance.json": &b.prefs} {
-		data, err := os.ReadFile(filepath.Join(dir, name))
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		if err := json.Unmarshal(data, value); err != nil {
-			return nil, err
-		}
-	}
-	for i := range b.state.Profiles {
-		b.state.Profiles[i].readCapabilities()
-	}
-	b.autostart.Store(autostartEnabled())
 	b.context, b.cancel = context.WithCancel(context.Background())
 	b.coreVersion, _ = winservice.InstalledVersion()
 	b.serviceUnavailable = winservice.Available() != nil
@@ -205,7 +164,11 @@ func (b *Backend) save(name string, value any) error {
 	if err != nil {
 		return err
 	}
-	return replaceFile(filepath.Join(b.dir, name), data)
+	path := filepath.Join(b.dir, name)
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
+	return replaceFile(path, data)
 }
 
 func (b *Backend) Version() string { return version }
@@ -224,7 +187,7 @@ func (b *Backend) SetPreferences(prefs Preferences) error {
 	}
 	b.prefsWrite.Lock()
 	defer b.prefsWrite.Unlock()
-	if err := b.save("appearance.json", prefs); err != nil {
+	if err := b.writeDesktopSettings(nil, &prefs); err != nil {
 		return err
 	}
 	b.mu.Lock()
@@ -242,10 +205,26 @@ func (b *Backend) Minimize() {
 	}
 }
 
+func (b *Backend) HideEditor() {
+	application.InvokeAsync(func() {
+		if window := b.window.Load(); window != nil {
+			b.saveWindowPlacement()
+			b.setDashboardVisible(false)
+			window.Hide()
+		}
+	})
+}
+
 func (b *Backend) closeToTray() {
 	application.InvokeAsync(func() {
 		window := b.window.Load()
-		if window == nil || b.windowClosing.Swap(true) {
+		if window == nil {
+			if b.resetData.Load() {
+				go b.quit()
+			}
+			return
+		}
+		if b.windowClosing.Swap(true) {
 			return
 		}
 		b.saveWindowPlacement()
@@ -260,7 +239,9 @@ func (b *Backend) closeToTray() {
 					application.InvokeAsync(func() {
 						b.window.Store(nil)
 						b.windowClosing.Store(false)
-						if b.reopenWindow {
+						if b.resetData.Load() {
+							go b.quit()
+						} else if b.reopenWindow {
 							b.reopenWindow = false
 							b.showWindow()
 						}
@@ -349,7 +330,7 @@ func (b *Backend) saveSettings(settings desktopSettings) (result error) {
 				}
 			}()
 		}
-		if err := b.save("settings.json", next); err != nil {
+		if err := b.saveDesktopSettings(next); err != nil {
 			return err
 		}
 		b.mu.Lock()
@@ -381,18 +362,35 @@ func (s State) active() (Profile, bool) {
 	return Profile{}, false
 }
 
-func (b *Backend) Configuration(id string) map[string]any {
+func (b *Backend) OpenDirectory(kind string) error {
+	switch kind {
+	case "data":
+		return openExplorer(b.dir)
+	case "work":
+		if path := desktopWorkDir(); path != "" {
+			return openExplorer(path)
+		}
+		return errors.New("working directory unavailable")
+	default:
+		return errors.New("unknown directory")
+	}
+}
+
+func (b *Backend) PreviewDraft(input Command) map[string]string {
+	return b.previews.Preview(b.context, input.Source, input.Address, input.Content, true)
+}
+
+func (b *Backend) Configuration(id string, preview bool) map[string]string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if id == "" {
-		id = b.state.Active
+	if _, i := b.state.index().Find(id); i < 0 {
+		return nil
 	}
-	for _, profile := range b.state.Profiles {
-		if profile.ID == id {
-			return map[string]any{"filename": "config.json", "content": string(profile.Raw)}
-		}
+	raw, err := configuration.ReadProfile(b.dir, id)
+	if err != nil || raw == nil {
+		return nil
 	}
-	return nil
+	return configuration.ProfileView(raw, preview)
 }
 
 func (b *Backend) Snapshot() map[string]any {
@@ -419,9 +417,9 @@ func (b *Backend) Snapshot() map[string]any {
 	if dashboard == nil {
 		dashboard = map[string]any{"state": "unavailable", "canOpenInBrowser": false}
 	}
-	profiles := make([]map[string]any, 0, len(b.state.Profiles))
-	for _, p := range b.state.Profiles {
-		profiles = append(profiles, map[string]any{"id": p.ID, "name": p.Name, "address": p.Address, "local": p.Address == ""})
+	profiles := b.state.Profiles
+	if profiles == nil {
+		profiles = []Profile{}
 	}
 	updates := make(map[string]map[string]any, len(b.updates))
 	for key, update := range b.updates {
@@ -437,7 +435,8 @@ func (b *Backend) Snapshot() map[string]any {
 		updates[key] = copy
 	}
 	result := map[string]any{
-		"status": status, "mode": nil, "profiles": profiles, "activeProfileId": nullable(b.state.Active),
+		"directories": map[string]string{"data": b.dir, "work": desktopWorkDir()},
+		"status":      status, "mode": nil, "profiles": profiles, "activeProfileId": nullable(b.state.Active),
 		"appVersion": version, "coreVersion": nullable(b.coreVersion), "updatedAt": nullable(profile.UpdatedAt),
 		"logs": slices.Clone(b.logs), "settings": map[string]any{
 			"autostart": b.autostart.Load(), "autoConnect": b.state.AutoConnect, "closeAction": b.state.CloseAction,
@@ -451,22 +450,18 @@ func (b *Backend) Snapshot() map[string]any {
 	}
 	if configured {
 		if b.state.Overrides {
-			if profile.capabilities.ports {
+			if profile.Capabilities.Ports {
 				result["portOverride"] = profile.AllPorts
 			}
-			if profile.capabilities.logs {
+			if profile.Capabilities.Logs {
 				result["logLevelOverride"] = profile.LogLevel
 			}
-			if modes := profile.capabilities.modes; len(modes) != 0 {
+			if modes := profile.Capabilities.Modes; len(modes) != 0 {
 				result["inboundOverride"] = map[string]bool{"editable": true, "enabled": profile.Inbound}
-				if profile.Inbound && profile.capabilities.ipv6 {
+				if profile.Inbound && profile.Capabilities.IPv6 {
 					result["ipv6Override"] = !profile.NoIPv6
 				}
-				mode := profile.Mode
-				if mode == "" {
-					mode = modes[0]
-				}
-				result["mode"] = mode
+				result["mode"] = profileMode(profile)
 				result["modeControl"] = map[string]any{"label": "Connection mode", "options": modes, "requiresInboundOverride": true}
 			}
 		}
@@ -483,7 +478,7 @@ func nullable(value string) any {
 
 func profileMode(profile Profile) string {
 	if profile.Mode == "" {
-		if modes := configuration.DesktopModes(profile.Raw); len(modes) != 0 {
+		if modes := profile.Capabilities.Modes; len(modes) != 0 {
 			return modes[0]
 		}
 	}
@@ -512,7 +507,7 @@ func (b *Backend) AcknowledgeTrayNotice(id uint64) {
 }
 
 func (b *Backend) Execute(input Command) (map[string]any, error) {
-	if !b.action.TryLock() {
+	if b.resetData.Load() || !b.action.TryLock() {
 		return nil, errors.New("another operation is in progress")
 	}
 	b.mu.Lock()
@@ -524,6 +519,11 @@ func (b *Backend) Execute(input Command) (map[string]any, error) {
 	editing := input.Kind == "selectProfile" || input.Kind == "removeProfile" || input.Kind == "saveProfile" ||
 		input.Kind == "mode" || input.Kind == "setConfigOverrides" || input.Kind == "setInboundOverride" ||
 		input.Kind == "setIPv6Override" || input.Kind == "setLogLevel" || input.Kind == "update"
+	if input.Kind == "saveProfile" || input.Kind == "removeProfile" || input.Kind == "update" {
+		if input.ID != "" && input.ID != b.state.Active || input.Kind == "saveProfile" && input.ID == "" && len(b.state.Profiles) > 0 {
+			editing = false
+		}
+	}
 	keepWatch := b.core == nil && b.cancelAutomatic != nil && b.state.AutoConnect == "smart"
 	changeRunningPolicy := b.core != nil && input.Kind == "saveSettings" && input.Settings.AutoConnect != nil
 	if input.Kind == "start" || input.Kind == "stop" || input.Kind == "restart" ||
@@ -579,6 +579,25 @@ func (b *Backend) Execute(input Command) (map[string]any, error) {
 	defer cancel()
 	var err error
 	switch input.Kind {
+	case "cleanDirectory":
+		if !b.download.TryLock() {
+			return nil, errors.New("another update is in progress")
+		}
+		defer b.download.Unlock()
+		b.mu.Lock()
+		running := b.core != nil
+		b.mu.Unlock()
+		if running {
+			return nil, errors.New("stop sing-box before cleaning")
+		}
+		switch input.Target {
+		case "data":
+			err = b.requestDataReset()
+		case "work":
+			_, _, err = b.idleCall(ctx, winservice.Request{Operation: winservice.ResetWorkDir}, nil, 0)
+		default:
+			err = errors.New("unknown directory")
+		}
 	case "retry":
 		b.dashboardRetry.Add(1)
 		b.wakeDashboard()
@@ -596,19 +615,15 @@ func (b *Backend) Execute(input Command) (map[string]any, error) {
 				b.recordAppLog("ERROR", "Sing Man could not restore the system proxy.")
 			}
 		} else {
-			var client *winservice.Client
-			client, err = b.serviceConnection(ctx)
+			var response winservice.Response
+			_, response, err = b.idleCall(ctx, winservice.Request{Operation: winservice.Status}, nil, 0)
 			if err == nil {
-				var response winservice.Response
-				response, err = client.Call(ctx, winservice.Request{Operation: winservice.Status})
-				if err == nil {
-					b.mu.Lock()
-					b.coreVersion = response.Status.Version
-					if b.status == "error" {
-						b.status = ""
-					}
-					b.mu.Unlock()
+				b.mu.Lock()
+				b.coreVersion = response.Status.Version
+				if b.status == "error" {
+					b.status = ""
 				}
+				b.mu.Unlock()
 			}
 		}
 	case "start", "stop", "restart":
@@ -637,120 +652,84 @@ func (b *Backend) Execute(input Command) (map[string]any, error) {
 		b.refreshTray()
 	}
 	if err != nil {
-		result["notice"] = map[string]any{"intent": "error", "message": map[string]string{"text": err.Error()}}
+		result["notice"] = map[string]any{"intent": "error", "message": map[string]string{"text": configuration.PublicLog(err.Error())}}
 	}
 	return result, nil
 }
 
 func (b *Backend) configure(ctx context.Context, input Command) error {
 	b.mu.Lock()
-	previous, running := b.state, b.core != nil
+	previous, running, ready := b.state, b.core != nil, b.coreVersion != ""
 	b.mu.Unlock()
 	next := previous
 	next.Profiles = slices.Clone(previous.Profiles)
-	find := func(id string) int {
-		return slices.IndexFunc(next.Profiles, func(p Profile) bool { return id == p.ID })
-	}
-	active := find(previous.Active)
+	idx := previous.index()
+	_, active := idx.Find(previous.Active)
+	validateActive := false
+	var changedID string
 	switch input.Kind {
-	case "saveProfile", "update":
+	case "saveProfile", "update", "selectProfile", "removeProfile", "checkProfile":
 		id := input.ID
-		if input.Kind == "update" {
-			if id != "" && id != next.Active {
-				return errors.New("the active profile changed before the update started")
-			}
-			id = next.Active
+		if input.Kind == "update" && id == "" {
+			id = idx.Active
 		}
-		if id == "" && validRequestID.MatchString(input.RequestID) {
-			if existing := find(input.RequestID); existing >= 0 {
-				p := next.Profiles[existing]
-				if p.Name == strings.TrimSpace(input.Name) && p.Address == strings.TrimSpace(input.Address) &&
-					(p.Address != "" || string(p.Raw) == input.Content) {
-					return nil
+		if input.Kind == "saveProfile" && id == "" {
+			id = input.RequestID
+		}
+		// A retry may refer to an inactive profile by request ID.
+		refresh := input.Kind == "removeProfile" || input.Kind == "update" || input.Kind == "saveProfile" && input.ExpectedRevision != nil
+		if p, i := idx.Find(id); i >= 0 && (refresh || id != idx.Active) {
+			raw, err := configuration.ReadProfile(b.dir, id)
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+			if !refresh && p.ArchiveRevision != configuration.ProfileRevision(raw) ||
+				input.ExpectedRevision != nil && *input.ExpectedRevision != configuration.ProfileRevision(raw) {
+				return errors.New("configuration changed outside Sing Man")
+			}
+			previous.Profiles = slices.Clone(previous.Profiles)
+			previous.Profiles[i].Raw = raw
+			if id != idx.Active {
+				previous.Profiles[i].ArchiveRevision = ""
+				idx = previous.index()
+				if input.Kind == "selectProfile" || input.Kind == "checkProfile" {
+					idx.Profiles[i].ReadCapabilities()
 				}
-				return errors.New("profile ID is already in use")
 			}
 		}
-		i := find(id)
-		var profile Profile
-		if i >= 0 {
-			profile = next.Profiles[i]
-		} else {
-			if id != "" || input.Kind == "update" || len(next.Profiles) >= 32 {
-				return errors.New("profile is unavailable or the profile limit has been reached")
+		change, err := idx.Change(ctx, configuration.ProfileRequest{Previews: &b.previews, PreviewDigest: input.PreviewDigest, Kind: input.Kind, ID: input.ID, RequestID: input.RequestID, Name: input.Name, Address: input.Address, Source: input.Source, Content: []byte(input.Content)}, true, ready, running)
+		if err != nil {
+			return err
+		}
+		if input.Kind == "selectProfile" || input.Kind == "checkProfile" {
+			if id == idx.Active {
+				if err := b.checkArchive(change.Target); err != nil {
+					return err
+				}
+			} else if change.Target.Raw == nil {
+				return errors.New("configuration file is missing")
 			}
-			profile.ID = newID()
-			if validRequestID.MatchString(input.RequestID) {
-				profile.ID = input.RequestID
+			if err := change.Target.PreparePlatform(true); err != nil {
+				return err
 			}
+			_, i := change.Find(change.Target.ID)
+			change.Profiles[i] = change.Target
 		}
-		if input.Kind == "saveProfile" {
-			profile.Name = strings.TrimSpace(input.Name)
-		}
-		if profile.Name == "" || utf8.RuneCountInString(profile.Name) > 128 {
-			return errors.New("profile name must contain 1 to 128 characters")
-		}
-		if input.Kind == "saveProfile" {
-			profile.Address = strings.TrimSpace(input.Address)
-		}
-		switch {
-		case input.Content != "" && input.Kind == "saveProfile" && profile.Address == "":
-			if len(input.Content) > configuration.MaxSize || !json.Valid([]byte(input.Content)) {
-				return errors.New("invalid local configuration file")
-			}
-			profile.Raw, profile.UpdatedAt = []byte(input.Content), time.Now().UTC().Format(time.RFC3339)
-		case profile.Address != "" && input.Content == "":
-			raw, err := configuration.DownloadSubscription(ctx, profile.Address, nil, nil)
+		if change.Validate && (change.Target.ID != change.Active || input.Kind == "checkProfile") {
+			candidate, err := b.coreConfig(change.Target, next.Overrides)
 			if err != nil {
 				return err
 			}
-			profile.Raw, profile.UpdatedAt = raw, time.Now().UTC().Format(time.RFC3339)
-		case i >= 0 && next.Profiles[i].Address == "" && profile.Address == "" && input.Content == "" && input.Kind == "saveProfile":
-		default:
-			return errors.New("choose a local configuration or enter an HTTPS subscription URL")
-		}
-		profile.readCapabilities()
-		if i < 0 {
-			profile.Inbound = len(profile.capabilities.modes) != 0
-		} else if !bytes.Equal(next.Profiles[i].Raw, profile.Raw) {
-			capabilities := profile.capabilities
-			profile.Inbound = profile.Inbound && len(capabilities.modes) != 0
-			profile.AllPorts = profile.AllPorts && capabilities.ports
-			profile.NoIPv6 = profile.NoIPv6 && capabilities.ipv6
-			if !capabilities.logs {
-				profile.LogLevel = ""
-			}
-			if !slices.Contains(capabilities.modes, profile.Mode) {
-				profile.Mode = ""
+			if err = b.validateConfig(ctx, candidate.data); err != nil {
+				return err
 			}
 		}
-		if _, err := prepareProfile(profile, next.Overrides); err != nil {
-			return err
+		if input.Kind == "checkProfile" {
+			return nil
 		}
-		if i < 0 {
-			next.Profiles = append(next.Profiles, profile)
-		} else {
-			next.Profiles[i] = profile
-		}
-		if next.Active == "" {
-			next.Active = profile.ID
-		}
-	case "selectProfile", "removeProfile":
-		i := find(input.ID)
-		if i < 0 {
-			return errors.New("profile does not exist")
-		}
-		if input.Kind == "selectProfile" {
-			next.Active = input.ID
-		} else {
-			next.Profiles = slices.Delete(next.Profiles, i, i+1)
-			if next.Active == input.ID {
-				next.Active = ""
-				if len(next.Profiles) != 0 {
-					next.Active = next.Profiles[0].ID
-				}
-			}
-		}
+		validateActive = change.Validate && change.Target.ID == change.Active
+		changedID = change.Target.ID
+		next.Active, next.Profiles = change.Active, change.Profiles
 	case "setConfigOverrides":
 		if input.Value != "on" && input.Value != "off" {
 			return errors.New("configuration override operation is unavailable")
@@ -767,7 +746,7 @@ func (b *Backend) configure(ctx context.Context, input Command) error {
 		case "setInboundOverride":
 			p.Inbound = input.Enabled
 		case "setIPv6Override":
-			if !p.Inbound || !configuration.DesktopIPv6Available(p.Raw) {
+			if !p.Inbound || !p.Capabilities.IPv6 {
 				return errors.New("the active configuration has no supported TUN address override")
 			}
 			p.NoIPv6 = !input.Enabled
@@ -787,5 +766,5 @@ func (b *Backend) configure(ctx context.Context, input Command) error {
 	default:
 		return errors.New("command is not supported by the Windows host")
 	}
-	return b.applyState(ctx, previous, next, running)
+	return b.applyState(ctx, previous, next, changedID, running, validateActive)
 }

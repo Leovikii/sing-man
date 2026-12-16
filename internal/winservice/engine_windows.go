@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Leovikii/sing-man/internal/configuration"
 	"github.com/Leovikii/sing-man/internal/dashboard"
 	"golang.org/x/sys/windows"
 )
@@ -81,6 +82,7 @@ func (d *coreDiagnostics) record(line string) bool {
 }
 
 func diagnosticTail(line string) string {
+	line = configuration.PublicLog(line)
 	if len(line) <= 750 {
 		return line
 	}

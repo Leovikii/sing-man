@@ -25,9 +25,8 @@ export type Operation =
   | { kind: 'mode'; value: Mode }
 
 export interface ConfigurationPreview {
-  filename: string
+  revision?: string
   content: string
-  sample?: boolean
 }
 
 export interface SettingsModel {

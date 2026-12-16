@@ -24,11 +24,23 @@ var corePending = StateDir + "/core.pending"
 var coreCache = StateDir + "/core-current" + platform.Extension()
 
 const defaultCoreConfig = `{"inbounds":[],"outbounds":[{"type":"direct","tag":"direct"}]}`
-const coreOriginPath = ConfigDir + "/core-origin.json"
+
+var coreOriginPath = StateDir + "/core-origin.json"
 
 type coreOrigin struct {
 	Path    string
 	Content []byte
+	Mode    os.FileMode
+	Group   int
+}
+
+func captureOrigin(path string, data []byte) coreOrigin {
+	origin := coreOrigin{Path: path, Content: data, Mode: 0600}
+	if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() {
+		origin.Mode = info.Mode().Perm()
+		origin.Group = int(info.Sys().(*syscall.Stat_t).Gid)
+	}
+	return origin
 }
 
 type coreUndo struct {
@@ -422,7 +434,7 @@ func installCorePackage(ctx context.Context, version string, direct, preview boo
 		}
 	}()
 	if undo.NewOrigin {
-		if err := store.WriteJSON(coreOriginPath, coreOrigin{Path: core.Config, Content: config}); err != nil {
+		if err := store.WriteJSON(coreOriginPath, captureOrigin(core.Config, config)); err != nil {
 			return err
 		}
 	}

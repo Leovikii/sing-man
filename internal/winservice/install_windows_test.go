@@ -379,6 +379,17 @@ func TestRecoverInterruptedKernelReplacement(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			if state.journal && state.candidate {
+				name, err := windows.UTF16PtrFromString(filepath.Join(root, "core", "version"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				handle, err := windows.CreateFile(name, windows.GENERIC_READ, 0, nil, windows.OPEN_EXISTING, 0, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				time.AfterFunc(125*time.Millisecond, func() { windows.CloseHandle(handle) })
+			}
 			if err := recoverCore(root); err != nil {
 				t.Fatal(err)
 			}

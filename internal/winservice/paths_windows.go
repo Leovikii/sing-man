@@ -133,3 +133,17 @@ func checkNoReparse(path string) error {
 		return nil
 	})
 }
+
+func WithWebviewStage(run func(string) error) error {
+	root, handle, err := openData(true)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(handle)
+	dir, err := os.MkdirTemp(root, "webview-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	return run(dir)
+}

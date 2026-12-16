@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Checkbox, Input, Spinner } from '@fluentui/react-components'
-import { Button } from './Button'
+import { Button, SettingsAction } from './Button'
 import type { FrontendHost, LoopbackApp, LoopbackChange } from './host'
 import { useLanguage } from './LanguageProvider'
 import { ProductDialog } from './ProductDialog'
@@ -14,7 +14,7 @@ export function LoopbackSettings({ client, disabled }: {
   const [open, setOpen] = useState(false)
   return <>
     <SettingsRow label={t('UWP loopback')}>
-      <Button appearance="secondary" disabled={disabled} onClick={() => setOpen(true)}>{t('Edit')}</Button>
+      <SettingsAction disabled={disabled} onClick={() => setOpen(true)}>{t('Edit')}</SettingsAction>
     </SettingsRow>
     <LoopbackDialog client={client} open={open} close={() => setOpen(false)} />
   </>
@@ -80,7 +80,7 @@ function LoopbackDialog({ client, open, close }: {
   }
 
   return <ProductDialog open={open} title={t('UWP loopback exemption')} closeLabel={t('Close')}
-    busy={saving} onOpenChange={value => { if (!value) close() }} footer={<>
+    busy={saving} dirty={changes.length > 0} onOpenChange={value => { if (!value) close() }} footer={<>
       <Button appearance="secondary" disabled={saving} onClick={close}>{t('Cancel')}</Button>
       <Button appearance="primary" disabled={saving || !changes.length} onClick={() => void save()}>{t('Save')}</Button>
     </>}>

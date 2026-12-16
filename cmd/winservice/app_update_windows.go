@@ -14,6 +14,11 @@ import (
 	"golang.org/x/sys/windows/registry"
 )
 
+func updateCommandLine(installer, dir string) string {
+	// NSIS reads /D as the final, unquoted part of the command line.
+	return windows.EscapeArg(installer) + " /S /UPDATE /D=" + dir
+}
+
 func installApplicationUpdate(source string) error {
 	helper, err := winservice.InstalledHelper()
 	if err != nil {
@@ -42,10 +47,9 @@ func installApplicationUpdate(source string) error {
 	return winservice.WithStagedApplicationUpdate(source, version, apprelease.PublicKey, func(installer string) error {
 		command := exec.Command(installer)
 		command.Dir = filepath.Dir(installer)
-		// NSIS reads /D as the final, unquoted part of the command line.
 		command.SysProcAttr = &syscall.SysProcAttr{
 			HideWindow: true,
-			CmdLine:    windows.EscapeArg(installer) + " /S /UPDATE /D=" + dir,
+			CmdLine:    updateCommandLine(installer, dir),
 		}
 		return command.Run()
 	})

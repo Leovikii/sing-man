@@ -1,15 +1,34 @@
 .configuration-selector { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ui-gap); min-inline-size: 0; }
-@container (width < 340px) {
-  .configuration-selector > .service-profile-select.ui-select { inline-size: 100%; }
+.profile-picker, .profile-actions { display: flex; align-items: center; gap: var(--ui-gap-compact); min-inline-size: 0; }
+.profile-picker { flex: 1 1 var(--ui-setting-select-width); }
+.profile-picker .ui-select { flex: 1 1 auto; min-inline-size: 0; }
+.profile-actions, .profile-action-button.profile-action-button.fui-Button {
+  --action-size: max(var(--ui-control), 2rem);
+  flex: none; justify-content: flex-end; margin-inline-start: auto;
 }
-.profile-actions { display: flex; align-items: stretch; justify-content: flex-end; min-inline-size: 0; max-inline-size: 100%; margin-inline-start: auto; inline-size: calc(120px + var(--profile-command-count) * (var(--ui-control) + var(--ui-gap-compact))); }
-.profile-command { display: flex; flex: none; padding-inline-end: var(--ui-gap-compact); }
-.profile-update { flex: none; }
-.profile-action-button.profile-action-button.fui-Button { flex: none; inline-size: 120px; max-inline-size: 100%; padding-inline: var(--ui-gap); }
-.profile-action-label { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.profile-actions .ui-icon-button.ui-icon-button { min-inline-size: var(--action-size); inline-size: var(--action-size); block-size: var(--action-size); }
+.profile-action-button.profile-action-button.fui-Button {
+  max-inline-size: 100%; min-block-size: var(--action-size); inline-size: calc(3 * var(--action-size) + 2 * var(--ui-gap-compact)); padding: 0 4px; justify-content: center;
+}
+.profile-action-label { min-inline-size: 0; }
 .configuration-meta { display: flex; align-items: center; gap: var(--ui-gap); margin: 0; color: var(--colorNeutralForeground3); font-size: var(--ui-caption-size); line-height: var(--ui-caption-line); }
 
-.configuration-dialog .config-code { margin: 0; min-width: 0; max-height: none; }
-.configuration-form { display: grid; min-width: 0; gap: 12px; }
+.profile-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--ui-gap); }
+.configuration-dialog [role="tablist"] { margin-block-end: var(--ui-gap); }
+.configuration-dialog .config-code {
+  resize: none; border: 0; padding: var(--ui-gap); margin: 0; min-height: 0; min-width: 0;
+  inline-size: 100%; block-size: clamp(12rem, 50dvh, 24rem); flex: 1 1 auto; max-block-size: 100%; font: var(--ui-body-size)/1.5 var(--fontFamilyMonospace);
+  background: var(--colorNeutralBackground2); border-radius: var(--ui-control-radius); color: inherit; outline-offset: -3px; -webkit-user-select: text; user-select: text;
+}
+.configuration-form:not([hidden]) { display: grid; grid-template-columns: minmax(0,1fr); min-width: 0; gap: var(--ui-section-gap); }
 .configuration-form input { min-width: 0; }
 .configuration-delete-name { min-width: 0; overflow-wrap: anywhere; }
+.configuration-meta { flex-wrap: wrap; overflow-wrap: anywhere; }
+.configuration-form .ui-select.ui-select { inline-size: 100%; }
+.configuration-dialog .product-dialog-footer.product-dialog-footer { display: grid; grid-template-columns: repeat(2, minmax(0, 10rem)); }
+.configuration-dialog .product-dialog-footer .fui-Button { padding-inline: var(--ui-gap); white-space: normal; overflow-wrap: anywhere; }
+.configuration-form textarea { font-family: var(--fontFamilyMonospace); }
+.directory-path { overflow-wrap: anywhere; min-inline-size: 0; -webkit-user-select: text; user-select: text; }
+
+.profile-actions { max-inline-size: 100%; flex-wrap: wrap; }
+.profile-action-label { overflow-wrap: anywhere; white-space: normal; }

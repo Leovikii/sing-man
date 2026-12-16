@@ -30,12 +30,15 @@ identity=$(http "$origin/api/v1/identity")
 jq -e --arg platform "$platform" '.platform == $platform and .authenticated == false' <<< "$identity"
 anonymous=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' "$origin/api/v1/snapshot")
 [[ "$anonymous" == 401 ]]
+anonymous=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' "$origin/api/v1/configuration")
+[[ "$anonymous" == 401 ]]
 action=$(jq -r 'if .setupRequired then "setup" else "login" end' <<< "$identity")
 jq -Rs --arg username "$username" '{username: $username, password: rtrimstr("\n")}' | http -c "$scratch/session" --data-binary @- "$origin/api/v1/$action" |
     jq -e '.authenticated == true'
 http "$origin/api/v1/snapshot" |
     jq -e --arg version "$version" '.appVersion == $version and .inboundOverride == {enabled: false, editable: false}
         and .canManageProfiles and (.profiles | type == "array") and (has("source") or has("canRestoreConfiguration") | not)'
+http "$origin/api/v1/configuration?profileId=../host" | jq -e '. == null'
 http "$origin/api/v1/preferences" | jq -e 'has("themeMode") and has("language")'
 
 foreign=$(curl -sS --max-time 10 -b "$scratch/session" -o /dev/null -w '%{http_code}' \

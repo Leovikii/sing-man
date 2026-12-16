@@ -101,8 +101,8 @@
     padding-right: calc(var(--ui-panel-padding) + env(safe-area-inset-right));
   }
   .service-sheet-content { padding-bottom: calc(16px + env(safe-area-inset-bottom)); }
-  .service-settings-header > [role="tablist"] { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); inline-size: 100%; }
-  .service-settings-header > [role="tablist"] > [role="tab"] { min-inline-size: 0; overflow-wrap: anywhere; }
+  .service-settings-header > [role="tablist"] { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, .65fr); inline-size: 100%; }
+  .service-settings-header > [role="tablist"] > [role="tab"] { padding-inline: var(--ui-gap-compact); min-inline-size: 0; overflow-wrap: anywhere; }
   .service-tools { gap: var(--ui-gap-compact); padding-inline: var(--ui-gap-compact); }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -118,3 +118,8 @@
   .service-mode:has(.service-mode-input:checked:focus-visible) { outline-color: HighlightText; }
   .service-update-dot { background: Highlight; forced-color-adjust: none; }
 }
+
+@container (max-width: 20rem) {
+  .service-mode-row .service-modes { flex-basis: 100%; max-inline-size: 100%; }
+}
+.service-settings-actions > .fui-Button { inline-size: 8.5rem; max-inline-size: 100%; white-space: normal; overflow-wrap: anywhere; }

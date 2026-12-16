@@ -16,7 +16,10 @@ import (
 )
 
 func (b *Backend) startDashboardHost() error {
-	file := filepath.Join(b.dir, "dashboard-port")
+	if err := os.MkdirAll(filepath.Join(b.dir, "runtime"), 0700); err != nil {
+		return err
+	}
+	file := filepath.Join(b.dir, "runtime", "dashboard-port")
 	port := "0"
 	if data, err := os.ReadFile(file); err == nil {
 		port = strings.TrimSpace(string(data))
@@ -181,6 +184,7 @@ func (b *Backend) watchDashboard(process *coreProcess, data []byte) {
 			result = map[string]any{"state": "loading"}
 			if download != dashboard.DownloadPending {
 				if download == dashboard.DownloadFailed {
+					delay = 0
 					selected = dashboard.Endpoint{}
 				}
 				result = dashboard.DownloadPreparation(download)

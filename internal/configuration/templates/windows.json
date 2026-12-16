@@ -1,0 +1,267 @@
+{
+  "$schema": "https://sing-box.sagernet.org/schema.json",
+  "log": {
+    "level": "warn",
+    "timestamp": true
+  },
+  "dns": {
+    "servers": [
+      {
+        "tag": "dns-direct",
+        "type": "https",
+        "server": "223.5.5.5"
+      },
+      {
+        "tag": "dns-proxy",
+        "type": "https",
+        "server": "1.1.1.1",
+        "detour": "proxy"
+      }
+    ],
+    "rules": [
+      {
+        "clash_mode": "direct",
+        "server": "dns-direct"
+      },
+      {
+        "clash_mode": "global",
+        "server": "dns-proxy"
+      },
+      {
+        "query_type": [
+          "HTTPS",
+          "SVCB"
+        ],
+        "action": "reject"
+      },
+      {
+        "rule_set": "geosite-cn",
+        "server": "dns-direct"
+      }
+    ],
+    "final": "dns-proxy",
+    "cache_capacity": 8192,
+    "reverse_mapping": true,
+    "optimistic": {
+      "enabled": true,
+      "timeout": "5m"
+    }
+  },
+  "inbounds": [
+    {
+      "type": "tun",
+      "tag": "tun-in",
+      "address": [
+        "172.19.0.1/30",
+        "fdfe:dcba:9876::1/126"
+      ],
+      "mtu": 9000,
+      "auto_route": true,
+      "strict_route": true,
+      "auto_redirect": false
+    },
+    {
+      "type": "mixed",
+      "tag": "mixed-in",
+      "listen": "127.0.0.1",
+      "listen_port": 7893,
+      "set_system_proxy": true
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "direct",
+      "tag": "direct"
+    },
+    {
+      "type": "selector",
+      "tag": "proxy",
+      "outbounds": []
+    },
+    {
+      "type": "bridge",
+      "tag": "bridge"
+    }
+  ],
+  "route": {
+    "rules": [
+      {
+        "port": 53,
+        "action": "hijack-dns"
+      },
+      {
+        "type": "logical",
+        "mode": "and",
+        "rules": [
+          {
+            "preferred_by": "bridge"
+          },
+          {
+            "type": "logical",
+            "mode": "or",
+            "rules": [
+              {
+                "type": "logical",
+                "mode": "and",
+                "rules": [
+                  {
+                    "clash_mode": "global",
+                    "invert": true
+                  },
+                  {
+                    "type": "logical",
+                    "mode": "or",
+                    "rules": [
+                      {
+                        "type": "logical",
+                        "mode": "and",
+                        "rules": [
+                          {
+                            "network": "udp"
+                          },
+                          {
+                            "invert": true,
+                            "port": [
+                              443,
+                              8443
+                            ]
+                          }
+                        ]
+                      },
+                      {
+                        "rule_set": "geoip-cn"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "ip_is_private": true
+              },
+              {
+                "clash_mode": "direct"
+              }
+            ]
+          }
+        ],
+        "outbound": "bridge"
+      },
+      {
+        "type": "logical",
+        "mode": "or",
+        "rules": [
+          {
+            "type": "logical",
+            "mode": "and",
+            "rules": [
+              {
+                "clash_mode": "global",
+                "invert": true
+              },
+              {
+                "type": "logical",
+                "mode": "or",
+                "rules": [
+                  {
+                    "type": "logical",
+                    "mode": "and",
+                    "rules": [
+                      {
+                        "network": "udp"
+                      },
+                      {
+                        "invert": true,
+                        "port": [
+                          443,
+                          8443
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "rule_set": "geoip-cn"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "ip_is_private": true
+          },
+          {
+            "clash_mode": "direct"
+          }
+        ],
+        "outbound": "direct"
+      },
+      {
+        "network": "icmp",
+        "outbound": "direct"
+      },
+      {
+        "action": "sniff",
+        "sniffer": [
+          "http",
+          "tls",
+          "quic",
+          "dns",
+          "bittorrent"
+        ]
+      },
+      {
+        "protocol": "dns",
+        "action": "hijack-dns"
+      },
+      {
+        "clash_mode": "global",
+        "outbound": "proxy"
+      },
+      {
+        "rule_set": "geosite-cn",
+        "outbound": "direct"
+      },
+      {
+        "inbound": "mixed-in",
+        "action": "resolve"
+      },
+      {
+        "ip_is_private": true,
+        "outbound": "direct"
+      },
+      {
+        "rule_set": "geoip-cn",
+        "outbound": "direct"
+      }
+    ],
+    "rule_set": [
+      {
+        "type": "remote",
+        "tag": "geoip-cn",
+        "format": "binary",
+        "url": "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-cn.srs"
+      },
+      {
+        "type": "remote",
+        "tag": "geosite-cn",
+        "format": "binary",
+        "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-cn.srs"
+      }
+    ],
+    "final": "proxy",
+    "auto_detect_interface": true,
+    "default_domain_resolver": "dns-direct",
+    "default_http_client": "rule-download"
+  },
+  "experimental": {
+    "cache_file": {
+      "enabled": true,
+      "store_dns": true
+    }
+  },
+  "http_clients": [
+    {
+      "tag": "rule-download",
+      "detour": "proxy"
+    }
+  ]
+}

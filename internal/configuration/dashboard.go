@@ -14,9 +14,9 @@ import (
 
 const managedDashboardPath = "sing-man-dashboard"
 
-// PrepareDesktopDashboard adds the official dashboard only when the profile has no dashboard settings.
-// The desktop host checks the candidate and verifies the listener belongs to the started core.
-func PrepareDesktopDashboard(raw []byte) (candidate []byte, address, secret string, err error) {
+// PrepareDashboard adds the official dashboard only when the profile has no dashboard settings.
+// The host checks the candidate and verifies the listener belongs to the started core.
+func PrepareDashboard(raw []byte) (candidate []byte, address, secret string, err error) {
 	var document map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &document); err != nil || document == nil {
 		return nil, "", "", errors.New("configuration is not a JSON object")

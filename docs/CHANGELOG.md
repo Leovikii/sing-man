@@ -1,6 +1,13 @@
 # Changelog
 
-## 0.1.0
+## 0.1.0-rc.2
+
+- Store profiles as separate JSON files and manage inactive profiles without switching.
+- Import a local configuration, subscribe to a complete configuration or build one from subscription nodes.
+- Use public HTTPS subscription endpoints trusted by your system. Private host exceptions and subscription CA files are no longer supported.
+- Update SSH scripts to use the app, core, webui, config and override command groups. Run `sing-man --help` for options.
+
+## 0.1.0 (withdrawn)
 
 - Improve Windows smart startup and resume network monitoring after a connection change or wake.
 - Fix control panel dismissal on startup and Escape, and restore access to profile dialogs.

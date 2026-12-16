@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"time"
 	"unsafe"
@@ -41,17 +42,22 @@ func windowIPCAttributes(user string) (*windows.SecurityAttributes, error) {
 	return &windows.SecurityAttributes{Length: uint32(unsafe.Sizeof(windows.SecurityAttributes{})), SecurityDescriptor: descriptor}, nil
 }
 
-func signalWindow(user, action string) {
+func signalWindow(user, action string) bool {
 	event, err := windows.OpenEvent(windows.EVENT_MODIFY_STATE, false, windowEvent(user, action))
-	if err == nil {
-		defer windows.CloseHandle(event)
-		windows.SetEvent(event)
+	if err != nil {
+		return false
 	}
+	defer windows.CloseHandle(event)
+	return windows.SetEvent(event) == nil
 }
 
 func requestQuit(lock windows.Handle, user string) error {
+	// Keep waiting for the user's decision without reopening a cancelled dialog.
+	sent := false
 	for range 15 {
-		signalWindow(user, "exit")
+		if !sent {
+			sent = signalWindow(user, "exit")
+		}
 		status, err := windows.WaitForSingleObject(lock, 1000)
 		if err != nil {
 			return err
@@ -94,7 +100,6 @@ func monitorWindow(user string, attributes *windows.SecurityAttributes, show, qu
 				go show()
 			case windows.WAIT_OBJECT_0 + 2:
 				go quit()
-				return
 			default:
 				return
 			}
@@ -235,7 +240,7 @@ func (b *Backend) enableProxy(ctx context.Context, client *winservice.Client, pr
 		return err
 	}
 	state.Owned = server
-	if err := b.save("proxy.json", state); err != nil {
+	if err := b.save("runtime/proxy.json", state); err != nil {
 		return err
 	}
 	if b.proxyKey == internetSettings {
@@ -289,7 +294,7 @@ func (b *Backend) endSession() error {
 }
 
 func (b *Backend) restoreProxyLocked() error {
-	path := filepath.Join(b.dir, "proxy.json")
+	path := filepath.Join(b.dir, "runtime/proxy.json")
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -309,4 +314,28 @@ func (b *Backend) restoreProxyLocked() error {
 		winservice.RefreshProxy()
 	}
 	return os.Remove(path)
+}
+
+func openExplorer(args ...string) error {
+	dir, err := windows.GetWindowsDirectory()
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command(filepath.Join(dir, "explorer.exe"), args...)
+	if err = cmd.Start(); err != nil {
+		return err
+	}
+	return cmd.Process.Release()
+}
+
+func desktopWorkDir() string {
+	user, err := sessionUser()
+	if err != nil {
+		return ""
+	}
+	root, err := windows.KnownFolderPath(windows.FOLDERID_ProgramData, 0)
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(root, "Sing Man", "run", user)
 }

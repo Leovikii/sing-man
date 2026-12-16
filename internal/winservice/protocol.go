@@ -22,6 +22,7 @@ type Operation string
 
 const (
 	Handshake       Operation = "handshake"
+	ResetWorkDir    Operation = "resetWorkDir"
 	Status          Operation = "status"
 	Check           Operation = "check"
 	Start           Operation = "start"

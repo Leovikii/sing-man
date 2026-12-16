@@ -1,6 +1,7 @@
 package configuration
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -9,19 +10,35 @@ import (
 // WithoutPortLimits removes only port bypass branches from direct and desktop bridge rules.
 func WithoutPortLimits(raw []byte, desktop bool) ([]byte, error) {
 	var config map[string]json.RawMessage
+	if json.Unmarshal(raw, &config) != nil {
+		return nil, errors.New("invalid route configuration")
+	}
+	if err := removePortLimits(config, desktop, false); err != nil {
+		return nil, err
+	}
+	return json.MarshalIndent(config, "", "  ")
+}
+
+func removePortLimits(config map[string]json.RawMessage, desktop, probe bool) error {
 	var route map[string]json.RawMessage
 	var rules []json.RawMessage
 	var outbounds []struct{ Type, Tag string }
-	if json.Unmarshal(raw, &config) != nil ||
-		json.Unmarshal(config["outbounds"], &outbounds) != nil ||
+	if json.Unmarshal(config["outbounds"], &outbounds) != nil ||
 		json.Unmarshal(config["route"], &route) != nil ||
-		json.Unmarshal(route["rules"], &rules) != nil {
-		return nil, errors.New("invalid route configuration")
+		route["rules"] == nil {
+		return errors.New("invalid route configuration")
+	}
+	// Only logical branches can be removed. Escaped strings need full decoding.
+	if probe && !bytes.Contains(route["rules"], []byte(`"logical"`)) && bytes.IndexByte(route["rules"], '\\') < 0 {
+		return errors.New("configuration does not support changing the port scope")
+	}
+	if json.Unmarshal(route["rules"], &rules) != nil {
+		return errors.New("invalid route configuration")
 	}
 	types := make(map[string]string, len(outbounds))
 	for _, outbound := range outbounds {
 		if outbound.Type == "bridge" && !desktop {
-			return nil, errors.New("configuration is not a Linux port template")
+			return errors.New("configuration is not a Linux port template")
 		}
 		if outbound.Tag != "" {
 			types[outbound.Tag] = outbound.Type
@@ -38,6 +55,9 @@ func WithoutPortLimits(raw []byte, desktop bool) ([]byte, error) {
 				(rule["action"] == nil || action == "route" || action == "bypass") {
 				candidate, cut := prunePortBranches(raw, rule, 0)
 				if cut {
+					if probe {
+						return nil
+					}
 					changed = true
 					if candidate != nil {
 						kept = append(kept, candidate)
@@ -49,11 +69,11 @@ func WithoutPortLimits(raw []byte, desktop bool) ([]byte, error) {
 		kept = append(kept, raw)
 	}
 	if !changed {
-		return nil, errors.New("configuration does not support changing the port scope")
+		return errors.New("configuration does not support changing the port scope")
 	}
 	route["rules"], _ = json.Marshal(kept)
 	config["route"], _ = json.Marshal(route)
-	return json.MarshalIndent(config, "", "  ")
+	return nil
 }
 
 // A removed bypass branch never matches. In an AND, that removes the entire

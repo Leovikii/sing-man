@@ -34,6 +34,13 @@ func Write(name string, data []byte, mode os.FileMode) error {
 	return write(name, bytes.NewReader(data), mode, nil)
 }
 
+func WriteOwned(name string, data []byte, mode os.FileMode, group int) error {
+	if group < 0 || uint64(group) >= 1<<32-1 {
+		return fmt.Errorf("invalid group %d", group)
+	}
+	return write(name, bytes.NewReader(data), mode.Perm(), &syscall.Stat_t{Uid: uint32(os.Geteuid()), Gid: uint32(group)})
+}
+
 func CopyFile(source, target string, mode os.FileMode) error {
 	file, err := os.Open(source)
 	if err != nil {

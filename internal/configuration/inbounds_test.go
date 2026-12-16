@@ -7,7 +7,9 @@ import (
 
 func TestDesktopIPv6OverrideOnlyChangesPreset(t *testing.T) {
 	data := []byte(`{"inbounds":[{"type":"tun","address":["172.19.0.1/30","fdfe:dcba:9876::1/126","fd00::1/64"]}]}`)
-	if !DesktopIPv6Available(data) {
+	p := Profile{Raw: data}
+	p.ReadCapabilities()
+	if !p.Capabilities.IPv6 {
 		t.Fatal("the preset is not offered for IPv6 override")
 	}
 	for _, disabled := range []bool{false, true} {

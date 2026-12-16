@@ -6,6 +6,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/Leovikii/sing-man/internal/configuration"
 )
 
 func TestBootLockRecovery(t *testing.T) {
@@ -78,8 +80,10 @@ func TestOverrideCache(t *testing.T) {
 	c := &overrideCache{}
 	for _, item := range []struct{ id, raw string }{{"a", "{}"}, {"a", "{}"}, {"b", "{}"}, {"b", "invalid"}, {"b", "{}"}} {
 		raw := []byte(item.raw)
-		p, l := c.available(item.id, raw)
-		wp, wl := overrideAvailability(raw)
+		p, l := c.available(item.id, configDigest(raw), raw)
+		_, portErr := configuration.WithoutPortLimits(raw, false)
+		_, logErr := configuration.ApplyLogLevel(raw, "info")
+		wp, wl := portErr == nil, logErr == nil
 		if p != wp || l != wl || c.profile != item.id || c.digest != configDigest(raw) {
 			t.Fatal(item)
 		}

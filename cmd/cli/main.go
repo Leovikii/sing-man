@@ -36,36 +36,55 @@ var version = "dev"
 func main() {
 	if err := run(os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		if len(os.Args) > 1 && os.Args[1] == "install-core" && errors.Is(err, syscall.ENOSPC) {
+		if len(os.Args) > 2 && os.Args[1] == "core" && (os.Args[2] == "install" || os.Args[2] == "update") && errors.Is(err, syscall.ENOSPC) {
 			os.Exit(28)
 		}
 		os.Exit(1)
 	}
 }
 
-var commands = [...]struct{ name, arguments, description string }{
-	{"init", " [--webui=true|false] [--bind IP:PORT] [--username NAME --password-stdin]", "Initialize Sing Man or change WebUI availability"},
-	{"core", " start|stop|restart|logs|enable|disable", "Manage the sing-box service"},
-	{"config", " import FILE", "Validate and apply a local sing-box configuration"},
-	{"override", " on|off|ports all|config|log LEVEL", "Manage overrides while the WebUI is enabled"},
-	{"status", "", "Show the WebUI, worker and boot status"},
-	{"start", "", "Start the WebUI and worker"},
-	{"stop", "", "Stop the WebUI and worker"},
-	{"restart", "", "Restart the WebUI and worker"},
-	{"enable", "", "Enable startup at boot"},
-	{"disable", "", "Disable startup at boot"},
-	{"health", " [--url]", "Check that the WebUI is ready"},
+var commands = []struct{ name, arguments, description string }{
+	{"init", " [--webui=true|false] [--bind IP:PORT] [--names NAMES] [--username NAME --password-stdin]", "Initialize Sing Man"},
+	{"status", "", "Show service status"},
 	{"version", "", "Show the installed version"},
-	{"setup", " [--bind IP:PORT] [--names NAMES] [--username NAME]", "Initialize the WebUI, optionally reading the password from stdin"},
-	{"passwd", " [--username NAME | --reset]", "Change or reset WebUI credentials"},
-	{"listen", " --bind IP:PORT [--names NAMES]", "Change the WebUI address"},
-	{"update", " app VERSION", "Update Sing Man to a published version"},
-	{"update-status", " app|core", "Show the last update task and result"},
-	{"uninstall", "", "Uninstall Sing Man"},
-	{"install-core", " [--preview] [--direct] [--upgrade]", "Install or update sing-box"},
-	{"uninstall-core", " [--direct]", "Remove managed sing-box and retain its configuration"},
-	{"apply-update", " TARGET TASK-ID", ""},
-	{"serve", "", ""}, {"worker", "", ""}, {"boot", "", ""}, {"prepare-uninstall", "", ""},
+	{"app update", " [--version VERSION]", "Update Sing Man"},
+	{"app update-status", "", "Show the last application update"},
+	{"app uninstall", "", "Remove Sing Man, settings, credentials and caches"},
+	{"core install", " [--preview] [--direct]", "Install sing-box"},
+	{"core update", " [--preview] [--direct]", "Update sing-box"},
+	{"core update-status", "", "Show the last kernel update"},
+	{"core uninstall", " [--direct]", "Remove sing-box and keep profiles"},
+	{"core start", "", "Start sing-box"}, {"core stop", "", "Stop sing-box"}, {"core restart", "", "Restart sing-box"},
+	{"core enable", "", "Start sing-box at boot"}, {"core disable", "", "Disable sing-box startup"},
+	{"core status", "", "Show sing-box status"}, {"core logs", "", "Read sing-box logs"},
+	{"webui enable", "", "Enable the WebUI"}, {"webui disable", "", "Disable the WebUI"},
+	{"webui start", "", "Start the WebUI and worker"}, {"webui stop", "", "Stop the WebUI and worker"}, {"webui restart", "", "Restart the WebUI and worker"},
+	{"webui autostart", " enable|disable", "Set WebUI startup at boot"},
+	{"webui status", " [--wait [--url]]", "Show WebUI status or wait for readiness"},
+	{"webui listen", " --bind IP:PORT [--names NAMES]", "Change the WebUI listener"},
+	{"webui passwd", " [--username NAME]", "Change WebUI credentials"},
+	{"webui reset", "", "Clear WebUI credentials and sessions"},
+	{"config list", "", "List profiles and IDs"}, {"config show", " ID", "Print saved JSON"}, {"config check", " ID", "Validate a profile"},
+	{"config import", " FILE", "Import local JSON"},
+	{"config add", " --type subscription|nodes --name NAME", "Read an HTTPS URL from stdin"},
+	{"config edit", " ID [--name NAME] [--file FILE | --url-stdin] [--type subscription|nodes]", "Rename or replace a profile"},
+	{"config use", " ID", "Use a profile"}, {"config update", " ID", "Refresh a subscription"}, {"config remove", " ID", "Delete a profile"},
+	{"override enable", "", "Enable configuration overrides"}, {"override disable", "", "Disable configuration overrides"},
+	{"override status", "", "Show configuration overrides"}, {"override ports", " all|config", "Set port scope"}, {"override log", " LEVEL", "Set log level or default"},
+	{"apply-update", " TARGET TASK-ID", ""}, {"serve", "", ""}, {"worker", "", ""}, {"boot", "", ""}, {"prepare-uninstall", "", ""},
+}
+
+func commandFlags(name string) *flag.FlagSet {
+	f := flag.NewFlagSet(name, flag.ContinueOnError)
+	f.SetOutput(io.Discard)
+	return f
+}
+
+func requireRoot() error {
+	if os.Geteuid() != 0 {
+		return errors.New("run as root")
+	}
+	return nil
 }
 
 func helpFlag(value string) bool { return value == "-h" || value == "--help" }
@@ -80,40 +99,46 @@ func run(args []string) error {
 		}
 		return interactive()
 	}
-	if len(args) == 1 && helpFlag(args[0]) {
-		fmt.Println("Usage: sing-man <command> [options]\n\nCommands:")
-		for _, command := range commands {
-			if command.description != "" {
-				fmt.Printf("  %-13s %s\n", command.name, command.description)
+	if len(args) == 1 && args[0] == "--version" {
+		args[0] = "version"
+	}
+	group := args[0]
+	switch group {
+	case "app", "config", "core", "webui", "override":
+		if len(args) > 1 && !helpFlag(args[1]) {
+			args = append([]string{group + " " + args[1]}, args[2:]...)
+		}
+	default:
+		group = ""
+	}
+	if len(args) == 1 && helpFlag(args[0]) || group != "" && (args[0] == group && (len(args) == 1 || len(args) == 2 && helpFlag(args[1]))) {
+		fmt.Println("Usage: sing-man <command> [options]")
+		for _, c := range commands {
+			if c.description != "" && (group == "" || strings.HasPrefix(c.name, group+" ")) {
+				fmt.Printf("  %-20s %s\n", c.name, c.description)
 			}
 		}
-		fmt.Println("\nRun 'sing-man <command> -h' for command usage.")
-		return nil
-	}
-	if len(args) == 1 && args[0] == "--version" {
-		fmt.Println("Sing Man " + version)
+		fmt.Println("Run sing-man <command> -h for options.")
 		return nil
 	}
 	var usage string
-	for _, command := range commands {
-		if args[0] != command.name {
+	for _, c := range commands {
+		if args[0] != c.name {
 			continue
 		}
-		usage = "Usage: sing-man " + command.name + command.arguments
+		usage = "Usage: sing-man " + c.name + c.arguments
 		if len(args) == 2 && helpFlag(args[1]) {
 			fmt.Println(usage)
-			if command.description != "" {
-				fmt.Println(command.description)
-			}
+			fmt.Println(c.description)
 			return nil
 		}
-		if len(args) > 1 && command.arguments == "" {
-			return fmt.Errorf("unexpected argument %q\n%s", args[1], usage)
+		if len(args) > 1 && c.arguments == "" {
+			return errors.New(usage)
 		}
 		break
 	}
 	if usage == "" {
-		return fmt.Errorf("unknown command %q. Run 'sing-man -h' for help", args[0])
+		return errors.New("unknown command. Run 'sing-man -h' for help")
 	}
 	if args[0] == "version" {
 		fmt.Println("Sing Man " + version)
@@ -125,48 +150,52 @@ func run(args []string) error {
 	switch args[0] {
 	case "init":
 		return initialize(args[1:])
-	case "config":
-		if len(args) != 3 || args[1] != "import" {
-			return errors.New(usage)
+	case "config list", "config import", "config add", "config edit", "config show", "config check", "config use", "config update", "config remove":
+		return configCommand(args, usage)
+	case "core logs":
+		for _, line := range manager.Logs(context.Background()) {
+			fmt.Println(line)
 		}
-		return (manager.Manager{Version: version}).ImportLocal(context.Background(), filepath.Base(args[2]), args[2])
-	case "core":
+		return nil
+	case "core start", "core stop", "core restart":
+		return (manager.Manager{Version: version}).RunLocal(context.Background(), strings.TrimPrefix(args[0], "core "), "")
+	case "core enable", "core disable":
+		return (manager.Manager{Version: version}).RunLocal(context.Background(), "setCoreBoot", strings.TrimPrefix(args[0], "core "))
+	case "core status":
+		c, err := platform.Read(context.Background())
+		if err != nil {
+			return err
+		}
+		delayed, err := platform.CoreBootDelayed(context.Background())
+		if err != nil {
+			return err
+		}
+		fmt.Printf("Running: %t\nStartup at boot: %t\nVersion: %s\n", c.Running, c.Boot || delayed, c.Version)
+		return nil
+	case "override status":
+		settings, err := manager.ReadOverrideSettings(context.Background())
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(settings)
+	case "override enable", "override disable":
+		value := "off"
+		if args[0] == "override enable" {
+			value = "on"
+		}
+		return (manager.Manager{Version: version}).RunLocal(context.Background(), "setConfigOverrides", value)
+	case "override ports", "override log":
 		if len(args) != 2 {
 			return errors.New(usage)
 		}
-		ctx := context.Background()
-		switch args[1] {
-		case "logs":
-			for _, line := range manager.Logs(ctx) {
-				fmt.Println(line)
-			}
-			return nil
-		case "start", "stop", "restart":
-			return (manager.Manager{Version: version}).RunLocal(ctx, args[1], "")
-		case "enable", "disable":
-			return (manager.Manager{Version: version}).RunLocal(ctx, "setCoreBoot", args[1])
-		default:
-			return errors.New(usage)
-		}
-	case "override":
-		m := manager.Manager{Version: version}
-		ctx := context.Background()
-		if len(args) == 2 && (args[1] == "on" || args[1] == "off") {
-			return m.RunLocal(ctx, "setConfigOverrides", args[1])
-		}
-		if len(args) == 3 {
-			switch args[1] {
-			case "ports":
-				return m.RunLocal(ctx, "mode", args[2])
-			case "log":
-				level := args[2]
-				if level == "default" {
-					level = ""
-				}
-				return m.RunLocal(ctx, "setLogLevel", level)
+		kind, value := "mode", args[1]
+		if args[0] == "override log" {
+			kind = "setLogLevel"
+			if value == "default" {
+				value = ""
 			}
 		}
-		return errors.New(usage)
+		return (manager.Manager{Version: version}).RunLocal(context.Background(), kind, value)
 	case "status":
 		ctx := context.Background()
 		status, err := platform.ReadPanelStatus(ctx)
@@ -183,15 +212,30 @@ func run(args []string) error {
 			}
 		}
 		return errors.Join(err, coreErr)
-	case "start", "stop", "restart", "enable", "disable":
-		return controlPanel(args[0])
-	case "serve":
-		return serve()
-	case "health":
-		if len(args) != 1 && (len(args) != 2 || args[1] != "--url") {
+	case "webui start", "webui stop", "webui restart":
+		return controlPanel(strings.TrimPrefix(args[0], "webui "))
+	case "webui autostart":
+		if len(args) != 2 || args[1] != "enable" && args[1] != "disable" {
 			return errors.New(usage)
 		}
-		if err := manager.WaitApp(context.Background(), version); err != nil || len(args) == 1 {
+		return controlPanel(args[1])
+	case "webui enable", "webui disable":
+		return configureWebUI(context.Background(), args[0] == "webui enable", "", nil)
+	case "serve":
+		return serve()
+	case "webui status":
+		if len(args) == 1 {
+			status, err := platform.ReadPanelStatus(context.Background())
+			if err != nil {
+				return err
+			}
+			fmt.Printf("Enabled: %t\nWebUI: %s\nWorker: %s\nStartup at boot: %s\n", manager.WebUIEnabled(), status.WebUI, status.Worker, status.Boot)
+			return nil
+		}
+		if args[1] != "--wait" || len(args) > 3 || len(args) == 3 && args[2] != "--url" {
+			return errors.New(usage)
+		}
+		if err := manager.WaitApp(context.Background(), version); err != nil || len(args) == 2 {
 			return err
 		}
 		site, err := store.Read[server.Site](filepath.Join(manager.ConfigDir, "host.json"))
@@ -205,36 +249,37 @@ func run(args []string) error {
 		return manager.Boot(context.Background())
 	case "prepare-uninstall":
 		return manager.PrepareUninstall(context.Background())
-	case "uninstall":
-		if os.Geteuid() != 0 {
-			return errors.New("run uninstall as root")
+	case "app uninstall":
+		if err := requireRoot(); err != nil {
+			return err
 		}
+		fmt.Fprintln(os.Stderr, "Removing Sing Man, settings, WebUI credentials and caches.")
 		return manager.Uninstall(context.Background())
-	case "uninstall-core":
-		if os.Geteuid() != 0 {
-			return errors.New("run uninstall-core as root")
+	case "core uninstall":
+		if err := requireRoot(); err != nil {
+			return err
 		}
 		if len(args) > 2 || (len(args) == 2 && args[1] != "--direct") {
 			return errors.New(usage)
 		}
 		_, direct := manager.UpdateOptions("core")
 		return manager.UninstallCore(context.Background(), direct || len(args) == 2)
-	case "install-core":
-		if os.Geteuid() != 0 {
-			return errors.New("run install-core as root")
+	case "core install", "core update":
+		if err := requireRoot(); err != nil {
+			return err
 		}
-		options := flag.NewFlagSet("install-core", flag.ContinueOnError)
+		options := commandFlags(args[0])
 		defaultPreview, defaultDirect := manager.UpdateOptions("core")
 		preview := options.Bool("preview", defaultPreview, "include preview core packages")
 		direct := options.Bool("direct", defaultDirect, "download directly from GitHub")
-		upgrade := options.Bool("upgrade", false, "update to the latest eligible package if newer")
+		upgrade := args[0] == "core update"
 		if err := options.Parse(args[1:]); err != nil {
 			return err
 		}
 		if options.NArg() != 0 {
 			return errors.New(usage)
 		}
-		return manager.InstallCore(context.Background(), *direct, *preview, *upgrade)
+		return manager.InstallCore(context.Background(), *direct, *preview, upgrade)
 	case "apply-update":
 		if len(args) == 2 && args[1] == "app" && os.Geteuid() == 0 {
 			return manager.FinishAppUpdate(context.Background())
@@ -243,95 +288,54 @@ func run(args []string) error {
 			return errors.New(usage)
 		}
 		return manager.RunUpdate(context.Background(), args[1], args[2], version)
-	case "update":
-		if len(args) != 3 || args[1] != "app" || strings.HasPrefix(args[2], "-") {
-			return errors.New(usage)
-		}
-		if err := manager.RequestAppUpdate(version, args[2]); err != nil {
-			return err
-		}
-		fmt.Println("Application update requested. Run 'sing-man update-status app' for the result.")
-		return nil
-	case "update-status":
-		if len(args) != 2 || (args[1] != "app" && args[1] != "core") {
-			return errors.New(usage)
-		}
-		if os.Geteuid() != 0 {
-			return errors.New("run update-status as root")
-		}
-		return manager.WriteUpdateStatus(os.Stdout, args[1])
-	case "setup":
-		options := flag.NewFlagSet("setup", flag.ContinueOnError)
-		options.SetOutput(io.Discard)
-		bind := options.String("bind", server.DefaultBind, "")
-		names := options.String("names", "", "")
-		username := options.String("username", "", "")
-		if err := options.Parse(args[1:]); err != nil {
-			return fmt.Errorf("%w\n%s", err, usage)
-		}
-		if options.NArg() != 0 {
-			return fmt.Errorf("unexpected argument %q\n%s", options.Arg(0), usage)
-		}
-		if os.Geteuid() != 0 {
-			return errors.New("run setup as root")
-		}
-		var credentials *server.Credentials
-		if *username != "" {
-			password, err := readPassword()
-			if err != nil {
+	case "app update":
+		if len(args) == 1 {
+			if err := (manager.Manager{Version: version}).RunCommand(context.Background(), manager.Command{Kind: "checkUpdate", Target: "app"}); err != nil {
 				return err
 			}
-			credentials = &server.Credentials{Username: *username, Password: password}
+			status := manager.ReadUpdateProgress("app")
+			if status.State != "available" {
+				return manager.WriteUpdateStatus(os.Stdout, "app")
+			}
+			if err := (manager.Manager{Version: version}).RunCommand(context.Background(), manager.Command{Kind: "installUpdate", Target: "app", ExpectedVersion: status.Version}); err != nil {
+				return err
+			}
+		} else if len(args) == 3 && args[1] == "--version" {
+			if err := manager.RequestAppUpdate(version, args[2]); err != nil {
+				return err
+			}
+		} else {
+			return errors.New(usage)
 		}
-		lock, err := manager.Lock()
-		if err != nil {
+		fmt.Println("Update requested. Run 'sing-man app update-status' for the result.")
+		return nil
+	case "app update-status", "core update-status":
+		if err := requireRoot(); err != nil {
 			return err
 		}
-		defer lock.Close()
-		if err := manager.CheckMaintenance(); err != nil {
+		target, _, _ := strings.Cut(args[0], " ")
+		return manager.WriteUpdateStatus(os.Stdout, target)
+	case "webui reset", "webui passwd":
+		if err := requireRoot(); err != nil {
 			return err
 		}
-		account, err := user.Lookup("sing-man")
-		if err != nil {
-			return err
+		if args[0] == "webui reset" {
+			return resetWebUICredentials(context.Background(), os.Stdout)
 		}
-		gid, err := strconv.Atoi(account.Gid)
-		if err != nil {
-			return err
-		}
-		var extra []string
-		if *names != "" {
-			extra = strings.Split(*names, ",")
-		}
-		return server.Setup(manager.ConfigDir, *bind, credentials, extra, gid)
-	case "passwd":
-		if os.Geteuid() != 0 {
-			return errors.New("run passwd as root")
-		}
-		options := flag.NewFlagSet("passwd", flag.ContinueOnError)
-		options.SetOutput(io.Discard)
+		options := commandFlags("webui passwd")
+
 		username := options.String("username", "", "new WebUI administrator username")
-		reset := options.Bool("reset", false, "clear WebUI credentials and allow first-time setup")
-		const passwdUsage = "usage: sing-man passwd [--username NAME | --reset]"
 		if err := options.Parse(args[1:]); err != nil || options.NArg() != 0 {
-			return errors.New(passwdUsage)
-		}
-		usernameProvided := false
-		options.Visit(func(option *flag.Flag) { usernameProvided = usernameProvided || option.Name == "username" })
-		if *reset && usernameProvided {
-			return errors.New(passwdUsage)
-		}
-		if *reset {
-			return resetWebUICredentials()
+			return errors.New(usage)
 		}
 		password, err := readPassword()
 		if err != nil {
 			return err
 		}
-		return changeWebUICredentials(*username, password)
-	case "listen":
-		options := flag.NewFlagSet("listen", flag.ContinueOnError)
-		options.SetOutput(io.Discard)
+		return changeWebUICredentials(context.Background(), os.Stdout, *username, password)
+	case "webui listen":
+		options := commandFlags("listen")
+
 		bind := options.String("bind", "", "")
 		names := options.String("names", "", "")
 		if err := options.Parse(args[1:]); err != nil {
@@ -340,8 +344,8 @@ func run(args []string) error {
 		if *bind == "" || options.NArg() != 0 {
 			return errors.New(usage)
 		}
-		if os.Geteuid() != 0 {
-			return errors.New("run listen as root")
+		if err := requireRoot(); err != nil {
+			return err
 		}
 		var extra []string
 		options.Visit(func(option *flag.Flag) {
@@ -349,15 +353,15 @@ func run(args []string) error {
 				extra = strings.Split(*names, ",")
 			}
 		})
-		return changeListener(*bind, extra)
+		return changeListener(context.Background(), os.Stdout, *bind, extra)
 	default:
 		return errors.New("unknown Sing Man command")
 	}
 }
 
 func controlPanel(action string) error {
-	if os.Geteuid() != 0 {
-		return fmt.Errorf("run 'sing-man %s' as root", action)
+	if err := requireRoot(); err != nil {
+		return err
 	}
 	lock, err := manager.Lock()
 	if err != nil {
@@ -368,12 +372,12 @@ func controlPanel(action string) error {
 		return err
 	}
 	if (action == "start" || action == "restart" || action == "enable") && !manager.WebUIEnabled() {
-		return errors.New("WebUI is disabled. Run 'sing-man init --webui=true' to enable it")
+		return errors.New("WebUI is disabled. Run 'sing-man webui enable' to enable it")
 	}
 	if action == "start" || action == "restart" {
 		if _, err := os.Stat(filepath.Join(manager.ConfigDir, "host.json")); err != nil {
 			if errors.Is(err, os.ErrNotExist) {
-				return errors.New("WebUI is not initialized. Run 'sing-man setup -h'")
+				return errors.New("WebUI is not initialized. Run 'sing-man init -h'")
 			}
 			return err
 		}
@@ -400,30 +404,30 @@ func readPassword() (string, error) {
 	return strings.TrimSuffix(password, "\n"), nil
 }
 
-func changeWebUICredentials(username, password string) error {
-	return changeSite(func(site *server.Site) error {
+func changeWebUICredentials(ctx context.Context, out io.Writer, username, password string) error {
+	return changeSiteTo(ctx, func(site *server.Site) error {
 		if username == "" {
 			username = site.Username
 		}
 		return site.SetCredentials(server.Credentials{Username: username, Password: password})
-	}, false)
+	}, false, out)
 }
 
-func resetWebUICredentials() error {
-	return changeSite(func(site *server.Site) error { site.ClearCredentials(); return nil }, false)
+func resetWebUICredentials(ctx context.Context, out io.Writer) error {
+	return changeSiteTo(ctx, func(site *server.Site) error { site.ClearCredentials(); return nil }, false, out)
 }
 
-func changeListener(bind string, names []string) error {
-	return changeSite(func(site *server.Site) error { return site.SetListener(bind, names) }, true)
+func changeListener(ctx context.Context, out io.Writer, bind string, names []string) error {
+	return changeSiteTo(ctx, func(site *server.Site) error { return site.SetListener(bind, names) }, true, out)
 }
 
-func promptPassword(input *bufio.Scanner, terminal *unix.Termios) (string, error) {
+func withoutEcho(terminal *unix.Termios, read func() error) error {
 	if terminal != nil {
 		fd := int(os.Stdin.Fd())
 		settings := *terminal
 		settings.Lflag &^= unix.ECHO
 		if err := unix.IoctlSetTermios(fd, unix.TCSETS, &settings); err != nil {
-			return "", err
+			return err
 		}
 		defer unix.IoctlSetTermios(fd, unix.TCSETS, terminal)
 		interrupt := make(chan os.Signal, 1)
@@ -440,25 +444,34 @@ func promptPassword(input *bufio.Scanner, terminal *unix.Termios) (string, error
 			}
 		}()
 	}
-	t := menuTranslation()
-	fmt.Fprint(os.Stderr, t("New WebUI password: "))
-	if !input.Scan() {
-		return "", errors.New("password input was cancelled")
-	}
-	password := input.Text()
-	fmt.Fprint(os.Stderr, "\n", t("Confirm new password: "))
-	if !input.Scan() {
-		return "", errors.New("password confirmation was cancelled")
-	}
-	fmt.Fprintln(os.Stderr)
-	if password != input.Text() {
-		return "", errors.New("the new passwords do not match")
-	}
-	return password, nil
+
+	return read()
 }
 
-func changeSite(change func(*server.Site) error, allowUninitialized bool) error {
-	return changeSiteTo(context.Background(), change, allowUninitialized, os.Stdout)
+func promptPassword(input *bufio.Scanner, terminal *unix.Termios) (string, error) {
+	var password string
+	err := withoutEcho(terminal, func() error {
+		t := menuTranslation()
+		fmt.Fprint(os.Stderr, t("New WebUI password: "))
+		if !input.Scan() {
+			return errors.New("password input was cancelled")
+		}
+		password = input.Text()
+		fmt.Fprint(os.Stderr, "\n", t("Confirm new password: "))
+		if !input.Scan() {
+			return errors.New("password confirmation was cancelled")
+		}
+		fmt.Fprintln(os.Stderr)
+		if password != input.Text() {
+			return errors.New("the new passwords do not match")
+		}
+
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return password, nil
 }
 
 func changeSiteTo(ctx context.Context, change func(*server.Site) error, allowUninitialized bool, out io.Writer) error {
@@ -473,7 +486,7 @@ func changeSiteTo(ctx context.Context, change func(*server.Site) error, allowUni
 	file := filepath.Join(manager.ConfigDir, "host.json")
 	previous, err := os.ReadFile(file)
 	if errors.Is(err, os.ErrNotExist) && allowUninitialized {
-		mode, err := store.Read[manager.CLIMode](manager.CLIModePath)
+		mode, err := manager.ReadCLIMode()
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
@@ -485,7 +498,7 @@ func changeSiteTo(ctx context.Context, change func(*server.Site) error, allowUni
 			return err
 		}
 		mode.Bind = site.Bind
-		return store.WriteJSON(manager.CLIModePath, mode)
+		return manager.SaveCLIMode(mode)
 	}
 	if err != nil {
 		return err

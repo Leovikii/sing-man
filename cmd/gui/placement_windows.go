@@ -8,7 +8,7 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
-const windowPlacementFile = "window.json"
+const windowPlacementFile = "runtime/window.json"
 
 type windowPlacement struct {
 	Screen    string           `json:"screen"`

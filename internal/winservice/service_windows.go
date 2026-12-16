@@ -14,6 +14,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Leovikii/sing-man/internal/configuration"
+
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
 )
@@ -511,6 +513,14 @@ func watchPeer(process windows.Handle, exited func()) (func(), error) {
 
 func (e *engine) execute(ctx context.Context, request Request) (Response, error) {
 	switch request.Operation {
+	case ResetWorkDir:
+		if e.isRunning() {
+			return Response{}, errors.New("stop sing-box before cleaning")
+		}
+		if err := checkNoReparse(e.work); err != nil {
+			return Response{}, err
+		}
+		return Response{}, configuration.EmptyDirectory(e.work)
 	case Status:
 		return Response{}, nil
 	case VerifyListener:

@@ -296,7 +296,7 @@ func (site Site) acceptsHost(host string) bool {
 
 func (site Site) Validate() error {
 	if len(site.SessionKey) < 32 || (!site.NeedsSetup() && (!validUsername(site.Username) || len(site.Salt) != 32 || len(site.PasswordHash) != sha256.Size)) {
-		return errors.New("invalid WebUI credentials; run 'sing-man passwd' over SSH to reset them")
+		return errors.New("invalid WebUI credentials; run 'sing-man webui passwd' over SSH to reset them")
 	}
 	return nil
 }

@@ -7,6 +7,10 @@ export function Button({ appearance = 'secondary', className, ...props }: Button
   return <FluentButton {...props} appearance={appearance} className={mergeClasses(raised && 'ui-raised-button', className)} />
 }
 
+export function SettingsAction(props: ButtonProps) {
+  return <Button {...props} className="settings-action" />
+}
+
 export function IconButton({ label, description, className, ...props }: Omit<Extract<ButtonProps, { as?: 'button' }>, 'aria-label'> & {
   label: string
   description?: string
@@ -24,4 +28,10 @@ export function PasswordVisibilityButton({ visible, label, onToggle }: {
 }) {
   return <IconButton type="button" appearance="subtle" size="small" label={label}
     icon={visible ? <EyeOff20Regular /> : <Eye20Regular />} onClick={onToggle} />
+}
+
+export function showOverflowTitle({ currentTarget }: { currentTarget: HTMLElement }) {
+  const el = currentTarget
+  if (el.scrollWidth > el.clientWidth || el.scrollHeight > el.clientHeight) el.title = el.textContent ?? ''
+  else el.removeAttribute('title')
 }

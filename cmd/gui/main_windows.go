@@ -12,7 +12,10 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unsafe"
 
+	"github.com/Leovikii/sing-man/internal/configuration"
+	"github.com/Leovikii/sing-man/ui"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 	"golang.org/x/sys/windows"
@@ -171,7 +174,7 @@ func main() {
 	app := application.New(application.Options{
 		Name:       "Sing Man",
 		Icon:       trayIcon,
-		Assets:     application.AssetOptions{Handler: application.BundledAssetFileServer(assets)},
+		Assets:     application.AssetOptions{Handler: ui.CompressedAssets(assets, application.BundledAssetFileServer(assets))},
 		Services:   []application.Service{application.NewService(backend)},
 		OnShutdown: backend.shutdown,
 		Windows:    windowOptions,
@@ -189,7 +192,7 @@ func main() {
 	var creatingWindow bool
 	show := func() {
 		application.InvokeAsync(func() {
-			if quitting.Load() {
+			if quitting.Load() || backend.resetData.Load() {
 				return
 			}
 			if backend.windowClosing.Load() {
@@ -283,7 +286,15 @@ func main() {
 	start := menu.Add("Start").OnClick(trayAction("start"))
 	stop := menu.Add("Stop").OnClick(trayAction("stop"))
 	restart := menu.Add("Restart").OnClick(trayAction("restart"))
-	exit := menu.Add("Exit").OnClick(func(*application.Context) { backend.quit() })
+	requestExit := func() {
+		if backend.window.Load() == nil || backend.windowClosing.Load() {
+			backend.quit()
+			return
+		}
+		show()
+		app.Event.Emit("sing-man:quit-request")
+	}
+	exit := menu.Add("Exit").OnClick(func(*application.Context) { requestExit() })
 	tray.SetMenu(menu)
 	var menuLanguage string
 	var trayMode string
@@ -320,17 +331,9 @@ func main() {
 			menu.Update()
 			menuLanguage = language
 		}
-		label := "Sing Man · " + translate("Stopped", "已停止")
+		label := "Sing Man - " + translate("Stopped", "已停止")
 		if running {
-			label = "Sing Man · " + translate("Running", "运行中")
-			switch mode {
-			case "proxy":
-				label += " · " + translate("System proxy", "系统代理")
-			case "tun":
-				label += " · " + translate("TUN", "虚拟网卡")
-			case "mixed":
-				label += " · " + translate("Dual", "组合模式")
-			}
+			label = "Sing Man - " + translate("Running", "运行中")
 		}
 		if mode != trayMode {
 			tray.SetIcon(trayModeIcon(mode))
@@ -343,7 +346,7 @@ func main() {
 	}
 	updateTray()
 	backend.refreshTray = func() { application.InvokeAsync(updateTray) }
-	stopMonitor, err := monitorWindow(instance, attributes, show, backend.quit)
+	stopMonitor, err := monitorWindow(instance, attributes, show, requestExit)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -357,6 +360,15 @@ func main() {
 	})
 	if err := app.Run(); err != nil {
 		log.Fatal(err)
+	}
+	if backend.resetData.Load() {
+		// WebView2 writes its final profile files after the window closes.
+		waitForWebView()
+		if err := retryRemoval(func() error { return configuration.EmptyDirectory(backend.dir) }); err != nil {
+			message, _ := windows.UTF16PtrFromString(err.Error())
+			title, _ := windows.UTF16PtrFromString("Sing Man")
+			windows.MessageBox(0, message, title, windows.MB_ICONERROR)
+		}
 	}
 }
 
@@ -398,6 +410,51 @@ func removeTileEntry(startTile, exe string) error {
 	return registry.DeleteKey(registry.CURRENT_USER, startTile)
 }
 
+func waitForWebView() {
+	snapshot, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
+	if err != nil {
+		return
+	}
+	defer windows.CloseHandle(snapshot)
+	var entry windows.ProcessEntry32
+	entry.Size = uint32(unsafe.Sizeof(entry))
+	for err = windows.Process32First(snapshot, &entry); err == nil; err = windows.Process32Next(snapshot, &entry) {
+		if entry.ParentProcessID != uint32(os.Getpid()) || !strings.EqualFold(windows.UTF16ToString(entry.ExeFile[:]), "msedgewebview2.exe") {
+			continue
+		}
+		proc, err := windows.OpenProcess(windows.SYNCHRONIZE, false, entry.ProcessID)
+		if err == nil {
+			windows.WaitForSingleObject(proc, 5000)
+			windows.CloseHandle(proc)
+		}
+	}
+}
+
+func (b *Backend) requestDataReset() error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	if rel, err := filepath.Rel(b.dir, exe); err == nil && filepath.IsLocal(rel) {
+		return errors.New("application is in the data directory")
+	}
+	if err := b.restoreProxy(); err != nil {
+		return err
+	}
+	if autostartEnabled() {
+		if err := setAutostart(false); err != nil {
+			return err
+		}
+	}
+	b.mu.Lock()
+	b.autoStopped = true
+	b.cancelAutomaticLocked()
+	b.mu.Unlock()
+	b.resetData.Store(true)
+	b.closeToTray()
+	return nil
+}
+
 func removeUserData(dir string) error {
 	if err := removeStartTile(); err != nil {
 		return err
@@ -416,9 +473,13 @@ func removeUserData(dir string) error {
 			return err
 		}
 	}
+	return retryRemoval(func() error { return os.RemoveAll(dir) })
+}
+
+func retryRemoval(remove func() error) error {
 	var err error
 	for range 20 {
-		if err = os.RemoveAll(dir); err == nil {
+		if err = remove(); err == nil {
 			return nil
 		}
 		time.Sleep(250 * time.Millisecond)

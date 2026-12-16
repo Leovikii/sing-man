@@ -1,4 +1,4 @@
-import { HostError, type AppearancePreferences, type FrontendHost, type HostSnapshot } from 'sing-ui'
+import { HostError, emptySnapshot, type AppearancePreferences, type FrontendHost, type HostSnapshot } from 'sing-ui'
 
 type Identity = { platform: string; version: string; authenticated: boolean; setupRequired: boolean }
 
@@ -43,7 +43,7 @@ function waitForJob(signal: AbortSignal) {
   })
 }
 
-export function makeHost(identity: Identity): FrontendHost {
+export function makeHost(identity: Identity, onReset: () => void): FrontendHost {
   let awaitingUpdate = false
   let dashboardWaitSince: number | undefined
   let checkedOnLoad = false
@@ -101,7 +101,11 @@ export function makeHost(identity: Identity): FrontendHost {
     },
     execute: async (command, signal) => {
       try {
-        const result = await request<HostSnapshot | { jobId: string }>('commands', { method: 'POST', body: JSON.stringify(command), signal })
+        const result = await request<HostSnapshot | { jobId: string } | { reset: true }>('commands', { method: 'POST', body: JSON.stringify(command), signal })
+        if ('reset' in result) {
+          onReset()
+          return emptySnapshot()
+        }
         if (!('jobId' in result)) return signal.aborted ? result : track(result)
         while (!signal.aborted) {
           const job = await request<{ state: string; error?: string }>(`jobs/${encodeURIComponent(result.jobId)}`, { signal })
@@ -146,6 +150,7 @@ export function makeHost(identity: Identity): FrontendHost {
         invalidateSnapshot = undefined
       }
     },
-    readConfiguration: (id, signal) => request(id ? `configuration?profileId=${encodeURIComponent(id)}` : 'configuration', { signal }),
+    previewDraft: (input, signal) => request('configuration', { method: 'POST', body: JSON.stringify(input), signal }),
+    readConfiguration: (id, signal, preview) => request(`configuration?profileId=${encodeURIComponent(id)}${preview ? '&preview=1' : ''}`, { signal }),
   }
 }

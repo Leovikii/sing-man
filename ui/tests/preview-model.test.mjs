@@ -26,6 +26,7 @@ test('a failed update preserves the service, port mode and previous timestamp', 
   assert.equal(failed.notice.intent, 'error')
   const retried = finishOperation(failed, { kind: 'update' }, time)
   assert.equal(retried.updated, true)
+  assert.equal(retried.notice, null)
   assert.equal(retried.mode, 'all')
 })
 
@@ -50,14 +51,13 @@ test('configuration preview uses the selected profile and platform sample', () =
   const home = previewConfiguration('profiles', 'Home')
   const travel = previewConfiguration('profiles', 'Travel')
   const router = previewConfiguration('openwrt', 'Home')
-  assert.notEqual(home.filename, travel.filename)
   assert.notEqual(JSON.parse(home.content).inbounds[0].listen_port, JSON.parse(travel.content).inbounds[0].listen_port)
   assert.equal(JSON.parse(router.content).inbounds[0].type, 'tun')
-  assert.equal(router.sample, true)
+  assert.deepEqual(Object.keys(router), ['content'])
 })
 
 test('configuration input only accepts HTTPS addresses without embedded credentials', () => {
-  for (const address of ['http://example.net/config.json', 'https://user:secret@example.net/', 'not a URL']) {
+  for (const address of ['http://example.net/config.json', 'https://user:secret@example.net/', 'not a URL', 'https:example.net', 'https://example.net/#secret', 'https://example.net/' + 'a'.repeat(4096)]) {
     assert.equal(configAddress(address), null)
   }
   assert.equal(configAddress('  https://example.net/config.json?token=demo  ').hostname, 'example.net')

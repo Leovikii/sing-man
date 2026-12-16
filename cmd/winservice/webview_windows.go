@@ -14,6 +14,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/Leovikii/sing-man/internal/winservice"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
@@ -49,15 +50,10 @@ func ensureWebview() error {
 	if webviewInstalled() {
 		return nil
 	}
-	executable, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	dir, err := os.MkdirTemp(filepath.Dir(executable), "webview-")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(dir)
+	return winservice.WithWebviewStage(installWebview)
+}
+
+func installWebview(dir string) error {
 	file := filepath.Join(dir, "MicrosoftEdgeWebview2Setup.exe")
 	if err := downloadWebview(file); err != nil {
 		return err
@@ -70,23 +66,24 @@ func ensureWebview() error {
 	cmd := exec.CommandContext(ctx, file, "/silent", "/install")
 	cmd.Dir = dir
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
-	err = cmd.Run()
+	err := cmd.Run()
 	if webviewInstalled() {
 		return nil
 	}
 	return errors.Join(errors.New("WebView2 runtime was not registered"), err)
 }
 
+func checkWebviewRedirect(next *http.Request, via []*http.Request) error {
+	if len(via) > 8 || next.URL.Scheme != "https" || next.URL.User != nil || !strings.HasSuffix(strings.ToLower(next.URL.Hostname()), ".microsoft.com") {
+		return errors.New("unexpected WebView2 download redirect")
+	}
+	return nil
+}
+
 func downloadWebview(file string) error {
 	client := &http.Client{
-		Timeout: 90 * time.Second,
-		CheckRedirect: func(next *http.Request, via []*http.Request) error {
-			if len(via) > 8 || next.URL.Scheme != "https" || next.URL.User != nil ||
-				!strings.HasSuffix(strings.ToLower(next.URL.Hostname()), ".microsoft.com") {
-				return errors.New("unexpected WebView2 download redirect")
-			}
-			return nil
-		},
+		Timeout:       90 * time.Second,
+		CheckRedirect: checkWebviewRedirect,
 	}
 	response, err := client.Get("https://go.microsoft.com/fwlink/p/?LinkId=2124703")
 	if err != nil {

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -69,14 +70,13 @@ func dashboardListener(file io.Reader, inodes map[string]bool, port uint64) bool
 	return owned && rows.Err() == nil
 }
 
-func selectDashboard(core platform.Core) (dashboard.Endpoint, string) {
-	data, err := readConfig(core.Config)
-	if err != nil {
+func selectDashboard(pid int, data []byte) (dashboard.Endpoint, string) {
+	if data == nil {
 		return dashboard.Endpoint{}, "unavailable"
 	}
 	options, disabled := dashboard.Endpoints(data)
 	for _, endpoint := range options {
-		if ownsListener(core.PID, endpoint) {
+		if ownsListener(pid, endpoint) {
 			return endpoint, "ready"
 		}
 	}
@@ -110,9 +110,10 @@ type panelTarget struct {
 }
 
 type panelTargetCache struct {
-	mu      sync.Mutex
-	target  *panelTarget
-	expires time.Time
+	mu        sync.Mutex
+	resolving chan struct{}
+	target    *panelTarget
+	expires   time.Time
 }
 
 func processStart(pid int) string {
@@ -139,7 +140,8 @@ func resolvePanelTarget(ctx context.Context) (int, string, dashboard.Endpoint) {
 	if start == "" {
 		return 0, "", dashboard.Endpoint{}
 	}
-	endpoint, state := selectDashboard(platform.Core{Config: config, PID: pid})
+	data, _ := readConfig(config)
+	endpoint, state := selectDashboard(pid, data)
 	if state != "ready" || processStart(pid) != start {
 		return 0, "", dashboard.Endpoint{}
 	}
@@ -148,14 +150,41 @@ func resolvePanelTarget(ctx context.Context) (int, string, dashboard.Endpoint) {
 
 func (c *panelTargetCache) get(ctx context.Context, resolve func(context.Context) (int, string, dashboard.Endpoint)) *panelTarget {
 	c.mu.Lock()
+	for {
+		if ctx.Err() != nil {
+			c.mu.Unlock()
+			return nil
+		}
+		if target := c.target; target != nil && time.Now().Before(c.expires) && processStart(target.pid) == target.start {
+			c.mu.Unlock()
+			return target
+		}
+		pending := c.resolving
+		if pending == nil {
+			break
+		}
+		c.mu.Unlock()
+		select {
+		case <-pending:
+		case <-ctx.Done():
+			return nil
+		}
+		c.mu.Lock()
+	}
+	pending := make(chan struct{})
+	c.resolving = pending
+	c.mu.Unlock()
+	pid, start, endpoint := resolve(ctx)
+	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.resolving != pending {
+		return nil
+	}
+	close(pending)
+	c.resolving = nil
 	if ctx.Err() != nil {
 		return nil
 	}
-	if target := c.target; target != nil && time.Now().Before(c.expires) && processStart(target.pid) == target.start {
-		return target
-	}
-	pid, start, endpoint := resolve(ctx)
 	if start == "" {
 		c.clear()
 		return nil
@@ -174,7 +203,10 @@ func (c *panelTargetCache) get(ctx context.Context, resolve func(context.Context
 		defer c.mu.Unlock()
 		return c.target == target
 	})
-	target.proxy.ErrorHandler = func(w http.ResponseWriter, _ *http.Request, _ error) {
+	target.proxy.ErrorHandler = func(w http.ResponseWriter, _ *http.Request, err error) {
+		if errors.Is(err, context.Canceled) {
+			return
+		}
 		c.invalidate(target)
 		http.Error(w, "dashboard upstream unavailable", http.StatusBadGateway)
 	}
@@ -196,26 +228,29 @@ func (c *panelTargetCache) invalidate(target *panelTarget) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if target == nil || c.target == target {
+		if c.resolving != nil {
+			close(c.resolving)
+			c.resolving = nil
+		}
 		c.clear()
 	}
 }
 
-func dashboardStatus(wait *dashboard.Wait, ctx context.Context, core platform.Core, logs []string) map[string]any {
+var panelProbeClient = &http.Client{Transport: &http.Transport{IdleConnTimeout: 30 * time.Second}, Timeout: 500 * time.Millisecond, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
+func dashboardStatus(wait *dashboard.Wait, ctx context.Context, core platform.Core, data []byte, logs []string) map[string]any {
 	now := time.Now()
 	if core.PID == 0 {
 		return wait.Progress(0, now, map[string]any{"state": "unavailable", "canOpenInBrowser": false})
 	}
-	endpoint, state := selectDashboard(core)
+	endpoint, state := selectDashboard(core.PID, data)
 	if state == "pending" {
 		return wait.Progress(core.PID, now, dashboard.Preparing(endpoint, core.PID, logs))
 	}
 	if state != "ready" {
 		return wait.Progress(core.PID, now, map[string]any{"state": state, "canOpenInBrowser": false})
 	}
-	transport := &http.Transport{}
-	defer transport.CloseIdleConnections()
-	client := &http.Client{Transport: transport, Timeout: 500 * time.Millisecond, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	result := dashboard.Probe(ctx, client, endpoint, core.PID, logs)
+	result := dashboard.Probe(ctx, panelProbeClient, endpoint, core.PID, logs)
 	if result["state"] == "ready" {
 		result["managed"] = true
 		result["canOpenInBrowser"] = true

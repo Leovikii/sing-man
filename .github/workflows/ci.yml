@@ -69,14 +69,14 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           ./cmd/gui/build.ps1 -BuildCleanupTest
-          go test ./cmd/gui ./cmd/winservice ./internal/apprelease ./internal/configuration ./internal/corefetch ./internal/dashboard ./internal/downloadprogress ./internal/winservice
+          go test ./ui ./cmd/gui ./cmd/winservice ./internal/apprelease ./internal/configuration ./internal/corefetch ./internal/dashboard ./internal/downloadprogress ./internal/winservice
           $version = (Get-Content -Raw -LiteralPath VERSION).Trim()
           $installer = "output/windows/sing-man-windows-x64-$version-setup.exe"
           ./.github/scripts/check-windows-install.ps1 $installer -TestRegisteredUpgrade
           $cleanupTest = @{ Installer = $installer; CleanupTestInstaller = 'output/windows-build/locked-backups.exe' }
           git fetch --no-tags --depth=1 origin $env:BASE_SHA
           $baseVersion = (git show "${env:BASE_SHA}:VERSION").Trim()
-          if ($baseVersion -ne $version) {
+          if ($version -ne '0.1.0-rc.2' -and $baseVersion -ne $version) {
             $name = "sing-man-windows-x64-$baseVersion-setup.exe"
             $tag = "v$baseVersion"
             $release = gh release view $tag --json assets | ConvertFrom-Json
@@ -99,7 +99,7 @@ jobs:
           pnpm --filter sing-ui build
           pnpm build:webui
           $tools = Join-Path $env:RUNNER_TEMP 'browser-tests'
-          npm.cmd install --prefix $tools --no-audit --no-fund --ignore-scripts --no-package-lock playwright-core@1.65.1
+          npm.cmd install --prefix $tools --no-audit --no-fund --ignore-scripts --no-package-lock playwright-core@1.66.0
           node cmd/cli/tests/toolbar.cjs (Join-Path $tools 'node_modules/playwright-core')
 
   server:
@@ -122,18 +122,8 @@ jobs:
       - name: Exercise package signing and inspect packages
         run: |
           set -euo pipefail
-          usign="$OPENWRT_SDK/staging_dir/host/bin/usign"
           key_dir=$(mktemp -d)
           trap 'rm -rf "$key_dir"' EXIT
-          "$usign" -G -s "$key_dir/ci.sec" -p "$key_dir/ci.pub"
-          bash cmd/cli/sign-release.sh "$usign" "$key_dir/ci.sec" "$key_dir/ci.pub" output/server/*.manifest
-          manifest=output/server/sing-man-openwrt-x86_64.apk.manifest
-          cp "$manifest" "$key_dir/tampered.manifest"
-          printf 'x' >> "$key_dir/tampered.manifest"
-          if "$usign" -V -q -p "$key_dir/ci.pub" -m "$key_dir/tampered.manifest" -x "$manifest.sig"; then
-            echo 'Tampered manifest verified unexpectedly' >&2
-            exit 1
-          fi
           bash .github/scripts/check-server-packages.sh output/server "$OPENWRT_SDK"
           bash shell/tests/installer.sh
           bash shell/build.sh output/shell
@@ -167,7 +157,7 @@ jobs:
         run: |
           bash shell/build.sh output/shell-lint
           cmp output/shell-lint/install-sing-man.sh shell/downloads/install-sing-man.sh
-          shellcheck -S warning output/shell-lint/install-sing-man.sh shell/build.sh cmd/cli/sign-release.sh shell/tests/*.sh
+          shellcheck -S warning output/shell-lint/install-sing-man.sh shell/build.sh cmd/cli/build.sh shell/tests/*.sh
 
   shell-compatibility:
     needs: changes

@@ -1,12 +1,16 @@
-import { Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, DialogTrigger } from '@fluentui/react-components'
-import { Button } from './Button'
+import { Dialog, DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle } from '@fluentui/react-components'
+import { IconButton, showOverflowTitle } from './Button'
 import { Dismiss16Regular } from '@fluentui/react-icons'
-import { useLayoutEffect, useRef, type ReactNode } from 'react'
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { useVisualViewport } from './useVisualViewport'
+
+import { useLanguage } from './LanguageProvider'
 
 interface ProductDialogProps {
   open: boolean
-  title?: string
+  dirty?: boolean
+  exitBlocked?: boolean
+  title: string
   onOpenChange: (open: boolean) => void
   children: ReactNode
   footer?: ReactNode
@@ -18,7 +22,10 @@ interface ProductDialogProps {
   returnFocusTo?: HTMLElement | null
 }
 
-export function ProductDialog({ open, title, onOpenChange, children, footer, width = 'md', className = '', busy = false, closeLabel = 'Close', lang, returnFocusTo }: ProductDialogProps) {
+export function ProductDialog({ open, title, dirty, exitBlocked, onOpenChange, children, footer, width = 'md', className = '', busy = false, closeLabel, lang, returnFocusTo }: ProductDialogProps) {
+  const { t } = useLanguage()
+  const [warn, setWarn] = useState(false)
+  useLayoutEffect(() => { if (!open || !dirty) setWarn(false) }, [open, dirty])
   const restoreFocusRef = useRef<HTMLElement | null>(null)
   const wasOpenRef = useRef(false)
   const surfaceRef = useVisualViewport(open)
@@ -53,19 +60,18 @@ export function ProductDialog({ open, title, onOpenChange, children, footer, wid
           if (target?.isConnected && !target.closest('[inert]')) target.focus({ preventScroll: true })
         }
       },
-    }} open={open} onOpenChange={(_, data) => { if (!busy) onOpenChange(data.open) }} modalType="modal">
+    }} open={open} onOpenChange={(_, data) => { if (busy) return; if (!data.open && dirty) setWarn(true); else onOpenChange(data.open) }} modalType="modal">
       <DialogSurface ref={surfaceRef} lang={lang} backdropMotion={{ duration: 83, exitDuration: 83 }} className={`product-dialog product-dialog-${width} ${className}`}>
         <DialogBody className="product-dialog-body">
           <div className="product-dialog-header">
             <DialogTitle
               className="product-dialog-title"
               action={{ className: 'product-dialog-title-action', children: (
-                <DialogTrigger action="close">
-                  <Button disabled={busy} appearance="subtle" className="ui-icon-button" icon={<Dismiss16Regular />} aria-label={closeLabel} />
-                </DialogTrigger>
+                <IconButton onClick={() => onOpenChange(false)} disabled={busy} appearance="subtle" icon={<Dismiss16Regular />} label={closeLabel ?? t('Close')} />
               ) }}
             >
-              <span className="product-dialog-title-text" title={title}>{title}</span>
+              <span className="product-dialog-title-text" onMouseEnter={showOverflowTitle}>{title}</span>
+              {(warn || exitBlocked) && dirty && <span className="dialog-unsaved" role="status">{t('Unsaved changes')}</span>}
             </DialogTitle>
           </div>
           <DialogContent className="product-dialog-content">{children}</DialogContent>

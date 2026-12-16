@@ -244,12 +244,12 @@ func recoverCore(root string) error {
 		if saved {
 			return errors.New("unexpected previous core during first installation")
 		}
-		if err := os.RemoveAll(current); err != nil {
+		if err := retryCoreFile(func() error { return os.RemoveAll(current) }); err != nil {
 			return err
 		}
 	case "replace":
 		if saved {
-			if err := os.RemoveAll(current); err != nil {
+			if err := retryCoreFile(func() error { return os.RemoveAll(current) }); err != nil {
 				return err
 			}
 			if err := renameCore(backup, current); err != nil {

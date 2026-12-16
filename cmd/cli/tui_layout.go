@@ -207,7 +207,11 @@ func (s *tui) layoutCells(frame *strings.Builder, x, y, width, first, selected i
 		}
 		frame.WriteString(s.color(tone))
 		if first+index == selected {
-			frame.WriteString("\x1b[1;4m")
+			if s.trueColor {
+				frame.WriteString(strings.Replace(s.color(tuiAccent), "[38;", "[48;", 1) + "\x1b[38;2;30;30;46m")
+			} else {
+				frame.WriteString("\x1b[7m")
+			}
 		}
 		frame.WriteString(strings.Repeat(" ", padding/2) + label + strings.Repeat(" ", padding-padding/2) + tuiReset)
 		s.hit(y, x, x+width-1, func() { activate(first + index) })
@@ -255,11 +259,39 @@ func tuiCardViewport(rows []tuiRow, lines []tuiCardLine, row, col, scroll, heigh
 func (s *tui) drawCards(frame *strings.Builder, left, width, top int) {
 	rows := s.activeRows()
 	s.clampFocus(rows)
+	if width >= 107 && s.tab == 1 && len(s.state.profiles) > 0 && s.hasState {
+		split := len(s.state.profiles) + 2
+		w := width * 2 / 5
+		focus := s.row
+		if focus >= split {
+			focus = split - 1
+			for i, row := range rows[:split] {
+				if len(row.cells) > 0 && row.cells[0].profile == s.profile {
+					focus = i
+					break
+				}
+			}
+		}
+		s.drawColumn(frame, left, w, top, rows[:split], 0, focus)
+		s.drawColumn(frame, left+w+1, width-w-1, top, rows[split:], split, max(0, s.row-split))
+		return
+	}
+	s.drawColumn(frame, left, width, top, rows, 0, s.row)
+}
+
+func (s *tui) drawColumn(frame *strings.Builder, left, width, top int, rows []tuiRow, offset, focusRow int) {
 	innerWidth := width - 5
 	lines := tuiCardLines(rows, innerWidth)
-	var focus int
-	s.scroll, focus = tuiCardViewport(rows, lines, s.row, s.col, s.scroll, s.height)
-	for i, line := range lines[s.scroll:min(s.scroll+s.height, len(lines))] {
+	active := s.row == offset+focusRow
+	previous := 0
+	if active {
+		previous = s.scroll
+	}
+	scroll, focus := tuiCardViewport(rows, lines, focusRow, s.col, previous, s.height)
+	if active {
+		s.scroll = scroll
+	}
+	for i, line := range lines[scroll:min(scroll+s.height, len(lines))] {
 		y := top + i
 		fmt.Fprintf(frame, "\x1b[%d;%dH", y, left)
 		if line.title != "" || line.bottom {
@@ -268,15 +300,15 @@ func (s *tui) drawCards(frame *strings.Builder, left, width, top int) {
 		}
 		row := rows[line.row]
 		selected := -1
-		focused := focus == s.scroll+i && len(row.cells) != 0
+		focused := active && focus == scroll+i && len(row.cells) != 0
 		if focused {
 			selected = s.col
 		}
 		s.cardBody(frame, left, y, width, focused)
 		x := left + 3
 		activate := func(col int) {
-			s.row, s.col = line.row, col
-			s.activate(row.cells[col], true)
+			s.row, s.col = offset+line.row, col
+			s.activate(row.cells[col])
 		}
 		if line.end != 0 {
 			s.layoutCells(frame, x, y, line.buttonWidth, line.first, selected, row.cells[line.first:line.end], activate)
@@ -310,36 +342,72 @@ func (s *tui) writeActivity(frame *strings.Builder, x, y, width int) {
 		clipTerminal(s.text(s.activity), width-2), tuiReset)
 }
 
+func (s *tui) writeFrame(out io.Writer, frame string) error {
+	if frame == s.lastFrame {
+		return nil
+	}
+	_, err := io.WriteString(out, frame)
+	if err == nil {
+		s.lastFrame = frame
+	}
+	return err
+}
+
 func (s *tui) draw(out io.Writer, width, height int) error {
 	s.hits = s.hits[:0]
 	s.cursorX, s.cursorY = 0, 0
 	s.spinnerX, s.spinnerY = 0, 0
 	width = max(1, width-1) // Reserve the terminal's last column to prevent delayed wrap.
 	var frame strings.Builder
+	preview := s.modal != nil && s.modal.pager && s.modal.title == ""
+	if preview {
+		frame.WriteString("\x1b[?1000l\x1b[?1006l")
+	} else {
+		frame.WriteString("\x1b[?1000h\x1b[?1006h")
+	}
 	frame.WriteString("\x1b[?25l\x1b[H\x1b[2J")
 	if height < 10 || width < 27 {
 		frame.WriteString(clipTerminal(s.text("Enlarge the terminal or press Ctrl+C to exit"), width))
-		_, err := io.WriteString(out, frame.String())
-		return err
+		return s.writeFrame(out, frame.String())
 	}
 	s.width, s.height = min(width, 84), height-6
+	if width >= 107 && s.tab == 1 && s.modal == nil {
+		s.width = min(width, 132)
+	}
 	left := 1 + (width-s.width)/2
 	fmt.Fprintf(&frame, "\x1b[1;%dH", left)
 	s.drawHeader(&frame, s.width)
 	s.drawTabs(&frame, left, s.width)
-	hint := "↑↓ Move · ←→ Change · Enter Apply · 1–4/Tab Tabs · q Exit"
-	if s.modal == nil {
+	hints := []string{"Enter Apply", "q Exit", "↑↓ Move", "←→ Change", "1–5/Tab Tabs", "s Start/stop", "r Restart"}
+	if s.modal == nil && s.tab == 4 {
+		s.logPage.title, s.logPage.pager = "Logs", true
+		s.drawModal(&frame, left, 5, s.width, s.height, &s.logPage)
+		hints = []string{"↑↓ Scroll", "←→ Pan", "PgUp/PgDn Page", "1–5/Tab Tabs", "q Exit"}
+	} else if s.modal == nil {
 		s.drawCards(&frame, left, s.width, 5)
 	} else {
 		s.hits = s.hits[:0]
-		s.drawModal(&frame, left, 5, s.width, s.height)
-		hint = "Tab Move · Enter Select · Esc Close"
+		s.drawModal(&frame, left, 5, s.width, s.height, s.modal)
+		hints = []string{"Enter Select", "Esc Close", "Tab Move"}
 		if s.modal.pager {
-			hint = "↑↓ Scroll · ←→ Pan · PgUp/PgDn Page · Esc/q Close"
+			hints = []string{"Esc/q Close", "↑↓ Scroll", "←→ Pan", "PgUp/PgDn Page"}
+			if preview {
+				return s.writeFrame(out, frame.String())
+			}
 		}
 	}
+	hint := ""
+	for _, item := range hints {
+		next := strings.TrimSpace(hint + "  " + s.text(item))
+		if uniseg.StringWidth(next) > s.width {
+			break
+		}
+		hint = next
+	}
 	status, tone := s.statusLine(), tuiAccent
-	if s.modal != nil && s.modal.err != nil && s.height < 5 {
+	if s.modal != nil && s.modal.warn && s.height < 5 {
+		status = s.text("Unsaved. Esc again to discard")
+	} else if s.modal != nil && s.modal.err != nil && s.height < 5 {
 		status = "✗ " + s.text(s.modal.err.Error())
 	}
 	switch {
@@ -354,10 +422,9 @@ func (s *tui) draw(out io.Writer, width, height int) error {
 	} else if !s.showActivity() {
 		frame.WriteString(s.color(tone) + clipTerminal(status, s.width) + tuiReset)
 	}
-	fmt.Fprintf(&frame, "\x1b[%d;%dH%s%s%s", height, left, s.color(tuiMuted), clipTerminal(s.text(hint), s.width), tuiReset)
+	fmt.Fprintf(&frame, "\x1b[%d;%dH%s%s%s", height, left, s.color(tuiMuted), hint, tuiReset)
 	if s.cursorX > 0 {
 		fmt.Fprintf(&frame, "\x1b[%d;%dH\x1b[?25h", s.cursorY, s.cursorX)
 	}
-	_, err := io.WriteString(out, frame.String())
-	return err
+	return s.writeFrame(out, frame.String())
 }

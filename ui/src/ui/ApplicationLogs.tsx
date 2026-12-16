@@ -1,8 +1,9 @@
 import { Button } from './Button'
-import { useEffect, useRef } from 'react'
+import { useLayoutEffect, useRef, type RefObject } from 'react'
 import { useLanguage } from './LanguageProvider'
 
-export function ApplicationLogs({ text, onCopy, onClear, copied }: {
+export function ApplicationLogs({ position, text, onCopy, onClear, copied }: {
+  position: RefObject<{ top: number; follow: boolean }>
   text: string
   onCopy?: () => void
   onClear?: () => void
@@ -10,11 +11,10 @@ export function ApplicationLogs({ text, onCopy, onClear, copied }: {
 }) {
   const { t } = useLanguage()
   const frame = useRef<HTMLPreElement>(null)
-  const follow = useRef(true)
-  useEffect(() => {
+  useLayoutEffect(() => {
     const node = frame.current
-    if (node && follow.current) node.scrollTop = node.scrollHeight
-  }, [text])
+    if (node) node.scrollTop = position.current.follow ? node.scrollHeight : position.current.top
+  }, [position, text])
 
   return <section className="service-settings-page" aria-label={t('App logs')}>
     <h2>{t('App logs')}</h2>
@@ -26,7 +26,7 @@ export function ApplicationLogs({ text, onCopy, onClear, copied }: {
     <pre ref={frame} tabIndex={0} aria-label={t('App logs')} className="full-log-content"
       onScroll={event => {
         const { scrollTop, scrollHeight, clientHeight } = event.currentTarget
-        follow.current = scrollHeight - scrollTop - clientHeight <= 1
+        position.current = { top: scrollTop, follow: scrollHeight - scrollTop - clientHeight <= 1 }
       }}>{text || t('No logs available.')}</pre>
   </section>
 }

@@ -50,14 +50,50 @@ func TestPrintWebUIAccess(t *testing.T) {
 	if err := printWebUIAccess(&out, site, translate); err != nil {
 		t.Fatal(err)
 	}
-	if got := out.String(); !strings.Contains(got, "sing-man passwd") || strings.Contains(got, "WebUI password:") {
+	if got := out.String(); !strings.Contains(got, "sing-man webui passwd") || strings.Contains(got, "WebUI password:") {
 		t.Fatalf("unexpected existing-credential output: %q", got)
 	}
 	r, w := io.Pipe()
 	r.Close()
 	defer w.Close()
-	if err := printWebUIAccess(w, site, translate); err == nil || !strings.Contains(err.Error(), "sing-man passwd") {
+	if err := printWebUIAccess(w, site, translate); err == nil || !strings.Contains(err.Error(), "sing-man webui passwd") {
 		t.Fatalf("failed output must leave reset guidance: %v", err)
+	}
+}
+
+func TestTUIWebUIHasOneSwitch(t *testing.T) {
+	for _, lang := range []string{"en", "zh-Hans"} {
+		for _, enabled := range []bool{false, true} {
+			screen := newTUI(context.Background())
+			screen.applySnapshot(tuiSnapshot{web: enabled, preferences: manager.Preferences{Theme: "system", Language: lang}})
+			if screen.tab != 0 {
+				t.Fatal("expected Kernel on entry")
+			}
+			screen.selectTab(2)
+			var frame bytes.Buffer
+			if err := screen.draw(&frame, 80, 24); err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(frame.String(), "仅使用 CLI") || strings.Contains(frame.String(), "Use CLI without WebUI") || !strings.Contains(frame.String(), screen.text(map[bool]string{true: "On", false: "Off"}[enabled])) {
+				t.Fatal(frame.String())
+			}
+			screen.cancel()
+		}
+	}
+}
+
+func TestTUIReadonlyPreview(t *testing.T) {
+	screen := newTUI(context.Background())
+	defer screen.cancel()
+	screen.modal = &tuiModal{pager: true, lines: []string{"{", `  "log": {}`, "}"}}
+	for _, width := range []int{32, 80} {
+		var frame strings.Builder
+		if err := screen.draw(&frame, width, 24); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(frame.String(), `"log": {}`) || strings.Contains(frame.String(), "?1000h") || strings.Contains(frame.String(), "Esc/q") {
+			t.Fatal(frame.String())
+		}
 	}
 }
 
@@ -215,7 +251,7 @@ func TestTUIFormRetryKeepsInputAndAppliesResultSnapshot(t *testing.T) {
 	screen.tab = 1
 	screen.state.preferences.Language = "en"
 	screen.readSnapshot = func(context.Context) tuiSnapshot {
-		return tuiSnapshot{initialized: true, active: "new", profiles: []tuiProfile{{id: "new", name: "Retained"}}}
+		return tuiSnapshot{active: "new", profiles: []tuiProfile{{ID: "new", Name: "Retained"}}}
 	}
 	release := make(chan struct{})
 	attempts := 0
@@ -259,13 +295,28 @@ func TestTUIFormRetryKeepsInputAndAppliesResultSnapshot(t *testing.T) {
 	}
 	screen.modalButton(1)
 	collect()
-	if screen.modal != nil || screen.selectedProfile().name != "Retained" || attempts != 2 {
+	if screen.modal != nil || screen.selectedProfile().Name != "Retained" || attempts != 2 {
 		t.Fatalf("form closed without fresh profile data or submitted twice: %+v", screen.state.profiles)
 	}
 	screen.snapshots <- tuiSnapshot{}
 	screen.collect()
-	if screen.selectedProfile().id != "new" {
+	if screen.selectedProfile().ID != "new" {
 		t.Fatal("an older periodic snapshot replaced the form result")
+	}
+}
+
+func TestTUIProfileDetails(t *testing.T) {
+	s := newTUI(context.Background())
+	defer s.cancel()
+	s.state.preferences.Language = "zh-Hans"
+	s.profile = "n"
+	s.state.profiles = []tuiProfile{{ID: "n", Source: "nodes", UpdatedAt: "2026-12-15T13:20:00Z", Address: "https://example.org/secret"}}
+	p := &s.state.profiles[0]
+	total := int64(1 << 30)
+	p.NodeCount, p.SkippedCount, p.Total = 3, 1, &total
+	rows := s.configurationRows()
+	if rows[1].cells[0].value == "" || rows[4].text != "远程节点  节点 3" || rows[5].text != "总量 1 GiB" || strings.Contains(rows[1].cells[0].label, "secret") {
+		t.Fatal("incorrect subscription details")
 	}
 }
 
@@ -273,7 +324,7 @@ func TestTUIProfileFocusAndCardViewport(t *testing.T) {
 	screen := newTUI(context.Background())
 	defer screen.cancel()
 	screen.hasState = true
-	screen.state.profiles = []tuiProfile{{id: "a"}, {id: "b"}}
+	screen.state.profiles = []tuiProfile{{ID: "a"}, {ID: "b"}}
 	screen.profile = "b"
 	screen.selectTab(1)
 	rows := screen.activeRows()
@@ -311,7 +362,7 @@ func TestTUIPreferencesOverlayDefaults(t *testing.T) {
 		{"empty language", `{"themeMode":"dark","colorScheme":"pink","language":""}`, manager.Preferences{Theme: "dark", Color: "pink", Language: "system"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if err := os.WriteFile(preferencesFile, []byte(test.json), 0o600); err != nil {
+			if err := os.WriteFile(preferencesFile, []byte(`{"appearance":`+test.json+`}`), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			prefs, err := readPreferences()
@@ -416,7 +467,7 @@ func TestTUITaskLeavesNavigationOpenAndShowsDownloadProgress(t *testing.T) {
 }
 
 func TestHelpAndInvalidCommands(t *testing.T) {
-	for _, args := range [][]string{{"-h"}, {"--help"}, {"init", "-h"}, {"start", "-h"}, {"listen", "--help"}, {"update", "-h"}} {
+	for _, args := range [][]string{{"-h"}, {"--help"}, {"init", "-h"}, {"core", "start", "-h"}, {"webui", "listen", "--help"}, {"app", "update", "-h"}, {"config", "-h"}, {"override", "status", "--help"}} {
 		if err := run(args); err != nil {
 			t.Errorf("run(%q): %v", args, err)
 		}
@@ -429,11 +480,145 @@ func TestHelpAndInvalidCommands(t *testing.T) {
 		{[]string{"recover-app"}, "unknown command"},
 		{[]string{"recover-core"}, "unknown command"},
 		{[]string{"--unknown"}, "sing-man -h"},
-		{[]string{"start", "--unknown"}, "Usage: sing-man start"},
+		{[]string{"start", "--unknown"}, "unknown command"},
+		{[]string{"webui", "start", "--unknown"}, "Usage: sing-man webui start"},
+		{[]string{"install-core"}, "unknown command"},
 		{[]string{"version", "extra"}, "Usage: sing-man version"},
 	} {
 		if err := run(test.args); err == nil || !strings.Contains(err.Error(), test.hint) {
 			t.Errorf("run(%q) = %v, want %q", test.args, err, test.hint)
 		}
+	}
+}
+
+func TestTUISelectionLayoutAndPaging(t *testing.T) {
+	for _, lang := range []string{"en", "zh-Hans"} {
+		s := newTUI(t.Context())
+		defer s.cancel()
+		s.applySnapshot(tuiSnapshot{active: "a", preferences: manager.Preferences{Language: lang, Theme: "system"}, profiles: []tuiProfile{{ID: "a", Name: "A", Source: "local"}, {ID: "b", Name: "B", Source: "nodes", Address: "https://example.org"}}})
+		s.selectTab(1)
+		s.handle(tuiInput{key: "down"})
+		if s.profile != "b" || s.busy || s.state.active != "a" {
+			t.Fatal("navigation applied profile")
+		}
+		for _, w := range []int{32, 80, 107, 108, 132} {
+			var buf bytes.Buffer
+			if err := s.draw(&buf, w, 24); err != nil {
+				t.Fatal(err)
+			}
+			if (s.width > 84) != (w >= 108) {
+				t.Fatal(w, s.width)
+			}
+			if w >= 108 && !strings.Contains(buf.String(), s.text("Details")) {
+				t.Fatal("missing right column")
+			}
+			buf.Reset()
+			if err := s.draw(&buf, w, 24); err != nil || buf.Len() != 0 {
+				t.Fatal("unchanged frame redrawn", w)
+			}
+		}
+		s.newProfile()
+		for _, source := range []string{"subscription", "nodes", "local"} {
+			s.handle(tuiInput{key: "enter"})
+			if s.modal.fields[0].value != source || s.modal.fields[2].password || source == "local" && s.modal.fields[2].label != "Configuration file" {
+				t.Fatal(source)
+			}
+		}
+		s.handle(tuiInput{key: "tab"})
+		s.handle(tuiInput{key: "text", text: "a"})
+		s.handle(tuiInput{key: "escape"})
+		if s.modal == nil || !s.modal.warn {
+			t.Fatal("unprotected draft")
+		}
+		s.handle(tuiInput{key: "escape"})
+		if s.modal != nil {
+			t.Fatal("second escape")
+		}
+		s.selectTab(4)
+		s.logPage.lines = make([]string, 100)
+		s.handle(tuiInput{key: "down"})
+		s.selectTab(0)
+		s.selectTab(4)
+		if s.logPage.scroll != 1 {
+			t.Fatal("log scroll")
+		}
+	}
+}
+func TestTUIControlSemantics(t *testing.T) {
+	d := tuiDecoder{buffer: []byte{27, 3}}
+	if event, ok := d.next(false); !ok || event.key != "interrupt" {
+		t.Fatal(event)
+	}
+	s := newTUI(t.Context())
+	defer s.cancel()
+	s.state.coreKnown = true
+	s.state.core.Running = true
+	if s.directory("data").cells[0].action != nil || s.directory("work").cells[0].action != nil {
+		t.Fatal("running reset")
+	}
+	if s.toggle("Enabled", true, nil).cells[0].tone != tuiAccent {
+		t.Fatal("switch")
+	}
+	var selected string
+	s.activate(s.selectValue("Source", "a", []string{"a", "b"}, []string{"A", "B"}, func(v string) { selected = v }).cells[0])
+	if selected != "b" {
+		t.Fatal(selected)
+	}
+	s.state.core.Version = "1"
+	if r := s.updateRows("core", "sing-box"); len(r[1].cells) != 1 || r[1].cells[0].label != "[ "+s.text("Check for updates")+" ]" {
+		t.Fatal("update actions")
+	}
+	s.confirm("Delete profile", "a", func() {})
+	if s.modal.accept != "Delete" || s.modal.focus != 0 {
+		t.Fatal("confirmation")
+	}
+	total := int64(1 << 60)
+	s.state.profiles = []tuiProfile{{ID: "a", Source: "subscription"}}
+	s.state.profiles[0].Total = &total
+	s.profile = "a"
+	if !strings.Contains(s.configurationRows()[5].text, "1 EiB") {
+		t.Fatal("large traffic")
+	}
+}
+
+func TestTUISubscriptionAddress(t *testing.T) {
+	const address = "https://example.org/sub?key=a%2Bb&format=json"
+	s := newTUI(t.Context())
+	defer s.cancel()
+	for i, source := range []string{"subscription", "nodes"} {
+		s.newProfile()
+		s.modal.turnSource(i + 1)
+		if s.modal.fields[2].label != "Subscription URL" {
+			t.Fatal(source)
+		}
+		s.modal.fields[2].edit(tuiInput{key: "paste", text: address})
+		s.modal.turnSource(1)
+		s.modal.turnSource(-1)
+		if got, _ := s.modal.fields[2].window(80); got != address {
+			t.Fatalf("%s draft: %q", source, got)
+		}
+		s.profileForm(tuiProfile{ID: "a", Source: source, Address: address})
+		if got, _ := s.modal.fields[1].window(80); got != address {
+			t.Fatalf("%s edit: %q", source, got)
+		}
+	}
+}
+
+func TestPipedSubscriptionAddress(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	prev := os.Stdin
+	os.Stdin = r
+	defer func() { os.Stdin = prev }()
+	const address = "https://example.org/test?key=a%2Bb&format=json"
+	if _, err := io.WriteString(w, address+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+	if got, err := readSubscriptionAddress(); err != nil || got != address {
+		t.Fatal(got, err)
 	}
 }

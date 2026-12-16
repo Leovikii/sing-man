@@ -40,6 +40,11 @@ func interactive() error {
 	if os.Geteuid() != 0 {
 		return errors.New("run 'sing-man' as root, or use 'sing-man -h' to view commands")
 	}
+	if !initialized() {
+		if err := initialize(nil); err != nil {
+			return err
+		}
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	stop := make(chan os.Signal, 1)
@@ -186,6 +191,9 @@ func (d *tuiDecoder) next(escapeExpired bool) (tuiInput, bool) {
 			return tuiInput{key: "escape"}, true
 		}
 		switch d.buffer[1] {
+		case 3:
+			d.buffer = d.buffer[2:]
+			return tuiInput{key: "interrupt"}, true
 		case ']', 'P', '_', '^', 'X':
 			d.buffer, d.controlString = d.buffer[2:], true
 			d.controlBytes = 0
@@ -298,6 +306,7 @@ func runTUI(ctx context.Context, fd int, out *os.File, resize <-chan os.Signal) 
 		}
 		select {
 		case <-resize:
+			screen.lastFrame = ""
 			screen.dirty = true
 		default:
 		}

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { emptySnapshot, HostError, type FrontendHost, type HostCommand, type HostNotice } from './host'
+import { profileFailure, emptySnapshot, HostError, type FrontendHost, type HostCommand, type HostNotice, type HostSnapshot } from './host'
 
 export function useHost(client: FrontendHost) {
   const [snapshot, setSnapshot] = useState(emptySnapshot)
@@ -10,7 +10,7 @@ export function useHost(client: FrontendHost) {
   const lastTray = useRef(0)
   const retryAfter = useRef(0)
   const reading = useRef<AbortController | null>(null)
-  const writing = useRef<{ controller: AbortController; command: HostCommand; result?: Promise<boolean> } | null>(null)
+  const writing = useRef<{ controller: AbortController; command: HostCommand; result?: Promise<HostSnapshot | null> } | null>(null)
   const refreshQueued = useRef(false)
 
   const refresh = useCallback(async (): Promise<void> => {
@@ -82,11 +82,11 @@ export function useHost(client: FrontendHost) {
     }
   }, [client, refresh])
 
-  const execute = useCallback(async (command: HostCommand): Promise<boolean> => {
+  const execute = useCallback(async (command: HostCommand, report?: (message: string) => void): Promise<HostSnapshot | null> => {
     const current = writing.current
     if (current) {
-      if (command.kind !== 'start' || current.command.kind !== 'mode') return false
-      if (!await current.result || current.controller.signal.aborted || writing.current) return false
+      if (command.kind !== 'start' || current.command.kind !== 'mode') return null
+      if (!await current.result || current.controller.signal.aborted || writing.current) return null
     }
     const controller = new AbortController()
     const request: NonNullable<typeof writing.current> = { controller, command }
@@ -99,18 +99,24 @@ export function useHost(client: FrontendHost) {
     request.result = (async () => {
       try {
         const next = await client.execute(command, controller.signal)
-        if (controller.signal.aborted) return false
+        if (controller.signal.aborted) return null
         setSnapshot(next)
         setUnavailable(false)
         retryAfter.current = 0
-        setNotice(next.notice ?? null)
-        return next.notice?.intent !== 'error'
+        if (next.notice?.intent === 'error') {
+          const reason = next.notice.message
+          const failure = profileFailure('text' in reason ? reason.text : reason.key)
+          if (failure) report?.(failure)
+        }
+        setNotice(report ? null : next.notice ?? null)
+        return next.notice?.intent === 'error' ? null : next
       } catch (error) {
         if (!controller.signal.aborted) {
-          setNotice({ intent: 'error', message: { key: error instanceof HostError ? error.key : 'operationFailed' } })
+          if (error instanceof HostError && error.key === 'configurationInvalid') report?.('Invalid configuration')
+          if (!report) setNotice({ intent: 'error', message: { key: error instanceof HostError ? error.key : 'operationFailed' } })
           refreshQueued.current = true
         }
-        return false
+        return null
       } finally {
         if (writing.current === request) {
           writing.current = null

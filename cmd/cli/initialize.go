@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -21,8 +20,9 @@ import (
 )
 
 func initialize(args []string) error {
-	options := flag.NewFlagSet("init", flag.ContinueOnError)
+	options := commandFlags("init")
 	web := options.Bool("webui", !platform.Debian(), "enable the management WebUI")
+	names := options.String("names", "", "allowed management host names")
 	bind := options.String("bind", "", "WebUI management IP and HTTP port (default "+server.DefaultBind+")")
 	customPassword := options.Bool("password-stdin", false, "read the initial WebUI password from standard input")
 	username := options.String("username", "", "initial WebUI administrator username")
@@ -33,7 +33,7 @@ func initialize(args []string) error {
 		return errors.New("unexpected initialization argument")
 	}
 	if options.NFlag() == 0 {
-		mode, err := store.Read[manager.CLIMode](manager.CLIModePath)
+		mode, err := manager.ReadCLIMode()
 		if !errors.Is(err, os.ErrNotExist) {
 			if err != nil || !mode.WebUI {
 				return err
@@ -61,7 +61,14 @@ func initialize(args []string) error {
 	}
 	ctx := context.Background()
 	first := !initialized()
-	if err := configureWebUI(ctx, *web, *bind, credentials); err != nil {
+	var extra []string
+	if *names != "" {
+		if !*web {
+			return errors.New("--names requires an enabled WebUI")
+		}
+		extra = strings.Split(*names, ",")
+	}
+	if err := configureWebUITo(ctx, *web, *bind, credentials, os.Stdout, extra...); err != nil {
 		return err
 	}
 	if first {
@@ -71,7 +78,7 @@ func initialize(args []string) error {
 }
 
 func initialized() bool {
-	_, err := os.Stat(manager.CLIModePath)
+	_, err := manager.ReadCLIMode()
 	return err == nil
 }
 
@@ -85,9 +92,9 @@ func configureWebUI(ctx context.Context, enabled bool, bind string, credentials 
 	return configureWebUITo(ctx, enabled, bind, credentials, os.Stdout)
 }
 
-func configureWebUITo(ctx context.Context, enabled bool, bind string, credentials *server.Credentials, out io.Writer) error {
-	if os.Geteuid() != 0 {
-		return errors.New("run Sing Man initialization as root")
+func configureWebUITo(ctx context.Context, enabled bool, bind string, credentials *server.Credentials, out io.Writer, names ...string) error {
+	if err := requireRoot(); err != nil {
+		return err
 	}
 	lock, err := manager.Lock()
 	if err != nil {
@@ -97,11 +104,17 @@ func configureWebUITo(ctx context.Context, enabled bool, bind string, credential
 	if err := manager.CheckMaintenance(); err != nil {
 		return err
 	}
-	previous, err := store.Read[manager.CLIMode](manager.CLIModePath)
+	previous, err := manager.ReadCLIMode()
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	if !enabled {
+		if bind != "" {
+			var site server.Site
+			if err := site.SetListener(bind, names); err != nil {
+				return err
+			}
+		}
 		if bind == "" {
 			bind = previous.Bind
 		}
@@ -121,12 +134,12 @@ func configureWebUITo(ctx context.Context, enabled bool, bind string, credential
 			if err := platform.PanelAction(ctx, "disable"); err != nil {
 				return restore(err)
 			}
-			if err := store.WriteJSON(manager.CLIModePath, manager.CLIMode{Bind: bind}); err != nil {
+			if err := manager.SaveCLIMode(manager.CLIMode{Bind: bind}); err != nil {
 				return restore(err)
 			}
 			return nil
 		}
-		return store.WriteJSON(manager.CLIModePath, manager.CLIMode{Bind: bind})
+		return manager.SaveCLIMode(manager.CLIMode{Bind: bind})
 	}
 
 	if bind == "" {
@@ -153,7 +166,7 @@ func configureWebUITo(ctx context.Context, enabled bool, bind string, credential
 		if parseErr != nil {
 			return parseErr
 		}
-		if err := server.Setup(manager.ConfigDir, bind, credentials, nil, gid); err != nil {
+		if err := server.Setup(manager.ConfigDir, bind, credentials, names, gid); err != nil {
 			return err
 		}
 		created = true
@@ -162,7 +175,7 @@ func configureWebUITo(ctx context.Context, enabled bool, bind string, credential
 	if err != nil {
 		return err
 	}
-	listenerChanged := !created && bind != "" && site.Bind != bind
+	listenerChanged := !created && (bind != "" && site.Bind != bind || len(names) > 0)
 	credentialsChanged := !created && credentials != nil
 	if credentialsChanged {
 		if !site.NeedsSetup() {
@@ -174,7 +187,10 @@ func configureWebUITo(ctx context.Context, enabled bool, bind string, credential
 	}
 	if listenerChanged {
 		before := site
-		if err := site.SetListener(bind, nil); err != nil {
+		if bind == "" {
+			bind = site.Bind
+		}
+		if err := site.SetListener(bind, names); err != nil {
 			return err
 		}
 		if err := checkWebUIBindChange(before, site, previous.WebUI); err != nil {
@@ -201,7 +217,7 @@ func configureWebUITo(ctx context.Context, enabled bool, bind string, credential
 		reconciledOverrides = err == nil
 	}
 	if err == nil {
-		err = store.WriteJSON(manager.CLIModePath, manager.CLIMode{WebUI: true})
+		err = manager.SaveCLIMode(manager.CLIMode{WebUI: true})
 	}
 	if err != nil {
 		rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 45*time.Second)
@@ -239,12 +255,12 @@ func printWebUIAccess(out io.Writer, site server.Site, t func(string) string) er
 	if err != nil {
 		return err
 	}
-	message := t("WebUI credentials already exist. Reset them with 'sing-man passwd'.")
+	message := t("WebUI credentials already exist. Reset them with 'sing-man webui passwd'.")
 	if site.NeedsSetup() {
 		message = t("Open the WebUI to set your administrator username and password.")
 	}
 	if _, err := fmt.Fprintf(out, "\n%s\n%s\n", fmt.Sprintf(t("WebUI address: %s"), "http://"+authority+"/"), strings.TrimSuffix(message, "\n")); err != nil {
-		return fmt.Errorf("could not display WebUI access details. Reset the password with 'sing-man passwd': %w", err)
+		return fmt.Errorf("could not display WebUI access details. Reset the password with 'sing-man webui passwd': %w", err)
 	}
 	return nil
 }

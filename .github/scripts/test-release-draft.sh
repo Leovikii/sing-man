@@ -112,10 +112,9 @@ bash "$root/.github/scripts/release.sh" plan "$base"
 grep -Fx 'publish=true' "$GITHUB_OUTPUT"
 grep -Fx "sha=$RELEASE_SHA" "$GITHUB_OUTPUT"
 version=${tag#v}
-for file in "sing-man-windows-x64-$version-setup.exe" sing-man-windows-x64-setup.exe.manifest{,.ed25519,.sig} \
+for file in "sing-man-windows-x64-$version-setup.exe" sing-man-windows-x64-setup.exe.manifest{,.ed25519} \
     "sing-man-debian-amd64-$version.deb" "sing-man-openwrt-x86_64-$version.apk" \
-    sing-man-debian-amd64.deb.manifest{,.ed25519,.sig} sing-man-openwrt-x86_64.apk.manifest{,.ed25519,.sig}; do
-    if [[ "$file" == *.sig && "$version" != 0.1.0-rc.1 ]]; then continue; fi
+    sing-man-debian-amd64.deb.manifest{,.ed25519} sing-man-openwrt-x86_64.apk.manifest{,.ed25519}; do
     if [[ -n "${RELEASE_FIXTURES:-}" ]]; then
         cp -- "$RELEASE_FIXTURES/$file" "$work/build/$file"
     else
