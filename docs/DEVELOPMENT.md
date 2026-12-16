@@ -2,7 +2,9 @@
 
 `ui/` 维护共享界面及契约。`cmd/gui` 承载 Windows GUI，`cmd/cli` 承载 Debian 和 OpenWrt 的 CLI、TUI 与 WebUI。宿主共用根 Go 模块中的业务规则，平台适配器负责差异。[前端设计](UI_DESIGN.md)
 
-**当前计划**　[0.1.0 正式版开发方案](V0_1_0_PLAN.md) · [0.1.0 正式版验收台账](V0_1_0_PROGRESS.md)
+**当前计划**　[0.1.0-rc.2 开发方案](RC_2_PLAN.md) · [RC 2 验收台账](RC_2_PROGRESS.md)
+
+**0.1.0 原发行记录（已撤回）**　[开发方案](https://github.com/Leovikii/sing-man/blob/c3060593c44375447e500c0d32150a22e8abb76f/docs/V0_1_0_PLAN.md) · [验收台账](https://github.com/Leovikii/sing-man/blob/c3060593c44375447e500c0d32150a22e8abb76f/docs/V0_1_0_PROGRESS.md)
 
 **版本记录**　[变更日志](CHANGELOG.md) · [RC 1 结项台账](https://github.com/Leovikii/sing-man/blob/4355e2dc413a6c73b31136bf1e2a7ff913509c6d/docs/RC_1_PROGRESS.md) · [Beta 2 结项台账](https://github.com/Leovikii/sing-man/blob/302e8aaf84b01cf2c09117377c5fa7a2036d52f4/docs/BETA_2_PROGRESS.md)
 
@@ -82,14 +84,19 @@ OpenWrt 经 procd、UCI、ubus 适配，Debian 经 systemd、journalctl 适配�
 
 CLI 安装脚本仅负责 Sing Man 的安装与卸载，内核运维、WebUI 与密码管理全部由 Go 后端承担。[脚本开发](#脚本开发)
 
+RC 2 将按 `app`、`core`、`webui`、`config`、`override` 整理公开命令，同步调整安装器对 Go 后端的调用。方案已确认，现行命令见[服务端指南](SERVER.md)。[命令对照表](RC_2_PLAN.md#rc2-d3-cli-命令体系重构) · [安装脚本方案](RC_2_PLAN.md#rc2-d4-安装脚本与职责收束) · [验收清单](RC_2_PROGRESS.md#cli-验收清单)
+
 ### 权限与访问
 
 - 无特权 `serve` 经受限 Unix socket 调用特权 `worker`，校验对端身份与固定消息类型；SSH 与 WebUI 写入共用操作及设备锁。
 - 登录限速并限制请求体；UI/API 校验 Host，会话 Cookie 使用 `HttpOnly`、`SameSite` 及主机专属范围，写入校验来源与 CSRF。会话存于有界内存表（重启失效），登出同时撤销 Dashboard 链接、Cookie 及活动代理连接。[HTTP 路由](../internal/server)
 - 订阅仅接受无内嵌凭据的 HTTPS，使用 `User-Agent: sing-box`，逐跳校验重定向、地址与大小，默认拒绝私网/回环地址（私有订阅须管理员逐主机授权），日志与错误不得泄露凭据。[用户指南](SERVER.md)
+- [RC 2 计划](RC_2_PLAN.md#rc2-n2-共享节点转换器)移除 Linux 订阅主机白名单和额外 CA 文件支持，三端统一使用公网 HTTPS 和系统信任库。此项待实施。
 
 ### 配置与设备状态
 
+- [RC 2 目录方案](RC_2_PLAN.md#rc2-d1-配置原文与应用数据)将统一三端的 `settings.json` 和 `profiles/`，宿主状态与内核工作目录分开管理。[目录验收清单](RC_2_PROGRESS.md#目录验收清单)
+- [RC 2 共享后端重构](RC_2_PLAN.md#rc2-d2-共享后端重构)将配置管理和订阅处理收束到共享 Go 实现，平台适配器负责权限、服务控制和配置交付。[共享后端验收清单](RC_2_PROGRESS.md#共享后端验收清单)
 - `/etc/sing-man/` 存配置与档案原文，事务及回退包存于 OpenWrt `/usr/lib/sing-man/state/` 或 Debian `/var/lib/sing-man/`；写入校验归属并用临时文件 + `fsync` + 原子改名。
 - 首次初始化 OpenWrt 默认启用 WebUI、Debian 默认禁用，默认监听 `[::]:9091`；改密或重置会失效旧会话，修改监听经健康检查提交，失败恢复。[SSH 用法](SERVER.md#webui-management)
 - 自动识别既有 sing-box 包、二进制与原生服务；自启与运行状态分离，原生自启链接与延迟任务互斥，卸载时恢复原生自启。配置变更经 `sing-box check`、持锁复核摘要与运行就绪确认后提交，失败回退；删除当前生效档案前须停机。
@@ -111,6 +118,8 @@ CLI 安装脚本仅负责 Sing Man 的安装与卸载，内核运维、WebUI 与
 内核首装和更新默认通过固定 gh-proxy 端点下载，关闭加速时直连 GitHub。CLI 安装脚本默认直连，可在交互提示开启同一端点，或在命令中指定 `--accelerate`。同一次操作内的查询、下载与摘要复验使用同一路径。安装脚本仅在加速请求遇到非 404 错误时提示改用直连。
 
 ## 脚本开发
+
+安装脚本自身输出的菜单、帮助、确认、进度、结果、错误和重试提示统一使用简洁英文。菜单用动词短语，确认提示标明默认选项，错误先说明原因，有恢复办法时给出下一步。保留必要的版本、路径、错误码和数据清除范围。此要求不改变 TUI 和 WebUI 的语言设置。
 
 在线安装和本地包安装共用验签及版本检查。包校验通过后取得设备锁，在调用包管理器前读取已装版本，允许同版重装，拒绝降级。发布流程按元数据提交 SHA 回读并逐字节核验。
 
