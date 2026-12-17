@@ -8,11 +8,12 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/Leovikii/sing-man/internal/change"
 	"github.com/Leovikii/sing-man/internal/manager"
 	"github.com/rivo/uniseg"
 )
 
-var tuiTabs = [...]string{"Kernel", "Configuration", "WebUI", "Application", "Logs"}
+var tuiTabs = [...]string{"Kernel", "Configuration", "WebUI", "App", "Logs"}
 
 type tuiCell struct {
 	label   string
@@ -40,9 +41,10 @@ type tuiResult struct {
 	snapshot *tuiSnapshot
 	form     *tuiModal
 
-	update string
-	exit   bool
-	err    error
+	preferences bool
+	update      string
+	exit        bool
+	err         error
 }
 
 type tuiLog chan string
@@ -64,6 +66,7 @@ type tui struct {
 	snapshots    chan tuiSnapshot
 	readSnapshot func(context.Context) tuiSnapshot
 	readPending  bool
+	events       <-chan string
 	refreshAfter time.Time
 	refreshAgain bool
 	hasState     bool
@@ -75,7 +78,11 @@ type tui struct {
 	scroll, height int
 	lastFrame      string
 	logPage        tuiModal
-	profile        string
+
+	profile                                 string
+	profileIndex, profileStart, profilePage int
+	nextProfileTime                         time.Time
+	profileTimes                            []profileStamp
 
 	feedback           string
 	feedbackErr        bool
@@ -167,6 +174,9 @@ func (s *tui) applySnapshot(snapshot tuiSnapshot) {
 		s.focusProfile()
 	}
 	wait := 5 * time.Second
+	if s.events != nil && s.tab != 4 && snapshot.err == nil {
+		wait = 60 * time.Second
+	}
 	if s.busy || snapshot.appUpdate.State == "updating" || snapshot.coreUpdate.State == "updating" {
 		wait = time.Second
 	}
@@ -174,7 +184,7 @@ func (s *tui) applySnapshot(snapshot tuiSnapshot) {
 }
 
 func (s *tui) collect() bool {
-	changed := false
+	changed, preferences := false, false
 	select {
 	case detail := <-s.logs:
 		if detail != "" && !s.busy && !s.feedbackErr {
@@ -211,7 +221,10 @@ func (s *tui) collect() bool {
 		}
 		s.quit = s.quitWhenReady || result.exit && result.err == nil
 		s.refreshAgain = s.readPending
-		s.refreshAfter = time.Time{}
+		preferences = result.preferences
+		if !preferences || s.readPending {
+			s.refreshAfter = time.Time{}
+		}
 		if result.snapshot != nil {
 			s.applySnapshot(*result.snapshot)
 			// A short job may have completed in a periodic snapshot before the launcher returned.
@@ -235,10 +248,38 @@ func (s *tui) collect() bool {
 		changed = true
 	default:
 	}
+	// Leave invalidations queued until older command and snapshot results have been applied.
+	if !s.busy && !s.readPending {
+		state := false
+		for range cap(s.events) {
+			select {
+			case kind, ok := <-s.events:
+				if !ok {
+					s.events = nil
+				}
+				if kind == change.Preferences {
+					preferences = true
+				} else {
+					state = true
+				}
+			default:
+			}
+		}
+		if state {
+			s.refreshAfter = time.Time{}
+		} else if preferences {
+			if value, err := readPreferences(); err == nil {
+				s.state.preferences = value
+				changed = true
+			} else {
+				s.refreshAfter = time.Time{}
+			}
+		}
+	}
 	if !s.quit && !s.readPending && !time.Now().Before(s.refreshAfter) {
 		s.refresh()
 	}
-	return changed
+	return changed || !s.nextProfileTime.IsZero() && !time.Now().Before(s.nextProfileTime)
 }
 
 func (s *tui) reportUpdate(target, name string, before, after manager.UpdateProgress) {
@@ -249,7 +290,11 @@ func (s *tui) reportUpdate(target, name string, before, after manager.UpdateProg
 	case "installError":
 		s.feedback, s.feedbackErr = name+": "+after.Error, true
 	case "success", "latest":
-		s.feedback, s.feedbackErr = "✓ "+s.updateLine(target, name), false
+		if target == "app" && s.tab != 3 || target == "core" && s.tab != 0 {
+			s.feedback, s.feedbackErr = "✓ "+s.updateLine(target, name), false
+		} else {
+			s.feedback, s.feedbackErr = "", false
+		}
 	}
 }
 
@@ -264,8 +309,10 @@ func (s *tui) task(activity string, run func(context.Context) tuiResult) {
 	s.activity = activity
 	s.feedback, s.feedbackErr = "", false
 	s.spinnerFrame = 0
-	s.refreshAfter = time.Now()
-	s.nextSpinner = s.refreshAfter.Add(tuiSpinnerInterval)
+	s.nextSpinner = time.Now().Add(tuiSpinnerInterval)
+	if next := time.Now().Add(time.Second); s.refreshAfter.After(next) {
+		s.refreshAfter = next
+	}
 	go func() {
 		result := func() (r tuiResult) {
 			defer func() {
@@ -275,7 +322,7 @@ func (s *tui) task(activity string, run func(context.Context) tuiResult) {
 			}()
 			return run(s.ctx)
 		}()
-		if result.err == nil && !result.exit && s.ctx.Err() == nil {
+		if result.err == nil && !result.preferences && !result.exit && s.ctx.Err() == nil {
 			snapshot := s.captureSnapshot(false)
 			result.snapshot = &snapshot
 		}
@@ -305,14 +352,8 @@ func (s *tui) selectTab(index int) {
 }
 
 func (s *tui) focusProfile() {
-	if s.profile == "" {
-		return
-	}
-	for i, row := range s.configurationRows() {
-		if len(row.cells) == 1 && row.cells[0].profile == s.profile {
-			s.row, s.col = i, 0
-			return
-		}
+	if s.selectedProfile().ID != "" {
+		s.row, s.col = 1, 0
 	}
 }
 
@@ -335,12 +376,10 @@ func (s *tui) activeRows() []tuiRow {
 func (s *tui) clampFocus(rows []tuiRow) {
 	s.row = min(s.row, len(rows)-1)
 	if len(rows[s.row].cells) == 0 {
-		profile := s.profile
 		s.moveRow(rows, 1)
 		if len(rows[s.row].cells) == 0 {
 			s.moveRow(rows, -1)
 		}
-		s.profile = profile
 	}
 	s.col = min(s.col, max(0, len(rows[s.row].cells)-1))
 }
@@ -350,9 +389,6 @@ func (s *tui) moveRow(rows []tuiRow, direction int) {
 		if len(rows[next].cells) != 0 {
 			s.row = next
 			s.col = min(s.col, len(rows[next].cells)-1)
-			if id := rows[next].cells[s.col].profile; id != "" {
-				s.profile = id
-			}
 			return
 		}
 	}
@@ -412,15 +448,11 @@ func (s *tui) handle(event tuiInput) {
 			s.quit = true
 			return
 		case "s", "r":
-			if !s.busy && s.state.coreKnown && s.state.core.Version != "" {
-				action := "start"
-				if event.text == "r" {
-					action = "restart"
-				} else if s.state.core.Running {
-					action = "stop"
-				}
-				s.serviceButton(action).action()
+			kind := "toggle"
+			if event.text == "r" {
+				kind = "restart"
 			}
+			s.activate(s.serviceButton(kind))
 			return
 		case "1", "2", "3", "4", "5":
 			s.selectTab(int(event.text[0] - '1'))
@@ -436,6 +468,37 @@ func (s *tui) handle(event tuiInput) {
 	rows := s.activeRows()
 	s.clampFocus(rows)
 	cells := rows[s.row].cells
+	if s.tab == 1 && len(s.state.profiles) > 0 {
+		if s.row == 2 && (event.key == "escape" || event.key == "left" && s.col == 0 || event.key == "up") {
+			s.focusProfile()
+			return
+		}
+		if s.row == 1 {
+			step := 0
+			switch event.key {
+			case "right":
+				s.row, s.col = 2, 0
+				return
+			case "up", "wheelup":
+				step = -1
+			case "down", "wheeldown":
+				step = 1
+			case "pageup":
+				step = -max(1, s.profilePage)
+			case "pagedown":
+				step = max(1, s.profilePage)
+			}
+			if step != 0 {
+				i := max(0, min(len(s.state.profiles)-1, s.profileIndex+step))
+				if i == s.profileIndex && event.key == "down" {
+					s.row, s.col = 2, 0
+					return
+				}
+				s.profileIndex, s.profile = i, s.state.profiles[i].ID
+				return
+			}
+		}
+	}
 	switch event.key {
 	case "up", "wheelup":
 		s.moveRow(rows, -1)

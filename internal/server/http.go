@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
@@ -20,6 +21,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Leovikii/sing-man/internal/change"
 	"github.com/Leovikii/sing-man/internal/dashboard"
 	"github.com/Leovikii/sing-man/ui"
 )
@@ -37,10 +39,15 @@ type Web struct {
 	loginMu     sync.Mutex
 	loginAt     map[netip.Addr]time.Time
 	loginActive int
+
+	eventMu    sync.Mutex
+	listeners  map[chan string]struct{}
+	stopEvents context.CancelFunc
 }
 
 func (web *Web) Handler() http.Handler {
 	routes := http.NewServeMux()
+	routes.HandleFunc("GET /api/v1/events", func(w http.ResponseWriter, r *http.Request) { web.events(w, r, change.Dir) })
 	routes.HandleFunc("GET /api/v1/identity", web.identity)
 	routes.HandleFunc("POST /api/v1/login", web.login)
 	routes.HandleFunc("POST /api/v1/setup", web.setupCredentials)
@@ -468,4 +475,122 @@ func requestTooLarge(w http.ResponseWriter, err error) bool {
 func writeJSON(w http.ResponseWriter, value any) {
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(value)
+}
+
+const maxEventStreams = 32
+
+func (web *Web) subscribe(dir string) (chan string, int) {
+	web.eventMu.Lock()
+	defer web.eventMu.Unlock()
+	if len(web.listeners) >= maxEventStreams {
+		return nil, http.StatusTooManyRequests
+	}
+	if len(web.listeners) == 0 {
+		ctx, cancel := context.WithCancel(context.Background())
+		events, err := change.Watch(ctx, dir)
+		if err != nil {
+			cancel()
+			return nil, http.StatusServiceUnavailable
+		}
+		web.stopEvents = cancel
+		web.listeners = make(map[chan string]struct{})
+		go web.broadcast(ctx, dir, events)
+	}
+	ch := make(chan string, 2)
+	web.listeners[ch] = struct{}{}
+	return ch, 0
+}
+
+func (web *Web) unsubscribe(ch chan string) {
+	web.eventMu.Lock()
+	defer web.eventMu.Unlock()
+	if _, ok := web.listeners[ch]; ok {
+		delete(web.listeners, ch)
+		if len(web.listeners) == 0 {
+			web.stopEvents()
+		}
+	}
+}
+
+func (web *Web) broadcast(ctx context.Context, dir string, events <-chan string) {
+	for {
+		kind, ok := <-events
+		if kind == change.State {
+			if revision := change.Revision(dir); revision != 0 {
+				kind += ":" + strconv.FormatUint(revision, 10)
+			}
+		}
+		web.eventMu.Lock()
+		if ctx.Err() != nil {
+			web.eventMu.Unlock()
+			return
+		}
+		if !ok {
+			for ch := range web.listeners {
+				close(ch)
+			}
+			web.listeners = nil
+			web.stopEvents()
+			web.eventMu.Unlock()
+			return
+		}
+		for ch := range web.listeners {
+			select {
+			case ch <- kind:
+			default:
+				// A slow browser needs a full refresh, not a backlog.
+				select {
+				case <-ch:
+				default:
+				}
+				ch <- "all"
+			}
+		}
+		web.eventMu.Unlock()
+	}
+}
+
+func (web *Web) events(w http.ResponseWriter, r *http.Request, dir string) {
+	expires, _, id := web.currentSite().session(r)
+	if !web.panelSessions.Active(id) {
+		http.Error(w, "sign-in required", http.StatusUnauthorized)
+		return
+	}
+	if r.Method == http.MethodHead {
+		return
+	}
+	events, status := web.subscribe(dir)
+	if status != 0 {
+		http.Error(w, "events unavailable", status)
+		return
+	}
+	defer web.unsubscribe(events)
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("X-Accel-Buffering", "no")
+	stream := http.NewResponseController(w)
+	heartbeat := time.NewTicker(25 * time.Second)
+	defer heartbeat.Stop()
+	expiry := time.NewTimer(time.Until(expires))
+	defer expiry.Stop()
+	message := ": ready\n\n"
+	for web.panelSessions.Active(id) {
+		stream.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		if _, err := io.WriteString(w, message); err != nil || stream.Flush() != nil {
+			return
+		}
+		stream.SetWriteDeadline(time.Time{})
+		select {
+		case <-r.Context().Done():
+			return
+		case <-expiry.C:
+			return
+		case <-heartbeat.C:
+			message = ": ping\n\n"
+		case kind, ok := <-events:
+			if !ok {
+				return
+			}
+			message = "data: " + kind + "\n\n"
+		}
+	}
 }

@@ -21,18 +21,17 @@ import (
 
 const repository = "https://api.github.com/repos/SagerNet/sing-box/releases"
 const downloads = "https://github.com/SagerNet/sing-box/releases/download/"
-const AccelerationEndpoint = "https://gh-proxy.org"
 const maxPackage = 256 << 20
 
 var versionRE = regexp.MustCompile(`^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})(?:-(alpha|beta|rc)\.(0|[1-9][0-9]{0,8}))?$`)
 var archRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_]{0,31}$`)
 
 type Options struct {
-	Platform string `json:"platform"`
-	Arch     string `json:"arch"`
-	Preview  bool   `json:"preview"`
-	Version  string `json:"version,omitempty"`
-	Direct   bool   `json:"direct,omitempty"`
+	Platform   string `json:"platform"`
+	Arch       string `json:"arch"`
+	Preview    bool   `json:"preview"`
+	Version    string `json:"version,omitempty"`
+	Accelerate bool   `json:"accelerate"`
 }
 
 type Asset struct {
@@ -47,7 +46,6 @@ type Asset struct {
 type Client struct {
 	options Options
 	http    *http.Client
-	relay   string
 }
 
 func New(options Options) (*Client, error) {
@@ -60,11 +58,7 @@ func New(options Options) (*Client, error) {
 		ResponseHeaderTimeout: 15 * time.Second,
 		IdleConnTimeout:       30 * time.Second,
 	}
-	var relay string
-	if !options.Direct {
-		relay = AccelerationEndpoint
-	}
-	return &Client{options: options, relay: relay, http: &http.Client{
+	return &Client{options: options, http: &http.Client{
 		Transport: transport,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 5 || req.URL.Scheme != "https" || req.URL.Hostname() == "" || req.URL.User != nil {
@@ -88,9 +82,7 @@ func Validate(options Options) error {
 func (client *Client) Close() { client.http.CloseIdleConnections() }
 
 func (client *Client) open(ctx context.Context, address string) (*http.Response, error) {
-	if client.relay != "" {
-		address = client.relay + "/" + address
-	}
+	address = configuration.ReleaseURL(address, client.options.Accelerate)
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil || request.URL.Hostname() == "" {
 		return nil, errors.New("invalid release request")

@@ -28,7 +28,7 @@ func (b *Backend) loadDesktop() error {
 			b.state.AutoConnect = cfg.Windows.AutoConnect
 		}
 	}
-	b.state.Direct, b.state.Preview, b.state.AppPreview = !cfg.Updates.Accelerate, cfg.Updates.CorePreview, cfg.Updates.AppPreview
+	b.state.Accelerate, b.state.Preview, b.state.AppPreview = cfg.Updates.Accelerate, cfg.Updates.CorePreview, cfg.Updates.AppPreview
 	b.state.Overrides, b.prefs = cfg.Overrides.Enabled, cfg.Appearance
 	if err := os.MkdirAll(filepath.Join(b.dir, "runtime"), 0700); err != nil {
 		return err
@@ -62,12 +62,15 @@ func releaseArchive(p *Profile) {
 	p.Raw = nil
 }
 
-func (b *Backend) checkArchive(p Profile) error {
-	raw, err := configuration.ReadProfile(b.dir, p.ID)
-	if err != nil || !bytes.Equal(p.Raw, raw) {
-		return errors.New("configuration changed outside Sing Man")
+func (b *Backend) initializeStartup(set func(bool) error) error {
+	if _, err := os.Stat(filepath.Join(b.dir, "settings.json")); !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
-	return nil
+	if err := set(true); err != nil {
+		return err
+	}
+	b.autostart.Store(true)
+	return b.saveDesktopSettings(b.state)
 }
 
 func (b *Backend) saveDesktopSettings(state State) error {
@@ -90,7 +93,7 @@ func (b *Backend) writeDesktopSettings(state *State, prefs *Preferences) error {
 			state = &current
 		}
 		cfg.Windows = &configuration.WindowsSettings{AutoConnect: state.AutoConnect, CloseAction: state.CloseAction}
-		cfg.Updates.AppPreview, cfg.Updates.CorePreview, cfg.Updates.Accelerate = state.AppPreview, state.Preview, !state.Direct
+		cfg.Updates.AppPreview, cfg.Updates.CorePreview, cfg.Updates.Accelerate = state.AppPreview, state.Preview, state.Accelerate
 		cfg.Overrides.Enabled = state.Overrides
 	}
 	if prefs != nil {

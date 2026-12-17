@@ -4,6 +4,7 @@ import type { FrontendHost } from './ui/host'
 import { ServiceHostWindow } from './ui/ServiceHostWindow'
 import { useAppearance } from './ui/useAppearance'
 import { LanguageProvider } from './ui/LanguageProvider'
+import { installScrollbar } from './ui/scrollbar'
 import './styles.css'
 
 export { HostError, emptySnapshot } from './ui/host'
@@ -17,6 +18,7 @@ export function FrontendApp({ client, mica }: {
   client: FrontendHost
   mica?: WindowsMica
 }) {
+  useEffect(installScrollbar, [])
   const appearance = useAppearance(client.preferences)
   const title = 'Sing Man'
   useEffect(() => {

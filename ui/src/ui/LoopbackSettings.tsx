@@ -79,9 +79,8 @@ function LoopbackDialog({ client, open, close }: {
     }
   }
 
-  return <ProductDialog open={open} title={t('UWP loopback exemption')} closeLabel={t('Close')}
+  return <ProductDialog open={open} title={t('UWP loopback exemption')}
     busy={saving} dirty={changes.length > 0} onOpenChange={value => { if (!value) close() }} footer={<>
-      <Button appearance="secondary" disabled={saving} onClick={close}>{t('Cancel')}</Button>
       <Button appearance="primary" disabled={saving || !changes.length} onClick={() => void save()}>{t('Save')}</Button>
     </>}>
     {saveFailed && <p role="alert">{t('Could not save UWP loopback exemptions.')}</p>}

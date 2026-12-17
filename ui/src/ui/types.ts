@@ -11,7 +11,8 @@ export interface AppearancePreferences {
 }
 export interface PreferenceStore {
   read(): Promise<AppearancePreferences>
-  save(preferences: AppearancePreferences): Promise<void>
+  save(preferences: AppearancePreferences, change: Partial<AppearancePreferences>): Promise<void | AppearancePreferences>
+  subscribe?(refresh: () => void): () => void
 }
 export const defaultPreferences = preferencesDefaults as AppearancePreferences
 export type ConnectionMode = 'proxy' | 'tun' | 'mixed'
@@ -30,6 +31,7 @@ export interface ConfigurationPreview {
 }
 
 export interface SettingsModel {
+  accelerate?: boolean
   autostart?: boolean
   startupDelay?: boolean
   autoConnect?: 'smart' | 'always' | 'off'

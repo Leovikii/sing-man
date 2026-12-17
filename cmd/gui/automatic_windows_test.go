@@ -44,6 +44,92 @@ func TestSuccessfulStartRearmsAutomaticPauseAfterManualStop(t *testing.T) {
 	}
 }
 
+func TestPolicySwitchRetainsPendingRecovery(t *testing.T) {
+	b, err := newBackend(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.state.Profiles = []Profile{{ID: "p"}}
+	b.state.Active, b.coreVersion, b.state.AutoConnect = "p", "1.14.8", "always"
+	b.pausedAt = -winservice.UptimeMillis()
+	b.sleeping = true
+	b.automaticRouteMu.Lock()
+	defer b.automaticRouteMu.Unlock()
+	defer b.cancel()
+	set := func(mode string) {
+		t.Helper()
+		if _, err := b.Execute(Command{Kind: "saveSettings", Settings: desktopSettings{AutoConnect: &mode}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set("smart")
+	if b.pausedAt >= 0 || b.cancelAutomatic != nil {
+		t.Fatal("sleep pause lost or started before wake")
+	}
+	b.sleeping = false
+	b.pausedAt = winservice.UptimeMillis()
+	set("always")
+	if b.cancelAutomatic == nil || b.pausedAt == 0 {
+		t.Fatal("lost route wait")
+	}
+	set("off")
+	if b.cancelAutomatic != nil || b.pausedAt != 0 {
+		t.Fatal("still waiting after off")
+	}
+	set("smart")
+	if b.cancelAutomatic != nil {
+		t.Fatal("created a recovery without intent")
+	}
+}
+
+func TestSmartRetryBound(t *testing.T) {
+	for _, tc := range []struct {
+		result        string
+		portal, stale bool
+		calls         int
+	}{
+		{"networkTimeout", false, false, 2}, {"networkUnverified", false, false, 2}, {"standby", false, false, 1}, {"", false, false, 1}, {"networkUnverified", true, false, 0}, {"networkTimeout", false, true, 1},
+	} {
+		n := 0
+		retrySmartProbe(t.Context(), 0, func() bool { return !tc.stale }, func() bool { return tc.portal }, func() string { n++; return tc.result })
+		if n != tc.calls {
+			t.Fatal(tc, n)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	n := 0
+	retrySmartProbe(ctx, time.Minute, func() bool { return true }, func() bool { return false }, func() string { n++; cancel(); return "networkTimeout" })
+	if n != 1 {
+		t.Fatal(n)
+	}
+}
+
+func TestDuplicateWakeCoalesces(t *testing.T) {
+	b, err := newBackend(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.cancel()
+	b.resumeAutomaticConnection()
+	<-b.dashboardWake
+	b.resumeAutomaticConnection()
+	if len(b.dashboardWake) > 0 {
+		t.Fatal("duplicate resume")
+	}
+	b.suspendAutomaticConnection()
+	b.resumeAutomaticConnection()
+	if len(b.dashboardWake) != 1 || b.sleeping {
+		t.Fatal("new suspend/resume suppressed")
+	}
+	<-b.dashboardWake
+	b.lastResume--
+	b.pausedAt = -winservice.UptimeMillis()
+	b.resumeAutomaticConnection()
+	if len(b.dashboardWake) != 1 {
+		t.Fatal("service pause newer than previous wake was ignored")
+	}
+}
+
 func TestFollowDefaultRoutesRecoversWithoutRepeatingSameRoute(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()

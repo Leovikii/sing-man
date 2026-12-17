@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import {
   Dialog, DialogBody, DialogContent, DialogSurface, DialogTitle, DialogTrigger,
   Menu, MenuItem, MenuList, MenuPopover, MenuTrigger, MessageBar, MessageBarBody, Popover, PopoverSurface, PopoverTrigger,
@@ -45,7 +45,7 @@ export function ServiceWindow({ controls, caption, dashboard, tab, onTab, settin
       {dashboard}
       <SettingsMotion visible={tab !== null} unmountOnExit>
         <div className="service-settings-layer" inert={!tab} aria-hidden={!tab || undefined}>
-          <SettingsWorkspace view={visibleTab} onTab={onTab} onBack={() => {
+          <SettingsWorkspace visible={tab !== null} view={visibleTab} onTab={onTab} onBack={() => {
             onTab(null)
             const target = settingsTrigger.current
             requestAnimationFrame(() => (target?.isConnected ? target : document.querySelector<HTMLElement>('[data-settings-trigger]'))?.focus({ preventScroll: true }))
@@ -106,7 +106,7 @@ export interface ConfigPortOverrideProps {
   onChange(enabled: boolean): void
 }
 
-export function ConfigPortOverride({ enabled, busy, disabled, error, onChange }: ConfigPortOverrideProps) {
+export const ConfigPortOverride = memo(function ConfigPortOverride({ enabled, busy, disabled, error, onChange }: ConfigPortOverrideProps) {
   const { t } = useLanguage()
   const label = t("Proxy all ports")
   return <>
@@ -115,7 +115,7 @@ export function ConfigPortOverride({ enabled, busy, disabled, error, onChange }:
         onChange={(_, data) => { if (!busy) onChange(data.checked) }} />}
     {error && <MessageBar intent="error"><MessageBarBody>{t(error)}</MessageBarBody></MessageBar>}
   </>
-}
+})
 
 export interface ServiceControlsProps {
   running: boolean
@@ -550,7 +550,8 @@ export function ServiceStatusNotice({ title, description, intent = 'warning', ac
   </MessageBarBody></MessageBar>
 }
 
-export function SettingsWorkspace({ view: tab, onTab, onBack, notice, children }: {
+export function SettingsWorkspace({ visible = true, view: tab, onTab, onBack, notice, children }: {
+  visible?: boolean
   view: SettingsTab
   onTab(tab: SettingsTab): void
   onBack(): void
@@ -570,10 +571,11 @@ export function SettingsWorkspace({ view: tab, onTab, onBack, notice, children }
     if (panel.current) panel.current.scrollTop = tab === 'logs' ? logScroll.current : 0
   }, [tab, direction])
   useLayoutEffect(() => {
+    if (!visible) return
     const heading = panel.current?.querySelector<HTMLElement>('h2,h3')
     if (heading) heading.tabIndex = -1
     ;(heading ?? panel.current)?.focus({ preventScroll: true })
-  }, [])
+  }, [visible])
   return <section aria-label={t("Sing Man settings")} className="service-settings">
     <div className="service-settings-header">
       <Button appearance="subtle" icon={<ArrowLeft16Regular />} onClick={onBack}>{t("Back to dashboard")}</Button>
@@ -581,7 +583,7 @@ export function SettingsWorkspace({ view: tab, onTab, onBack, notice, children }
         if (data.value === 'profiles' || data.value === 'logs' || data.value === 'app') onTab(data.value)
       }} aria-label={t("Settings sections")}>
         <Tab value="profiles" id={panelId + '-profiles'} aria-controls={panelId}>{t("Configuration")}</Tab>
-        <Tab value="app" id={panelId + '-app'} aria-controls={panelId}>{t("Application")}</Tab>
+        <Tab value="app" id={panelId + '-app'} aria-controls={panelId}>{t("App")}</Tab>
         <Tab value="logs" id={panelId + '-logs'} aria-controls={panelId}>{t("Logs")}</Tab>
       </TabList>
     </div>

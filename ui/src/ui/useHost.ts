@@ -11,39 +11,42 @@ export function useHost(client: FrontendHost) {
   const retryAfter = useRef(0)
   const reading = useRef<AbortController | null>(null)
   const writing = useRef<{ controller: AbortController; command: HostCommand; result?: Promise<HostSnapshot | null> } | null>(null)
-  const refreshQueued = useRef(false)
+  const revision = useRef(0)
+  // Zero means no work. Unversioned notifications always require a read.
+  const queued = useRef(0)
+  const schedule = useRef<(() => void) | undefined>(undefined)
+  const accept = useCallback((next: HostSnapshot) => {
+    revision.current = next.revision ?? 0
+    if (queued.current <= revision.current) queued.current = 0
+    setSnapshot(next)
+    setUnavailable(false)
+    retryAfter.current = 0
+  }, [])
 
-  const refresh = useCallback(async (): Promise<void> => {
+  const refresh = useCallback(async (target = Infinity): Promise<void> => {
+    if (document.hidden || target <= revision.current) return
     if (writing.current || reading.current) {
-      refreshQueued.current = true
+      queued.current = Math.max(queued.current, target)
       return
     }
     const request = new AbortController()
     reading.current = request
     try {
       const next = await client.read(request.signal)
-      // An invalidation queues another read without discarding the completed snapshot.
-      if (!request.signal.aborted) {
-        setSnapshot(next)
-        setUnavailable(false)
-        retryAfter.current = 0
-      }
+      if (!request.signal.aborted) accept(next)
     } catch {
       if (!request.signal.aborted) {
         setUnavailable(true)
-        refreshQueued.current = false
+        queued.current = 0
         retryAfter.current = Date.now() + 5000
       }
     } finally {
       if (reading.current === request) {
         reading.current = null
-        if (refreshQueued.current) {
-          refreshQueued.current = false
-          if (!document.hidden) void refresh()
-        }
+        schedule.current?.()
       }
     }
-  }, [client])
+  }, [accept, client])
 
   useEffect(() => {
     const tray = snapshot.trayNotice
@@ -62,23 +65,69 @@ export function useHost(client: FrontendHost) {
     setNoticeProfile(undefined)
     lastTray.current = 0
     retryAfter.current = 0
-    void refresh()
-    const visibleRefresh = () => { if (!document.hidden) void refresh() }
-    const poll = () => { if (Date.now() >= retryAfter.current) visibleRefresh() }
-    const unsubscribe = client.subscribe?.(poll)
-    const timer = unsubscribe ? undefined : window.setInterval(poll, 15000)
-    document.addEventListener('visibilitychange', visibleRefresh)
-    window.addEventListener('online', visibleRefresh)
-    return () => {
+    revision.current = 0
+    let timer: number | undefined
+    let batch: number | undefined
+    let target = 0
+    let unsubscribe: (() => void) | undefined
+    const arm = () => {
+      window.clearTimeout(timer)
+      if (document.hidden) return
+      if (queued.current && !reading.current && !writing.current) {
+        const next = queued.current
+        queued.current = 0
+        void refresh(next)
+        return
+      }
+      const normal = client.pollDelay?.() ?? (client.subscribe ? 180000 : 15000)
+      const delay = retryAfter.current ? Math.min(normal, Math.max(60, retryAfter.current - Date.now())) : normal
+      timer = window.setTimeout(() => {
+        if (delay >= 60000) client.refreshPreferences?.()
+        void refresh()
+      }, delay)
+    }
+    const invalidate = (next = Infinity) => {
+      if (document.hidden || next <= revision.current) return
+      target = Math.max(target, next)
+      if (batch !== undefined) return
+      batch = window.setTimeout(() => {
+        batch = undefined
+        const requested = target
+        target = 0
+        void refresh(requested)
+      }, Math.max(60, retryAfter.current - Date.now()))
+    }
+    const stop = () => {
       unsubscribe?.()
-      window.clearInterval(timer)
-      document.removeEventListener('visibilitychange', visibleRefresh)
-      window.removeEventListener('online', visibleRefresh)
+      unsubscribe = undefined
+      window.clearTimeout(timer)
+      window.clearTimeout(batch)
+      batch = undefined
+      target = queued.current = 0
+    }
+    const visible = (event?: Event) => {
+      stop()
+      if (document.hidden) return
+      unsubscribe = client.subscribe?.(invalidate, arm)
+      if (event) {
+        client.refreshPreferences?.()
+        invalidate()
+      } else void refresh()
+    }
+    const online = () => { void refresh() }
+    schedule.current = arm
+    visible()
+    document.addEventListener('visibilitychange', visible)
+    window.addEventListener('online', online)
+    return () => {
+      schedule.current = undefined
+      stop()
+      document.removeEventListener('visibilitychange', visible)
+      window.removeEventListener('online', online)
       reading.current?.abort()
       reading.current = null
       writing.current?.controller.abort()
       writing.current = null
-      refreshQueued.current = false
     }
   }, [client, refresh])
 
@@ -100,9 +149,7 @@ export function useHost(client: FrontendHost) {
       try {
         const next = await client.execute(command, controller.signal)
         if (controller.signal.aborted) return null
-        setSnapshot(next)
-        setUnavailable(false)
-        retryAfter.current = 0
+        accept(next)
         if (next.notice?.intent === 'error') {
           const reason = next.notice.message
           const failure = profileFailure('text' in reason ? reason.text : reason.key)
@@ -114,22 +161,19 @@ export function useHost(client: FrontendHost) {
         if (!controller.signal.aborted) {
           if (error instanceof HostError && error.key === 'configurationInvalid') report?.('Invalid configuration')
           if (!report) setNotice({ intent: 'error', message: { key: error instanceof HostError ? error.key : 'operationFailed' } })
-          refreshQueued.current = true
+          queued.current = Infinity
         }
         return null
       } finally {
         if (writing.current === request) {
           writing.current = null
           setPending(null)
-          if (refreshQueued.current) {
-            refreshQueued.current = false
-            void refresh()
-          }
+          schedule.current?.()
         }
       }
     })()
     return request.result
-  }, [client, refresh])
+  }, [accept, client])
 
   const reportNotice = useCallback((value: HostNotice | null) => {
     setNoticeProfile(undefined)

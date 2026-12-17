@@ -54,7 +54,7 @@ func ensureWebview() error {
 }
 
 func installWebview(dir string) error {
-	file := filepath.Join(dir, "MicrosoftEdgeWebview2Setup.exe")
+	file := filepath.Join(dir, winservice.WebviewSetup)
 	if err := downloadWebview(file); err != nil {
 		return err
 	}

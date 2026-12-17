@@ -15,7 +15,30 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/Leovikii/sing-man/internal/configuration"
 )
+
+type missingRelease struct{}
+
+func (missingRelease) RoundTrip(req *http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody}, nil
+}
+
+func TestMissingStableRelease(t *testing.T) {
+	client := &http.Client{Transport: missingRelease{}}
+	for _, test := range []struct{ url, want string }{
+		{releaseAPI + "/latest", NoStableRelease},
+		{configuration.ReleaseURL(releaseAPI+"/latest", true), NoStableRelease},
+		{releaseAPI + "?per_page=20", "release download returned HTTP 404"},
+		{releaseRepository + "v0.1.0/package.deb", "release download returned HTTP 404"},
+	} {
+		err := releaseRead(t.Context(), client, test.url, 1024, nil)
+		if err == nil || err.Error() != test.want {
+			t.Errorf("%s: %v", test.url, err)
+		}
+	}
+}
 
 func TestReleaseChannels(t *testing.T) {
 	releases := []releaseCandidate{
@@ -83,7 +106,7 @@ func TestFetchAndDownloadWindowsInstaller(t *testing.T) {
 	}))
 	defer server.Close()
 	root := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
-	target := Target{Arch: "x64", BaseAsset: base, Extension: "-setup.exe", PublicKey: publicPEM(t, pub), ExtraCA: root, Source: &server.URL}
+	target := Target{Arch: "x64", BaseAsset: base, Extension: "-setup.exe", PublicKey: publicPEM(t, pub), ExtraCA: root, Source: &server.URL, Accelerate: true}
 	dir := t.TempDir()
 	if _, err := Fetch(t.Context(), target, "0.1.0-alpha.7", version, dir); err == nil || !strings.Contains(err.Error(), "prerelease") {
 		t.Fatalf("stable channel accepted a signed prerelease: %v", err)

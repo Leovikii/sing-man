@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Leovikii/sing-man/internal/change"
 	"github.com/Leovikii/sing-man/internal/configuration"
 	"github.com/Leovikii/sing-man/internal/dashboard"
 	"github.com/Leovikii/sing-man/internal/platform"
@@ -27,7 +28,7 @@ var ConfigDir = "/etc/sing-man"
 
 var StateDir = platform.StateDir()
 
-const RunDir = "/var/run/sing-man"
+const RunDir = change.Dir
 const Socket = RunDir + "/worker.sock"
 const bootCancelled = RunDir + "/skip-core-boot"
 
@@ -46,18 +47,22 @@ type State struct {
 	Overrides       bool      `json:"overrides"`
 }
 
-func (state State) StartupDelay(nativeBoot, helperEnabled bool) bool {
-	return helperEnabled || (!nativeBoot && state.Delayed)
+func (state State) Startup(nativeBoot, helperEnabled bool) (enabled, delayed bool) {
+	if state.needsConfiguration() && state.Boot != nil {
+		return *state.Boot, state.Delayed
+	}
+	return nativeBoot || helperEnabled, helperEnabled || (!nativeBoot && state.Delayed)
 }
 
 func (state State) startupDelayForChange(nativeBoot, helperEnabled, enabled bool, requested *bool) bool {
 	if requested != nil {
 		return *requested
 	}
-	if enabled && !nativeBoot && !helperEnabled {
+	wasEnabled, delay := state.Startup(nativeBoot, helperEnabled)
+	if enabled && !wasEnabled {
 		return true
 	}
-	return state.StartupDelay(nativeBoot, helperEnabled)
+	return delay
 }
 
 type CLIMode struct {
@@ -98,7 +103,7 @@ type Command struct {
 	Target           string  `json:"target"`
 	Background       bool    `json:"background"`
 	CorePreview      *bool   `json:"corePreview"`
-	CoreDirect       *bool   `json:"coreDirect"`
+	Accelerate       *bool   `json:"accelerate"`
 	Raw              []byte  `json:"-"`
 	Source           string  `json:"source"`
 	Content          string  `json:"content"`
@@ -219,6 +224,8 @@ func (m Manager) read(w http.ResponseWriter, r *http.Request) {
 }
 
 func (m Manager) snapshot(w http.ResponseWriter, ctx context.Context, problem error) {
+	// Never acknowledge a change that arrived while the snapshot was being built.
+	revision := change.Revision(RunDir)
 	cfg, err := configuration.ReadSettings(SettingsPath)
 	var state State
 	if err == nil {
@@ -242,12 +249,11 @@ func (m Manager) snapshot(w http.ResponseWriter, ctx context.Context, problem er
 	}
 	coreLogs := Logs(ctx)
 	logs := snapshotLogs(coreLogs)
-	settings := map[string]bool{}
+	settings := map[string]bool{"accelerate": cfg.Updates.Accelerate}
 	if err == nil && core.Version != "" {
 		delay, delayErr := platform.CoreBootDelayed(ctx)
 		if delayErr == nil {
-			settings["autostart"] = core.Boot || delay
-			settings["startupDelay"] = state.StartupDelay(core.Boot, delay)
+			settings["autostart"], settings["startupDelay"] = state.Startup(core.Boot, delay)
 		}
 	}
 	externalEdit := false
@@ -282,6 +288,7 @@ func (m Manager) snapshot(w http.ResponseWriter, ctx context.Context, problem er
 		}
 	}
 	result := map[string]any{
+		"revision":    revision,
 		"directories": map[string]string{"data": ConfigDir, "work": core.WorkDir},
 		"status":      status, "mode": nil, "profiles": profiles, "activeProfileId": nullable(active.ID), "appVersion": m.Version,
 		"coreVersion": nullable(core.Version), "updatedAt": nullable(active.UpdatedAt), "logs": logs,
@@ -361,12 +368,7 @@ func fileExists(name string) bool {
 }
 
 func (m Manager) readPreferences(w http.ResponseWriter, r *http.Request) {
-	lock, err := Lock()
-	if err != nil {
-		http.Error(w, "preferences unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	defer lock.Close()
+	// Settings are atomically replaced. Readers must not contend with a concurrent save.
 	cfg, err := configuration.ReadSettings(SettingsPath)
 	prefs := cfg.Appearance
 	if err != nil {
@@ -377,13 +379,11 @@ func (m Manager) readPreferences(w http.ResponseWriter, r *http.Request) {
 }
 
 func (m Manager) savePreferences(w http.ResponseWriter, r *http.Request) {
-	var prefs Preferences
-	if !decode(w, r, &prefs, "invalid preferences") {
+	var patch map[string]string
+	if !decode(w, r, &patch, "invalid preferences") {
 		return
 	}
-	if !oneOf(prefs.Theme, "system", "light", "dark") ||
-		!oneOf(prefs.Color, "pink", "mauve", "blue") ||
-		!oneOf(prefs.Language, "system", "zh-Hans", "en") {
+	if !validPreferences(patch) {
 		http.Error(w, "invalid preferences", http.StatusBadRequest)
 		return
 	}
@@ -393,11 +393,48 @@ func (m Manager) savePreferences(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer lock.Close()
-	if err := SavePreferences(prefs); err != nil {
+	cfg, err := configuration.ReadSettings(SettingsPath)
+	if err != nil {
+		http.Error(w, "preferences unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	prefs := cfg.Appearance
+	if v, ok := patch["themeMode"]; ok {
+		prefs.Theme = v
+	}
+	if v, ok := patch["language"]; ok {
+		prefs.Language = v
+	}
+	if v, ok := patch["colorScheme"]; ok {
+		prefs.Color = v
+	}
+	if err := saveAppearance(cfg, prefs); err != nil {
 		http.Error(w, "preferences unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	reply(w, prefs)
+}
+
+func validPreferences(patch map[string]string) bool {
+	for field, value := range patch {
+		switch field {
+		case "themeMode":
+			if !oneOf(value, "system", "light", "dark") {
+				return false
+			}
+		case "language":
+			if !oneOf(value, "system", "zh-Hans", "en") {
+				return false
+			}
+		case "colorScheme":
+			if !oneOf(value, "pink", "mauve", "blue") {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return len(patch) > 0
 }
 
 func oneOf(value string, values ...string) bool {
@@ -463,21 +500,6 @@ func (m Manager) execute(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 80*time.Second)
 	defer cancel()
 	err := m.run(ctx, input)
-	if err == nil && input.Kind == "cleanDirectory" && input.Target == "data" {
-		// Both HTTP servers are about to stop. Flush the result first.
-		w.Header().Set("Connection", "close")
-		reply(w, map[string]bool{"reset": true})
-		_ = http.NewResponseController(w).Flush()
-		go func() {
-			<-r.Context().Done()
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			if err := platform.PanelAction(ctx, "stop"); err != nil {
-				log.Print(err)
-			}
-		}()
-		return
-	}
 	if err != nil && input.Kind == "update" {
 		id := input.ID
 		if !configuration.ProfileID.MatchString(id) {
@@ -503,7 +525,7 @@ func queueCoreRemoval() (string, error) {
 	if err := CheckMaintenance(); err != nil {
 		return "", err
 	}
-	if err := launchUpdate("remove-core", updateState{Direct: readUpdate("core").Direct}); err != nil {
+	if err := launchUpdate("remove-core", updateState{Accelerate: readUpdate("core").Accelerate}); err != nil {
 		return "", err
 	}
 	return readUpdate("remove-core").ID, nil
@@ -517,13 +539,7 @@ func (m Manager) RunCommand(ctx context.Context, input Command) error {
 	if os.Geteuid() != 0 {
 		return errors.New("run this operation as root")
 	}
-	if err := m.run(ctx, input); err != nil {
-		return err
-	}
-	if input.Kind == "cleanDirectory" && input.Target == "data" {
-		return platform.PanelAction(ctx, "stop")
-	}
-	return nil
+	return m.run(ctx, input)
 }
 
 func (m Manager) ImportLocal(ctx context.Context, name, path string) error {
@@ -552,7 +568,7 @@ func (m Manager) SaveLocal(ctx context.Context, id, name, path string) error {
 
 func (m Manager) run(ctx context.Context, input command) error {
 	if input.Kind == "removeCore" {
-		return UninstallCore(ctx, readUpdate("core").Direct)
+		return UninstallCore(ctx, readUpdate("core").Accelerate)
 	}
 	if input.Kind == "checkUpdate" {
 		if !oneOf(input.Target, "app", "core") {
@@ -561,8 +577,7 @@ func (m Manager) run(ctx context.Context, input command) error {
 		if err := checkBeforeDownload(); err != nil {
 			return err
 		}
-		current := readUpdate(input.Target)
-		return m.checkUpdate(ctx, input.Target, false, current.Direct, current.Preview)
+		return m.checkUpdate(ctx, input.Target, false)
 	}
 	if oneOf(input.Kind, "update", "saveProfile") {
 		input.previews = m.previews
@@ -574,6 +589,7 @@ func (m Manager) run(ctx context.Context, input command) error {
 	if err != nil {
 		return err
 	}
+	defer change.Notify(change.State)
 	defer lock.Close()
 	if oneOf(input.Kind, "cleanDirectory", "start", "stop", "restart", "setConfigOverrides", "saveProfile", "selectProfile", "removeProfile", "update") ||
 		input.Kind == "installUpdate" && input.Target == "core" {
@@ -597,8 +613,8 @@ func (input *Command) prepareSubscription(ctx context.Context) error {
 		id = idx.Active
 	}
 	previous, _ := idx.Find(id)
-	rename := input.Kind == "saveProfile" && input.Source == previous.Source && input.Address == previous.Address && input.Content == "" && len(input.Raw) == 0
-	if id != "" && !rename {
+	request := input.profileRequest()
+	if id != "" && (!request.RenameOnly(previous) || input.ExpectedRevision != nil) {
 		raw, err := ProfileContent(id)
 		if err != nil {
 			return err
@@ -617,7 +633,7 @@ func (input *Command) prepareSubscription(ctx context.Context) error {
 			}
 		}
 	}
-	change, err := idx.Change(ctx, input.profileRequest(), false, fileExists(platform.Binary), false)
+	change, err := idx.Change(ctx, request, false, fileExists(platform.Binary), false)
 	if err != nil {
 		return err
 	}
@@ -632,11 +648,10 @@ func (m Manager) mutate(ctx context.Context, input command) error {
 		}
 		current := readUpdate(input.Target)
 		if input.ExpectedVersion != "" && (current.State != "available" || current.Version != input.ExpectedVersion ||
-			input.Target == "core" && (input.CorePreview != nil && *input.CorePreview != current.Preview ||
-				input.CoreDirect != nil && *input.CoreDirect != current.Direct)) {
+			input.Target == "core" && input.CorePreview != nil && *input.CorePreview != current.Preview) {
 			return errors.New("the update changed before installation")
 		}
-		return startUpdate(input.Target, "", input.CorePreview, input.CoreDirect)
+		return startUpdate(input.Target, "")
 	}
 	if err := CheckMaintenance(); err != nil {
 		return err
@@ -644,21 +659,17 @@ func (m Manager) mutate(ctx context.Context, input command) error {
 	if input.Kind == "cleanDirectory" {
 		return resetDirectory(ctx, input.Target)
 	}
-	if input.Kind == "setCoreDirect" {
-		if input.CoreDirect == nil {
+	if input.Kind == "setAccelerate" {
+		if input.Accelerate == nil {
 			return errors.New("download acceleration requires an on or off state")
 		}
-		return setCoreDirect(*input.CoreDirect)
+		return setUpdateOption("accelerate", *input.Accelerate)
 	}
 	if input.Kind == "setUpdatePreview" {
 		if input.CorePreview == nil || !oneOf(input.Target, "app", "core") {
 			return errors.New("invalid preview channel")
 		}
-		current := readUpdate(input.Target)
-		if current.Preview == *input.CorePreview {
-			return nil
-		}
-		return setUpdateOptions(input.Target, updateState{State: "idle", Direct: current.Direct, Preview: *input.CorePreview})
+		return setUpdateOption(input.Target, *input.CorePreview)
 	}
 	if input.Kind == "setConfigOverrides" {
 		if !oneOf(input.Value, "on", "off") {
@@ -701,23 +712,18 @@ func (m Manager) mutate(ctx context.Context, input command) error {
 			return err
 		}
 		if input.Kind != "stop" {
-			if err := checkCoreProcess(core); err != nil {
-				return err
-			}
-			if err := validateStart(ctx, state, core); err != nil {
-				return err
-			}
+			return startCore(ctx, state, core, input.Kind)
 		}
-		if err := platform.Action(ctx, input.Kind); err != nil {
-			return fmt.Errorf("could not %s sing-box", input.Kind)
+		if err := platform.Action(ctx, "stop"); err != nil {
+			return errors.New("could not stop sing-box")
 		}
-		return platform.Wait(ctx, input.Kind != "stop")
+		return platform.Wait(ctx, false)
 	case "setCoreBoot", "saveSettings":
 		helperEnabled, err := platform.CoreBootDelayed(ctx)
 		if err != nil {
 			return err
 		}
-		enabled := helperEnabled || core.Boot
+		enabled, _ := state.Startup(core.Boot, helperEnabled)
 		if input.Kind == "setCoreBoot" {
 			if !oneOf(input.Value, "enable", "disable") {
 				return errors.New("invalid startup setting")
@@ -728,9 +734,6 @@ func (m Manager) mutate(ctx context.Context, input command) error {
 			enabled = *input.Settings.Autostart
 		}
 		delay := state.startupDelayForChange(core.Boot, helperEnabled, enabled, input.Settings.Delay)
-		if state.needsConfiguration() && enabled {
-			return errors.New("apply a configuration before enabling startup")
-		}
 		return changeBoot(ctx, state, enabled, delay, platform.CaptureBoot, platform.SetBoot, saveState, readState)
 	case "mode", "setLogLevel":
 		return m.applyConfiguration(ctx, state, core, input, state.ActiveProfileID, nil)
@@ -738,14 +741,15 @@ func (m Manager) mutate(ctx context.Context, input command) error {
 	return errors.New("unsupported operation")
 }
 
-func validateStart(ctx context.Context, state State, core platform.Core) error {
-	if state.ActiveProfileID != "" {
-		if state.Hash == "" {
-			if core.Running {
-				return errors.New("select the restored profile before restarting")
-			}
-			return (Manager{}).applyConfiguration(ctx, state, core, command{}, state.ActiveProfileID, nil)
-		}
+func startCore(ctx context.Context, state State, core platform.Core, action string) error {
+	if err := checkCoreProcess(core); err != nil {
+		return err
+	}
+	reload := state.ActiveProfileID != "" && state.Hash == ""
+	if reload && core.Running {
+		return errors.New("select the restored profile before restarting")
+	}
+	if state.ActiveProfileID != "" && !reload {
 		raw, err := readConfig(core.Config)
 		if err != nil || state.Hash != configDigest(raw) {
 			return errors.New("active configuration was modified outside Sing Man")
@@ -754,11 +758,21 @@ func validateStart(ctx context.Context, state State, core platform.Core) error {
 		if err != nil || !configuration.ValidProfileContent(profile) {
 			return errors.New("configuration file is missing or invalid")
 		}
-		if configDigest(profile) != state.ProfileHash {
-			return errors.New("configuration changed outside Sing Man; select it again to validate it")
-		}
+		reload = configDigest(profile) != state.ProfileHash
 	}
-	return platform.Check(ctx, platform.Binary, core.Config, core.WorkDir)
+	if reload {
+		// Applying a profile already restarts a running kernel and handles rollback.
+		err := (Manager{}).applyConfiguration(ctx, state, core, command{}, state.ActiveProfileID, nil)
+		if err != nil || core.Running {
+			return err
+		}
+	} else if err := platform.Check(ctx, platform.Binary, core.Config, core.WorkDir); err != nil {
+		return err
+	}
+	if err := platform.Action(ctx, action); err != nil {
+		return fmt.Errorf("could not %s sing-box", action)
+	}
+	return platform.Wait(ctx, true)
 }
 
 func Boot(ctx context.Context) error {
@@ -789,14 +803,6 @@ func Boot(ctx context.Context) error {
 	if err != nil || core.Version == "" || !fileExists(core.Config) || core.Running {
 		return err
 	}
-	if err := checkCoreProcess(core); err != nil {
-		return err
-	}
-	if err := validateStart(ctx, state, core); err != nil {
-		return err
-	}
-	if err := platform.Action(ctx, "start"); err != nil {
-		return err
-	}
-	return platform.Wait(ctx, true)
+	defer change.Notify(change.State)
+	return startCore(ctx, state, core, "start")
 }

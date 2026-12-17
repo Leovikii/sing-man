@@ -1,7 +1,7 @@
-import { useLayoutEffect, useCallback, useEffect, useId, useImperativeHandle, useRef, useState, type ComponentProps, type FormEvent, type MouseEventHandler, type ReactNode, type Ref } from 'react'
+import { memo, useLayoutEffect, useCallback, useEffect, useId, useRef, useState, type ComponentProps, type FormEvent, type MouseEventHandler, type ReactNode } from 'react'
 import { Menu, MenuItem, MenuTrigger, MenuPopover, MenuList, Tab, TabList, Field, Input, Textarea, MessageBar, MessageBarBody, Spinner } from '@fluentui/react-components'
 import { Button, IconButton } from './Button'
-import { MoreHorizontal16Regular, Add16Regular, ArrowClockwise16Regular, Code16Regular, Delete16Regular, DocumentSettings16Regular, Edit16Regular } from '@fluentui/react-icons'
+import { Clock16Regular, Cloud16Regular, CloudLink16Regular, Folder16Regular, MoreHorizontal16Regular, Add16Regular, ArrowClockwise16Regular, Code16Regular, Delete16Regular, DocumentSettings16Regular, Edit16Regular } from '@fluentui/react-icons'
 import { configAddress, profileFailure, type FrontendHost, type HostProfile, type HostSnapshot, type ProfileCommand } from './host'
 import { useLanguage } from './LanguageProvider'
 import { ProductDialog } from './ProductDialog'
@@ -42,22 +42,32 @@ function ProfileActions({ profile, running, busy, update, onOpen }: {
   const { t } = useLanguage()
   const group = useRef<HTMLDivElement>(null)
   const more = useRef<HTMLButtonElement>(null)
+  const menu = useRef<HTMLDivElement>(null)
+  const restore = useRef(false)
   const [overflow, setOverflow] = useState(false)
   const remote = profile.source !== 'local'
+  const reason = running ? t('Stop sing-box to delete the selected profile') : undefined
   useLayoutEffect(() => {
     const element = group.current!
+    if (restore.current) {
+      restore.current = false
+      ;(more.current ?? element.querySelector<HTMLButtonElement>('button:not(:disabled)'))?.focus({ preventScroll: true })
+    }
     const container = element.parentElement!
     const measure = () => {
       const size = element.querySelector('button')!.getBoundingClientRect().width
       const gap = parseFloat(getComputedStyle(element).columnGap)
-      setOverflow(container.clientWidth < (remote ? 3 : 2) * (size + gap) - gap)
+      const next = container.clientWidth < (remote ? 3 : 2) * (size + gap) - gap
+      if (next === overflow) return
+      restore.current = element.contains(document.activeElement) || !!menu.current?.contains(document.activeElement)
+      setOverflow(next)
     }
     const observer = new ResizeObserver(measure)
     observer.observe(container)
     observer.observe(element)
     measure()
     return () => observer.disconnect()
-  }, [remote])
+  }, [remote, overflow])
   return <div ref={group} className="profile-actions">
     {profile.source !== 'local' && <IconButton
       label={t(update.failed ? 'Retry configuration update' : 'Update profile')}
@@ -68,15 +78,16 @@ function ProfileActions({ profile, running, busy, update, onOpen }: {
       <MenuTrigger disableButtonEnhancement>
         <IconButton ref={more} label={t('More profile actions')} icon={<MoreHorizontal16Regular />} disabled={busy} />
       </MenuTrigger>
-      <MenuPopover><MenuList>
-        <MenuItem icon={<Edit16Regular />} onClick={() => onOpen('edit', more.current, profile)}>{t('Edit profile')}</MenuItem>
-        <MenuItem icon={<Delete16Regular />} disabled={running} onClick={() => onOpen('delete', more.current, profile)}>{t('Delete profile')}</MenuItem>
+      <MenuPopover><MenuList ref={menu}>
+        <MenuItem icon={<Edit16Regular />} disabled={busy} onClick={() => onOpen('edit', more.current, profile)}>{t('Edit profile')}</MenuItem>
+        <MenuItem icon={<Delete16Regular />} disabled={busy || running} title={reason} aria-description={reason}
+          onClick={() => { if (!busy && !running) onOpen('delete', more.current, profile) }}>{t('Delete profile')}</MenuItem>
       </MenuList></MenuPopover>
     </Menu> : <>
     <IconButton label={t('Edit profile')} icon={<Edit16Regular />} disabled={busy}
       onClick={event => onOpen('edit', event.currentTarget, profile)} />
     <IconButton label={t('Delete profile')} icon={<Delete16Regular />} disabled={busy} disabledFocusable={running}
-      description={running ? t('Stop sing-box to delete the selected profile') : undefined}
+      description={reason}
       onClick={event => { if (!running) onOpen('delete', event.currentTarget, profile) }} />
     </>}
   </div>
@@ -102,27 +113,64 @@ function ProfilePicker({ profiles, profileId, disabled, onProfile }: ProfilePick
   </Select>
 }
 
-const sources = { local: 'Local configuration', subscription: 'Remote configuration', nodes: 'Remote nodes' } as const
+const sources = {
+  local: { label: 'Local configuration', Icon: Folder16Regular },
+  subscription: { label: 'Remote configuration', Icon: Cloud16Regular },
+  nodes: { label: 'Remote nodes', Icon: CloudLink16Regular },
+} as const
 
-function traffic(bytes: number) {
-  const unit = Math.min(4, Math.floor(Math.log2(Math.max(1, bytes)) / 10))
-  return Number((bytes / 1024 ** unit).toFixed(2)) + ' ' + ['B', 'KiB', 'MiB', 'GiB', 'TiB'][unit]
-}
-
-function ProfileDetails({ profile }: { profile: HostProfile }) {
+const ProfileTime = memo(function ProfileTime({ updatedAt }: { updatedAt: string }) {
   const { t, locale } = useLanguage()
-  const time = Date.parse(profile.updatedAt ?? '')
-  return <div className="configuration-meta">
-    <span>{t(sources[profile.source])}</span>
-    {profile.source === 'nodes' && profile.nodeCount !== undefined && <span>{t('Nodes')} {profile.nodeCount}</span>}
-    {profile.source !== 'local' && <>
-      {profile.used !== undefined && <span>{t('Used')} {traffic(profile.used)}</span>}
-      {profile.total !== undefined && <span>{t('Total')} {traffic(profile.total)}</span>}
-      {profile.expire !== undefined && <span>{t('Expires')} {new Date(profile.expire * 1000).toLocaleDateString(locale)}</span>}
-    </>}
-    {Number.isFinite(time) && <time dateTime={profile.updatedAt}>{t('Last updated')} {new Date(time).toLocaleString(locale, { dateStyle: 'short', timeStyle: 'short' })}</time>}
-  </div>
-}
+  const element = useRef<HTMLTimeElement>(null)
+  const time = Date.parse(updatedAt)
+  const [now, setNow] = useState(Date.now)
+
+  useEffect(() => {
+    if (!element.current) return
+    let visible = false
+    let timer: number | undefined
+    const refresh = () => {
+      window.clearTimeout(timer)
+      if (!visible || document.hidden) return
+      const current = Date.now()
+      setNow(current)
+      const age = current - time
+      const unit = age < 3_600_000 ? 60_000 : 3_600_000
+      if (age >= 0 && age < 86_400_000) timer = window.setTimeout(refresh, unit - age % unit)
+      else if (age < 0 && age > -86_400_000) timer = window.setTimeout(refresh, -age)
+    }
+    const observer = new IntersectionObserver(([entry]) => {
+      visible = entry.isIntersecting
+      refresh()
+    })
+    observer.observe(element.current)
+    document.addEventListener('visibilitychange', refresh)
+    return () => {
+      observer.disconnect()
+      document.removeEventListener('visibilitychange', refresh)
+      window.clearTimeout(timer)
+    }
+  }, [time])
+
+  if (!Number.isFinite(time)) return null
+  const date = new Date(time)
+  const full = t('Last updated') + ' ' + date.toLocaleString(locale, { dateStyle: 'medium', timeStyle: 'short' })
+  const pad = (n: number) => String(n).padStart(2, '0')
+  const day = pad(date.getMonth() + 1) + '/' + pad(date.getDate())
+  const age = now - time
+  let text: string
+  if (age < 0 || age >= 86_400_000) {
+    text = date.getFullYear() === new Date(now).getFullYear()
+      ? day + ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes())
+      : date.getFullYear() + '/' + day
+  } else if (age < 60_000) {
+    text = t('Just now')
+  } else {
+    const minutes = age < 3_600_000
+    text = new Intl.RelativeTimeFormat(locale, { style: 'narrow' }).format(-Math.floor(age / (minutes ? 60_000 : 3_600_000)), minutes ? 'minute' : 'hour')
+  }
+  return <time ref={element} dateTime={updatedAt} title={full} aria-description={full}><Clock16Regular aria-hidden="true" />{text}</time>
+})
 
 export function ConfigurationCard({ profiles, profileId, running, busy, canManageProfiles, onProfile, profileUpdate, onOpen, compact = false, problem }: {
   profiles: readonly HostProfile[]
@@ -138,9 +186,14 @@ export function ConfigurationCard({ profiles, profileId, running, busy, canManag
 }) {
   const { t } = useLanguage()
   const selected = profiles.find(profile => profile.id === profileId)
+  const source = selected && sources[selected.source]
   return <section className={compact ? 'service-card' : 'settings-card profile-card'} aria-label={t('Profile')}>
     <div className="service-card-heading">
-      <h3><DocumentSettings16Regular aria-hidden="true" />{t('Profile')}</h3>
+      <div className="profile-heading">
+        <h3><DocumentSettings16Regular aria-hidden="true" />{t('Profile')}</h3>
+        {source && <span><source.Icon aria-hidden="true" />{t(source.label)}</span>}
+        {selected?.updatedAt && <ProfileTime key={selected.updatedAt} updatedAt={selected.updatedAt} />}
+      </div>
       {canManageProfiles && <ProfileAddButton disabled={busy} onClick={event => onOpen('add', event.currentTarget)} />}
     </div>
     <div className="configuration-selector">
@@ -152,7 +205,6 @@ export function ConfigurationCard({ profiles, profileId, running, busy, canManag
         running={running} onOpen={onOpen} />}
     </div>
     {profileUpdate.inactive && <span className="configuration-meta">{profileUpdate.activeName ? <>{t('Current profile')} <bdi>{profileUpdate.activeName}</bdi></> : t('Could not switch profile')}</span>}
-    {!compact && selected && <ProfileDetails profile={selected} />}
     {problem && <MessageBar intent="error"><MessageBarBody>{problem}</MessageBarBody></MessageBar>}
   </section>
 }
@@ -189,7 +241,7 @@ export function useConfigurationDialog(profile: HostProfile | undefined) {
   return { request, open, close }
 }
 
-export function ConfigurationDialog({ request, profileId, running, read, previewDraft, onCommand, onClose, profiles, desktop, onWindowClose, ref }: {
+export function ConfigurationDialog({ request, profileId, running, read, previewDraft, onCommand, onClose, profiles, desktop }: {
   request: ConfigurationRequest
   profileId: string
   running: boolean
@@ -199,8 +251,6 @@ export function ConfigurationDialog({ request, profileId, running, read, preview
   onClose(): void
   profiles: readonly HostProfile[]
   desktop: boolean
-  onWindowClose?(): void
-  ref?: Ref<{ closeWindow(): void }>
 }) {
   const { t, locale } = useLanguage()
   const { profile, open, trigger } = request
@@ -225,7 +275,6 @@ export function ConfigurationDialog({ request, profileId, running, read, preview
   const [fieldError, setFieldError] = useState<{ field: 'name' | 'address'; message: string }>()
   const [preview, setPreview] = useState(request.action === 'preview')
   const [draft, setDraft] = useState<{ content?: string; digest?: string; error?: string }>()
-  const [exitBlocked, setExitBlocked] = useState(false)
   const [busy, setBusy] = useState(false)
   const writing = useRef(false)
   const requestId = useRef<string>(undefined)
@@ -236,7 +285,6 @@ export function ConfigurationDialog({ request, profileId, running, read, preview
   const dirty = (action === 'edit' && source !== initialSource) || name !== initialName || (local !== undefined && local !== original) ||
     addresses.nodes !== (initialSource === 'nodes' ? initialAddress : '') ||
     addresses.subscription !== (initialSource === 'subscription' ? initialAddress : '')
-  useEffect(() => { if (!dirty) setExitBlocked(false) }, [dirty])
   const current = profiles.find(item => item.id === profile?.id)
   const unchanged = current && current.source === profile?.source && current.address === profile.address && current.updatedAt === profile.updatedAt && current.name === profile.name
   const deleteTarget = unchanged && (!running || current.id !== profileId) ? current : undefined
@@ -277,10 +325,6 @@ export function ConfigurationDialog({ request, profileId, running, read, preview
       .catch(() => { if (!signal.aborted) setDraft({ error: 'Could not read configuration' }) })
     return () => controller.abort()
   }, [open, preview, reading, draft, initialSource, initialAddress, source, address, local, original, profile, previewDraft, read])
-  useImperativeHandle(ref, () => ({ closeWindow: () => {
-    if (dirty) setExitBlocked(true)
-    else if (!writing.current) onWindowClose?.()
-  } }))
   const perform = async (work: () => Promise<HostSnapshot>) => {
     if (writing.current) return
     writing.current = true
@@ -344,15 +388,15 @@ export function ConfigurationDialog({ request, profileId, running, read, preview
     : t(onCommand ? 'Edit profile' : 'Preview configuration')
 
   return <ProductDialog open={open} onOpenChange={next => { if (!next) onClose() }}
-    exitBlocked={exitBlocked} dirty={editing ? dirty : undefined} busy={busy} returnFocusTo={trigger} width={editing ? 'lg' : 'md'}
+    dirty={editing && onCommand ? dirty : undefined} busy={busy} returnFocusTo={trigger} width={editing ? 'lg' : 'md'}
     className={`configuration-dialog configuration-dialog-${action}`} closeLabel={t('Close')} lang={locale}
     title={title}
-    footer={<>
-      <Button data-initial-focus={action === 'delete' ? true : undefined} disabled={busy} onClick={onClose}>{t('Cancel')}</Button>
+    footer={onCommand && <>
+      {action === 'delete' && <Button data-initial-focus disabled={busy} onClick={onClose}>{t('Cancel')}</Button>}
       {action === 'delete'
-        ? <Button appearance="primary" className="ui-destructive-button" disabled={busy || !deleteTarget || !onCommand} icon={busy ? <Spinner size="tiny" /> : undefined}
-          onClick={() => { if (deleteTarget && onCommand) void perform(() => onCommand({ kind: 'removeProfile', id: deleteTarget.id })) }}>{t('Delete')}</Button>
-        : onCommand && <Button type="submit" form={form} appearance="primary" disabled={!canSave || (preview && !draft?.content)} icon={busy ? <Spinner size="tiny" /> : undefined}>{t('Save')}</Button>}
+        ? <Button appearance="primary" className="ui-destructive-button" disabled={busy || !deleteTarget} icon={busy ? <Spinner size="tiny" /> : undefined}
+          onClick={() => { if (deleteTarget) void perform(() => onCommand({ kind: 'removeProfile', id: deleteTarget.id })) }}>{t('Delete')}</Button>
+        : <Button type="submit" form={form} appearance="primary" disabled={!canSave || (preview && !draft?.content)} icon={busy ? <Spinner size="tiny" /> : undefined}>{t('Save')}</Button>}
     </>}>
     {error && <MessageBar intent="error"><MessageBarBody>{t(error)}</MessageBarBody></MessageBar>}
     {editing && onCommand && <TabList aria-label={title} selectedValue={preview ? 'preview' : 'edit'} onTabSelect={(_, data) => {
@@ -365,11 +409,11 @@ export function ConfigurationDialog({ request, profileId, running, read, preview
     </TabList>}
     {preview && (!draft ? <Spinner label={t('Loading…')} /> : draft.error
       ? <MessageBar intent="error"><MessageBarBody>{t(draft.error)}</MessageBarBody></MessageBar>
-      : <textarea className="config-code" readOnly spellCheck={false} wrap="off" dir="ltr" aria-label="JSON" value={draft.content} />)}
+      : <textarea className="config-code" readOnly spellCheck={false} dir="ltr" aria-label="JSON" value={draft.content} />)}
     {editing && onCommand && <form id={form} hidden={preview} className="configuration-form" onSubmit={save} noValidate>
       <Field label={t('Source')}>
         <SettingsSelect label={t('Source')} value={source} disabled={busy || reading}
-          values={Object.entries(sources).map(([key, label]) => [key as HostProfile['source'], t(label)] as const)}
+          values={Object.entries(sources).map(([key, { label }]) => [key as HostProfile['source'], t(label)] as const)}
           onChange={value => { setSource(value); setDraft(undefined); setError(''); setFieldError(undefined) }} />
       </Field>
       {source !== 'local' && <div className="configuration-meta">{t(source === 'nodes' ? 'Import nodes only' : 'Download full configuration')}</div>}

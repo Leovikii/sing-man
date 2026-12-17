@@ -95,6 +95,9 @@ type dashboardStartup struct {
 
 func (startup *dashboardStartup) next(now time.Time, missingManagedPage, ready bool) (time.Duration, bool) {
 	startup.ready = startup.ready || ready
+	if ready {
+		return 3 * time.Minute, false
+	}
 	if startup.ready {
 		return time.Minute, false
 	}

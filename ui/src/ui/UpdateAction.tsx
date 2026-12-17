@@ -66,10 +66,10 @@ export function AppUpdateDialog({ open, onOpenChange, version, nextVersion, note
   }, [open, notes, renderer])
   const changelog = useMemo(() => open && notes?.trim() ? renderer?.renderChangelog(notes) : '', [open, notes, renderer])
   return <ProductDialog open={open} onOpenChange={onOpenChange} title={t('Update Sing Man')} closeLabel={t('Close')}
-    footer={<div className="update-dialog-actions">
+    footer={<>
       <Button appearance="secondary" onClick={() => onOpenChange(false)}>{t('Later')}</Button>
       <Button appearance="primary" disabled={disabled} onClick={onUpdate}>{t('Update now')}</Button>
-    </div>}>
+    </>}>
     <p>{version} → {nextVersion}</p>
     <p>{t('Sing Man will restart after the update.')}</p>
     {notes?.trim() ? <div key={nextVersion} className="update-release-notes" role="region" aria-label={t('Release notes')} tabIndex={0}>
@@ -87,6 +87,7 @@ export function AppUpdateDialog({ open, onOpenChange, version, nextVersion, note
 type VersionUpdate = {
   kind: 'program' | 'kernel'
   state: UpdateState
+  checkError?: string
   progress: number
   onCheck: () => void
   onUpdate: () => void
@@ -112,7 +113,7 @@ export function VersionRow({ label, version, update, unavailableReason, actions 
   const failure = state === 'checkError' || state === 'installError'
   const updated = state === 'success' && !working
   const status = working ? t(checking ? 'Checking…' : 'Restarting…')
-    : failure ? t(state === 'checkError' ? 'Update check failed' : missingKernel ? 'Download failed' : 'Update failed')
+    : failure ? t(state === 'checkError' ? update?.checkError ?? 'Update check failed' : missingKernel ? 'Download failed' : 'Update failed')
       : available ? t('Update available')
         : state === 'success' ? t('Updated')
           : latest ? t('Latest') : ''

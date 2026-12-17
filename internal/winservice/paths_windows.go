@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -134,16 +136,62 @@ func checkNoReparse(path string) error {
 	})
 }
 
+const WebviewSetup = "MicrosoftEdgeWebview2Setup.exe"
+
+// Only reclaim abandoned MkdirTemp stages. A live installer denies DELETE
+// access to its directory even while the bootstrapper itself is closed.
+func cleanWebviewStages(root string) {
+	entries, _ := os.ReadDir(root)
+	for _, entry := range entries {
+		suffix, ok := strings.CutPrefix(entry.Name(), "webview-")
+		if !ok || !entry.IsDir() {
+			continue
+		}
+		n, err := strconv.ParseUint(suffix, 10, 32)
+		if err != nil || strconv.FormatUint(n, 10) != suffix {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil || time.Since(info.ModTime()) < 24*time.Hour {
+			continue
+		}
+		dir := filepath.Join(root, entry.Name())
+		// ReadDir cannot share the DELETE handle used for the final check.
+		if checkNoReparse(dir) != nil {
+			continue
+		}
+		files, err := os.ReadDir(dir)
+		if err != nil || len(files) > 1 || len(files) == 1 && (files[0].Name() != WebviewSetup || !files[0].Type().IsRegular()) {
+			continue
+		}
+		handle, err := openDirectory(dir, windows.DELETE)
+		if err != nil {
+			continue
+		}
+		if len(files) == 1 {
+			_ = os.Remove(filepath.Join(dir, WebviewSetup))
+		}
+		windows.CloseHandle(handle)
+		_ = os.Remove(dir) // Only empty directories.
+	}
+}
+
 func WithWebviewStage(run func(string) error) error {
 	root, handle, err := openData(true)
 	if err != nil {
 		return err
 	}
 	defer windows.CloseHandle(handle)
+	cleanWebviewStages(root)
 	dir, err := os.MkdirTemp(root, "webview-")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(dir)
+	lock, err := openDirectory(dir, windows.FILE_LIST_DIRECTORY)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(lock)
 	return run(dir)
 }

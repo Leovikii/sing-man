@@ -22,9 +22,9 @@ The TUI **WebUI** tab shows the bind address, port and management URL. Use `sing
 
 The Dashboard uses a separate fixed port on the same address. By default it uses the management port plus one (`9092` for the default `9091`), or `65534` when management uses `65535`. If the port is unavailable, the management interface remains accessible and the service log reports the conflict. Set `panelPort` in `/etc/sing-man/host.json` to a free unprivileged port and restart the WebUI. Allow access to that port from the management network.
 
-Run `sing-man` in an interactive terminal to open the TUI. Use the **Kernel**, **Configuration**, **WebUI**, **Application** and **Logs** tabs to manage the device. In **Application**, choose **Language** to follow the terminal locale or select Chinese or English. The WebUI reads the saved language preference on its next load. Run `sing-man -h` for the commands available to scripts and SSH sessions.
+Run `sing-man` in an interactive terminal to open the TUI. Use the **Kernel**, **Configuration**, **WebUI**, **App** and **Logs** tabs to manage the device. In **App**, choose **Language** to follow the terminal locale or select Chinese or English. The WebUI reads the saved language preference on its next load. Run `sing-man -h` for the commands available to scripts and SSH sessions.
 
-Use 1–5 or Tab to change tabs. In **Configuration**, move with the arrow keys and press Enter or click a profile to activate it. Choose **New profile** and select the source with the left and right arrow keys. Esc protects unsaved edits on the first press and discards them on the second. Outside a dialog, press `s` to start or stop sing-box and `r` to restart it.
+Use 1–5 or Tab to change tabs. In **Configuration**, move with the arrow keys and press Enter or click a profile to activate it. Choose **New profile** and select the source with the left and right arrow keys. Press Right to manage the focused profile without activating it. Press Esc to return to the list. In a modified form, Esc focuses Discard. Confirm to discard the draft. Outside a dialog, press `s` to start or stop sing-box and `r` to restart it.
 
 Use `sing-man webui enable` or `disable` to change availability. Use `sing-man webui start`, `stop` or `restart` for the current process and `sing-man webui autostart enable` or `disable` for startup at boot. Check readiness with `sing-man webui status --wait --url`. Change the listener with `sing-man webui listen --bind IP:PORT [--names NAMES]`.
 
@@ -59,7 +59,7 @@ Back up the entire `/etc/sing-man/profiles/` directory, including `index.json` a
 
 ## Update and uninstall
 
-- Update the application and kernel in the WebUI or from the TUI **Application** and **Kernel** tabs. Turn on each product's preview setting to include its prereleases. To install a specific newer signed application release over SSH, run `sing-man app update --version VERSION` and check `sing-man app update-status`.
+- Update the application and kernel in the WebUI or from the TUI **App** and **Kernel** tabs. Turn on each product's preview setting to include its prereleases. To install a specific newer signed application release over SSH, run `sing-man app update --version VERSION` and check `sing-man app update-status`.
 - An application update downloads both the installed and target releases before changing the system. Both must be available and signed. Temporary packages are removed after installation.
 - Run `sh install-sing-man.sh uninstall` or `sing-man app uninstall` to remove Sing Man and clear its settings, WebUI credentials and caches. An active maintenance operation must release its lock before uninstall can proceed. The system sing-box package has its own removal command.
 - Before an OpenWrt firmware upgrade, use `sysupgrade -l` to check the saved paths. Reinstall Sing Man after reboot and verify the sing-box package and configuration before starting it.

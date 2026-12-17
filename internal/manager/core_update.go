@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Leovikii/sing-man/internal/change"
 	"github.com/Leovikii/sing-man/internal/corefetch"
 	"github.com/Leovikii/sing-man/internal/platform"
 	"github.com/Leovikii/sing-man/internal/platform/openwrt"
@@ -108,18 +109,18 @@ func checkCoreProcess(core platform.Core) error {
 	return nil
 }
 
-func coreClient(ctx context.Context, version string, direct, preview bool) (*corefetch.Client, error) {
+func coreClient(ctx context.Context, version string, accelerate, preview bool) (*corefetch.Client, error) {
 	arch, err := platform.Arch(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("could not read the sing-box package architecture: %w", err)
 	}
 	return corefetch.New(corefetch.Options{
-		Platform: platform.ID, Arch: arch, Version: version, Preview: preview, Direct: direct,
+		Platform: platform.ID, Arch: arch, Version: version, Preview: preview, Accelerate: accelerate,
 	})
 }
 
-func coreLatest(ctx context.Context, direct, preview bool) (corefetch.Asset, error) {
-	client, err := coreClient(ctx, "", direct, preview)
+func coreLatest(ctx context.Context, accelerate, preview bool) (corefetch.Asset, error) {
+	client, err := coreClient(ctx, "", accelerate, preview)
 	if err != nil {
 		return corefetch.Asset{}, err
 	}
@@ -139,8 +140,8 @@ func diskSpace(path string, needed int64) error {
 	return nil
 }
 
-func fetchCore(ctx context.Context, version string, direct, preview bool, directory string, job *updateState) (corefetch.Asset, string, error) {
-	client, err := coreClient(ctx, version, direct, preview)
+func fetchCore(ctx context.Context, version string, accelerate, preview bool, directory string, job *updateState) (corefetch.Asset, string, error) {
+	client, err := coreClient(ctx, version, accelerate, preview)
 	if err != nil {
 		return corefetch.Asset{}, "", err
 	}
@@ -213,11 +214,12 @@ func fileDigest(path string) ([]byte, error) {
 	return hash.Sum(nil), nil
 }
 
-func InstallCore(ctx context.Context, direct, preview, upgrade bool) error {
+func InstallCore(ctx context.Context, accelerate, preview, upgrade bool) error {
 	lock, err := Lock()
 	if err != nil {
 		return err
 	}
+	defer change.Notify(change.State)
 	defer lock.Close()
 	if err := CheckMaintenance(); err != nil {
 		return err
@@ -233,31 +235,32 @@ func InstallCore(ctx context.Context, direct, preview, upgrade bool) error {
 		if !upgrade && core.Package {
 			return nil
 		}
-		asset, err := coreLatest(ctx, direct, preview)
+		asset, err := coreLatest(ctx, accelerate, preview)
 		if err != nil {
 			return err
 		}
 		if corefetch.Compare(asset.Version, core.Version) <= 0 {
 			return nil
 		}
-		return installCorePackage(ctx, asset.Version, direct, preview, nil)
+		return installCorePackage(ctx, asset.Version, accelerate, preview, nil)
 	}
-	return installCorePackage(ctx, "", direct, preview, nil)
+	return installCorePackage(ctx, "", accelerate, preview, nil)
 }
 
-func UninstallCore(ctx context.Context, direct bool) error {
+func UninstallCore(ctx context.Context, accelerate bool) error {
 	lock, err := Lock()
 	if err != nil {
 		return err
 	}
+	defer change.Notify(change.State)
 	defer lock.Close()
 	if err := CheckMaintenance(); err != nil {
 		return err
 	}
-	return uninstallCoreLocked(ctx, direct)
+	return uninstallCoreLocked(ctx, accelerate)
 }
 
-func uninstallCoreLocked(ctx context.Context, direct bool) (result error) {
+func uninstallCoreLocked(ctx context.Context, accelerate bool) (result error) {
 	state, err := readState()
 	if err != nil {
 		return err
@@ -288,7 +291,7 @@ func uninstallCoreLocked(ctx context.Context, direct bool) (result error) {
 	if err != nil {
 		return err
 	}
-	undo, err := backupCore(ctx, core, state, config, directory, filepath.Join(directory, "extracted"), direct)
+	undo, err := backupCore(ctx, core, state, config, directory, filepath.Join(directory, "extracted"), accelerate)
 	if err != nil {
 		return err
 	}
@@ -329,13 +332,13 @@ func uninstallCoreLocked(ctx context.Context, direct bool) (result error) {
 		return err
 	}
 	job := readUpdate("core")
-	if err := setUpdate("core", updateState{State: "idle", Direct: job.Direct, Preview: job.Preview}); err != nil {
+	if err := setUpdate("core", updateState{State: "idle", Accelerate: job.Accelerate, Preview: job.Preview}); err != nil {
 		return err
 	}
 	return os.Remove(corePending)
 }
 
-func installCorePackage(ctx context.Context, version string, direct, preview bool, job *updateState) (result error) {
+func installCorePackage(ctx context.Context, version string, accelerate, preview bool, job *updateState) (result error) {
 	state, err := readState()
 	if err != nil {
 		return err
@@ -356,7 +359,7 @@ func installCorePackage(ctx context.Context, version string, direct, preview boo
 			result = errors.Join(result, os.RemoveAll(directory))
 		}
 	}()
-	asset, candidate, err := fetchCore(ctx, version, direct, preview, directory, job)
+	asset, candidate, err := fetchCore(ctx, version, accelerate, preview, directory, job)
 	if err != nil {
 		return err
 	}
@@ -402,7 +405,7 @@ func installCorePackage(ctx context.Context, version string, direct, preview boo
 	if err := os.RemoveAll(extraction); err != nil {
 		return err
 	}
-	undo, err := backupCore(ctx, core, state, config, directory, extraction, direct)
+	undo, err := backupCore(ctx, core, state, config, directory, extraction, accelerate)
 	if err != nil {
 		return err
 	}
@@ -490,20 +493,16 @@ func installCorePackage(ctx context.Context, version string, direct, preview boo
 		}
 	}
 	restore, delayed := core, undo.Delayed
-	if core.Version == "" && config == nil {
+	if core.Version == "" {
 		restore.Boot, restore.Running, delayed = false, false, false
+		if boot := reinstalledCoreBoot(&state, config != nil); boot != nil {
+			restore.Boot, delayed = boot.Enabled, boot.Enabled && boot.Delayed
+		}
 	}
 	if err := restoreCoreService(ctx, restore, delayed); err != nil {
 		return err
 	}
 	state.Managed = true
-	if core.Version == "" {
-		if boot := reinstalledCoreBoot(&state, config != nil); boot != nil {
-			if err := platform.SetBoot(ctx, boot.Enabled, boot.Delayed); err != nil {
-				return err
-			}
-		}
-	}
 	if err := saveState(state); err != nil {
 		return err
 	}
@@ -514,16 +513,15 @@ func installCorePackage(ctx context.Context, version string, direct, preview boo
 }
 
 func reinstalledCoreBoot(state *State, hasConfig bool) *configurationBoot {
-	if !hasConfig {
+	if state.Boot == nil {
+		enabled := true
+		state.Boot, state.Delayed = &enabled, true
+	}
+	if !hasConfig || state.needsConfiguration() {
 		state.ProfileRequired = state.Hash == ""
-		if state.Boot == nil {
-			state.Delayed = true
-		}
+		return nil
 	}
-	if hasConfig && state.Boot != nil && *state.Boot {
-		return &configurationBoot{Enabled: true, Delayed: state.Delayed}
-	}
-	return nil
+	return &configurationBoot{Enabled: *state.Boot, Delayed: state.Delayed}
 }
 
 func restoreCoreService(ctx context.Context, core platform.Core, delayed bool) error {
@@ -540,7 +538,7 @@ func restoreCoreService(ctx context.Context, core platform.Core, delayed bool) e
 	return platform.SetBoot(ctx, core.Boot || delayed, delayed)
 }
 
-func backupCore(ctx context.Context, core platform.Core, state State, config []byte, directory, extraction string, direct bool) (coreUndo, error) {
+func backupCore(ctx context.Context, core platform.Core, state State, config []byte, directory, extraction string, accelerate bool) (coreUndo, error) {
 	undo := coreUndo{Core: core, State: state, Config: config, Directory: directory}
 	var err error
 	if !platform.Debian() {
@@ -555,7 +553,7 @@ func backupCore(ctx context.Context, core platform.Core, state State, config []b
 			return undo, err
 		}
 		if core.Package {
-			undo.Previous, err = previousCore(ctx, core.Version, direct, directory, extraction)
+			undo.Previous, err = previousCore(ctx, core.Version, accelerate, directory, extraction)
 			return undo, err
 		}
 		undo.Standalone = filepath.Join(directory, "sing-box")
@@ -581,7 +579,7 @@ func backupExecutable(source, target string) error {
 	return store.CopyFile(source, target, info.Mode().Perm())
 }
 
-func previousCore(ctx context.Context, version string, direct bool, directory, extraction string) (string, error) {
+func previousCore(ctx context.Context, version string, accelerate bool, directory, extraction string) (string, error) {
 	installed, err := fileDigest(platform.Binary)
 	if err != nil {
 		return "", err
@@ -601,7 +599,7 @@ func previousCore(ctx context.Context, version string, direct bool, directory, e
 	if file := nativeRollbackPackage(ctx, previous, matches, extraction); file != "" {
 		return file, nil
 	}
-	_, file, err := fetchCore(ctx, version, direct, true, previous, nil)
+	_, file, err := fetchCore(ctx, version, accelerate, true, previous, nil)
 	if err != nil {
 		return "", fmt.Errorf("verified rollback package is unavailable: %w", err)
 	}

@@ -84,7 +84,7 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
   const profileControls = { profiles: snapshot.profiles, profileId: selectedId, canManageProfiles: snapshot.canManageProfiles,
     profileUpdate, onProfile: selectProfile }
   const settingProblem = notice?.intent === 'error' && (inactive || noticeProfile !== undefined || profileProblem)
-  const settingPending = pending && ['saveSettings', 'setCoreDirect', 'setUpdatePreview', 'setConfigOverrides', 'setInboundOverride', 'setIPv6Override', 'setLogLevel'].includes(pending.kind)
+  const settingPending = pending && ['saveSettings', 'setAccelerate', 'setUpdatePreview', 'setConfigOverrides', 'setInboundOverride', 'setIPv6Override', 'setLogLevel'].includes(pending.kind)
   const busy = status === 'loading' || status === 'unavailable' || Boolean(pending)
   const portPending = pending?.kind === 'mode' && (pending.value === 'config' || pending.value === 'all')
   const pendingMode = pending?.kind === 'mode' && !portPending ? pending.value : undefined
@@ -100,23 +100,21 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
   }
   const windowControls = client.windowControls
   const [confirmClose, setConfirmClose] = useState(false)
-  const configurationDialog = useRef<{ closeWindow(): void }>(null)
   useEffect(() => windowControls?.onCloseRequest?.(() => setConfirmClose(true)), [windowControls])
   const reportWindowError = () => setNotice({ intent: 'error', message: { key: 'operationFailed' } })
-  const editorOpen = configuration.request?.open && ['add', 'edit', 'preview'].includes(configuration.request.action)
-  const quit = () => { void windowControls?.resolveClose?.(true).catch(reportWindowError) }
+  const pendingDraft = () => document.querySelector('[data-pending-draft]') !== null
+  const editorOpen = () => configuration.request?.open || pendingDraft()
   const requestQuit = useEventCallback(() => {
     setConfirmClose(false)
-    if (editorOpen) configurationDialog.current?.closeWindow()
-    else quit()
+    if (!pendingDraft()) void windowControls?.resolveClose?.(true).catch(reportWindowError)
   })
   const minimizeToTray = () => {
     setConfirmClose(false)
-    if (editorOpen && windowControls?.hideEditor) void windowControls.hideEditor().catch(reportWindowError)
+    if (editorOpen() && windowControls?.hideEditor) void windowControls.hideEditor().catch(reportWindowError)
     else void windowControls?.resolveClose?.(false).catch(reportWindowError)
   }
   const closeWindow = useEventCallback(() => {
-    if (!editorOpen) void windowControls?.close().catch(reportWindowError)
+    if (!editorOpen()) void windowControls?.close().catch(reportWindowError)
     else if (snapshot.settings.closeAction === 'quit') requestQuit()
     else if (snapshot.settings.closeAction === 'tray') minimizeToTray()
     else setConfirmClose(true)
@@ -137,6 +135,7 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
   const appUpdate = snapshot.updates?.app
   const updateTarget = pending?.kind === 'checkUpdate' || pending?.kind === 'installUpdate' ? pending.target : undefined
   const previousUpdate = useRef({ updates: snapshot.updates, target: updateTarget })
+  const appCheckError = appUpdate?.error === 'No stable release available' ? appUpdate.error : 'Update check failed'
   const [updateFailure, setUpdateFailure] = useState('')
   useEffect(() => {
     const previous = previousUpdate.current
@@ -146,23 +145,22 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
       const state = snapshot.updates?.[target]?.state
       if (updateTarget === target || (state === previous.updates[target]?.state && previous.target !== target)) continue
       if (state === 'checkError' || state === 'installError') {
-        setUpdateFailure(state === 'checkError' ? 'Update check failed'
+        setUpdateFailure(state === 'checkError' ? (target === 'app' ? appCheckError : 'Update check failed')
           : target === 'core' && !snapshot.coreVersion ? 'Download failed' : 'Update failed')
       }
     }
-  }, [snapshot.updates, snapshot.coreVersion, updateTarget])
+  }, [snapshot.updates, snapshot.coreVersion, updateTarget, appCheckError])
   const dismissUpdateFailure = useCallback(() => setUpdateFailure(''), [])
-  const selectedKernelDirect = coreUpdate?.direct ?? false
   const selectedKernelPreview = coreUpdate?.preview ?? false
-  const coreOptions = { coreDirect: selectedKernelDirect, corePreview: selectedKernelPreview }
   const installingCore = status === 'coreMissing' && coreUpdate?.state === 'updating'
   const updatePrompt = useUpdatePrompt(availableAppVersion, updateBusy || serviceControlsOpen || Boolean(pending || configuration.request?.open))
+  const changePorts = useCallback((enabled: boolean) => void execute({ kind: 'mode', value: enabled ? 'all' : 'config' }), [execute])
   const portOverride = snapshot.portOverride === undefined ? undefined : {
     enabled: snapshot.portOverride, disabled: status === 'unavailable' || installing || Boolean(pending && pending.kind !== 'mode'),
-    busy: portPending, error: '', onChange: (enabled: boolean) => void execute({ kind: 'mode', value: enabled ? 'all' : 'config' }),
+    busy: portPending, error: '', onChange: changePorts,
   }
   const runUpdate = (target: UpdateTarget, kind: 'checkUpdate' | 'installUpdate') => {
-    const options = target === 'core' ? coreOptions : {}
+    const options = target === 'core' ? { corePreview: selectedKernelPreview } : {}
     dismissUpdateFailure()
     const update = snapshot.updates?.[target]
     if (kind === 'installUpdate' && update?.state === 'available') {
@@ -178,6 +176,7 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
       unavailableReason: target === 'app' && !update && status !== 'loading' && status !== 'unavailable' ? t('Program updates require a release public key.') : undefined,
       update: update && {
       kind: target === 'app' ? 'program' : 'kernel',
+      checkError: target === 'app' ? appCheckError : undefined,
       state: pending?.kind === 'checkUpdate' && pending.target === target ? 'checking'
         : update.state,
       progress: update.progress ?? 0, remoteVersion: update.version ?? '', onUpdate: target === 'app' ? updatePrompt.show : install,
@@ -199,7 +198,8 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
   useEffect(() => {
     if (sequenceReset) setClearedLogs(previous => ({ ...previous, lines: [], sequence: undefined }))
   }, [sequenceReset])
-  const logText = useMemo(() => {
+  const lastLogText = useRef('')
+  const formattedLogs = useMemo(() => {
     let lines: string[]
     const clearedSequence = clearedLogs.sequence
     if (sequenceReset) {
@@ -216,6 +216,11 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
     }
     return lines.join('\n')
   }, [clearedLogs, logErrors, logLines, snapshot.logs, lastSequence, sequenceReset])
+  // SettingsMotion keeps the previous tab mounted during exit.
+  const logText = settings === 'logs' ? formattedLogs : lastLogText.current
+  useEffect(() => {
+    if (settings === 'logs') lastLogText.current = formattedLogs
+  }, [settings, formattedLogs])
   useEffect(() => {
     if (copiedLogs === undefined) return
     if (copiedLogs !== logText) {
@@ -256,13 +261,10 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
     const label = directoryLabel(kind)
     const blocked = snapshot.status === 'running'
     return <SettingsRow label={label}>
-      <IconButton icon={<Delete16Regular />} label={t(kind === 'data' ? 'Clean data folder' : 'Clean working directory')}
+      {kind === 'work' && <IconButton icon={<Delete16Regular />} label={t('Clean working directory')}
         disabled={busy || updateBusy || removingCore} disabledFocusable={blocked} description={blocked ? t('Stop sing-box before cleaning') : undefined}
-        onClick={() => { if (!blocked) setDirectory({ kind, open: true, clean: true }) }} />
-      <SettingsAction aria-label={t('Open') + ' ' + label} onClick={() => {
-        if (client.openDirectory) void client.openDirectory(kind).catch(reportWindowError)
-        else setDirectory({ kind, open: true, clean: false })
-      }}>{t('Open')}</SettingsAction>
+        onClick={() => { if (!blocked) setDirectory({ kind, open: true, clean: true }) }} />}
+      <SettingsAction aria-label={t('View') + ' ' + label} onClick={() => setDirectory({ kind, open: true, clean: false })}>{t('View')}</SettingsAction>
     </SettingsRow>
   }
   return <ServiceWindow controls={{
@@ -304,11 +306,11 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
             {coreUpdate && <>
               <SettingsSwitch label={t('Include prereleases')} aria-label={t('Include sing-box prereleases')} checked={selectedKernelPreview} disabled={busy || updateBusy || pending?.kind === 'setUpdatePreview' && pending.target === 'core'}
                 onChange={(_, data) => void execute({ kind: 'setUpdatePreview', target: 'core', corePreview: data.checked })} />
-              <SettingsSwitch label={t('Download acceleration')} checked={!selectedKernelDirect} disabled={busy || updateBusy || pending?.kind === 'setCoreDirect'}
-                onChange={(_, data) => void execute({ kind: 'setCoreDirect', coreDirect: !data.checked })} />
             </>}
           </>}
-          general={(autoConnect !== undefined || closeAction !== undefined || client.loopbackExemptions || client.signOut || snapshot.directories) && <>
+          general={(snapshot.settings.accelerate !== undefined || autoConnect !== undefined || closeAction !== undefined || client.loopbackExemptions || client.signOut || snapshot.directories) && <>
+            <SettingsSwitch label={t('Download acceleration')} checked={snapshot.settings.accelerate ?? true} disabled={busy || updateBusy || pending?.kind === 'setAccelerate'}
+              onChange={(_, data) => void execute({ kind: 'setAccelerate', accelerate: data.checked })} />
             {autoConnect !== undefined && <>
               {autostart !== undefined && <StartupSettings enabled={autostart} disabled={busy} onChange={autostart => saveSettings({ autostart })} />}
               <SettingsRow label={t('Auto connect')}>
@@ -363,17 +365,15 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
         <Button data-initial-focus disabled={busy} onClick={closeDirectory}>{t('Cancel')}</Button>
         <Button appearance="primary" className="ui-destructive-button" disabled={busy || updateBusy || removingCore || snapshot.status === 'running'} onClick={async () => {
           let reason = 'Operation failed'
-          if (await execute({ kind: 'cleanDirectory', target: directory.kind }, message => { reason = message })) closeDirectory()
+          if (await execute({ kind: 'cleanDirectory', target: 'work' }, message => { reason = message })) closeDirectory()
           else setDirectory(current => current && { ...current, error: reason })
         }}>{t('Clean')}</Button>
       </>}>
       {directory.error && <p role="alert">{t(directory.error)}</p>}
-      {directory.clean ? directory.kind === 'work'
-        ? <>{t('Delete all files in the working directory?')}<div className="directory-path">{snapshot.directories?.work}</div></>
-        : t(windowControls ? 'Delete all profiles, settings and cache and exit Sing Man?' : 'Delete all settings, profiles and credentials and stop WebUI?')
-        : <bdi className="directory-path">{snapshot.directories?.[directory.kind]}</bdi>}
+      {directory.clean && t('Delete all files in the working directory?')}
+      <div className="directory-path" dir="ltr">{snapshot.directories?.[directory.kind]}</div>
     </ProductDialog>}
-    {configuration.request && <ConfigurationDialog key={configuration.request.id} request={configuration.request} ref={configurationDialog} onWindowClose={quit}
+    {configuration.request && <ConfigurationDialog key={configuration.request.id} request={configuration.request}
       profileId={profileId} running={snapshot.status === 'running'} read={load} previewDraft={client.previewDraft} onCommand={snapshot.canManageProfiles ? executeOrThrow : undefined}
       onClose={configuration.close}
       profiles={snapshot.profiles} desktop={!!windowControls} />}

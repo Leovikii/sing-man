@@ -22,6 +22,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Leovikii/sing-man/internal/change"
 	"golang.org/x/sys/unix"
 
 	"github.com/Leovikii/sing-man/cmd/cli/assets"
@@ -262,16 +263,16 @@ func run(args []string) error {
 		if len(args) > 2 || (len(args) == 2 && args[1] != "--direct") {
 			return errors.New(usage)
 		}
-		_, direct := manager.UpdateOptions("core")
-		return manager.UninstallCore(context.Background(), direct || len(args) == 2)
+		_, accelerate := manager.UpdateOptions("core")
+		return manager.UninstallCore(context.Background(), accelerate && len(args) == 1)
 	case "core install", "core update":
 		if err := requireRoot(); err != nil {
 			return err
 		}
 		options := commandFlags(args[0])
-		defaultPreview, defaultDirect := manager.UpdateOptions("core")
+		defaultPreview, accelerate := manager.UpdateOptions("core")
 		preview := options.Bool("preview", defaultPreview, "include preview core packages")
-		direct := options.Bool("direct", defaultDirect, "download directly from GitHub")
+		direct := options.Bool("direct", false, "download directly from GitHub")
 		upgrade := args[0] == "core update"
 		if err := options.Parse(args[1:]); err != nil {
 			return err
@@ -279,7 +280,7 @@ func run(args []string) error {
 		if options.NArg() != 0 {
 			return errors.New(usage)
 		}
-		return manager.InstallCore(context.Background(), *direct, *preview, upgrade)
+		return manager.InstallCore(context.Background(), accelerate && !*direct, *preview, upgrade)
 	case "apply-update":
 		if len(args) == 2 && args[1] == "app" && os.Geteuid() == 0 {
 			return manager.FinishAppUpdate(context.Background())
@@ -367,6 +368,7 @@ func controlPanel(action string) error {
 	if err != nil {
 		return err
 	}
+	defer change.Notify(change.State)
 	defer lock.Close()
 	if err := manager.CheckMaintenance(); err != nil {
 		return err
@@ -474,11 +476,12 @@ func promptPassword(input *bufio.Scanner, terminal *unix.Termios) (string, error
 	return password, nil
 }
 
-func changeSiteTo(ctx context.Context, change func(*server.Site) error, allowUninitialized bool, out io.Writer) error {
+func changeSiteTo(ctx context.Context, editSite func(*server.Site) error, allowUninitialized bool, out io.Writer) error {
 	lock, err := manager.Lock()
 	if err != nil {
 		return err
 	}
+	defer change.Notify(change.State)
 	defer lock.Close()
 	if err := manager.CheckMaintenance(); err != nil {
 		return err
@@ -494,7 +497,7 @@ func changeSiteTo(ctx context.Context, change func(*server.Site) error, allowUni
 			return errors.New("WebUI settings are missing")
 		}
 		site := server.Site{Bind: mode.Bind}
-		if err := change(&site); err != nil {
+		if err := editSite(&site); err != nil {
 			return err
 		}
 		mode.Bind = site.Bind
@@ -508,7 +511,7 @@ func changeSiteTo(ctx context.Context, change func(*server.Site) error, allowUni
 		return err
 	}
 	before := site
-	if err := change(&site); err != nil {
+	if err := editSite(&site); err != nil {
 		return err
 	}
 	enabled := manager.WebUIEnabled()

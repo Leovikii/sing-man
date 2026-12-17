@@ -111,6 +111,11 @@ type ProfileRequest struct {
 	Content                                    []byte
 }
 
+func (r ProfileRequest) RenameOnly(p Profile) bool {
+	return r.Kind == "saveProfile" && r.ID != "" && r.ID == p.ID && len(r.Content) == 0 &&
+		(r.Source == "" || r.Source == p.Source) && strings.TrimSpace(r.Address) == p.Address
+}
+
 type ProfileChange struct {
 	ProfileIndex
 	Target   Profile

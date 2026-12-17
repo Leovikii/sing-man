@@ -25,7 +25,7 @@ func releaseKey(path string) ([]byte, error) {
 	return apprelease.PublicKey, nil
 }
 
-func fetchRelease(ctx context.Context, current, expected, directory string) (apprelease.Release, error) {
+func fetchRelease(ctx context.Context, current, expected, directory string, options updateState) (apprelease.Release, error) {
 	arch, err := platform.Arch(ctx)
 	if err != nil {
 		return apprelease.Release{}, errors.New("unknown package architecture")
@@ -39,8 +39,8 @@ func fetchRelease(ctx context.Context, current, expected, directory string) (app
 		return apprelease.Release{}, err
 	}
 	// The installed version may be a prerelease even after switching to stable.
-	preview := readUpdate("app").Preview || (expected != "" && expected == current)
-	target := apprelease.Target{Arch: arch, BaseAsset: platform.Asset(arch), Extension: platform.Extension(), PublicKey: key, ExtraCA: roots, Preview: preview}
+	preview := options.Preview || (expected != "" && expected == current)
+	target := apprelease.Target{Arch: arch, BaseAsset: platform.Asset(arch), Extension: platform.Extension(), PublicKey: key, ExtraCA: roots, Preview: preview, Accelerate: options.Accelerate}
 	if source, err := os.ReadFile(filepath.Join(ConfigDir, "release-source")); err == nil {
 		value := strings.TrimSpace(string(source))
 		if expected != "" && expected == current && apprelease.ValidVersion(current) {

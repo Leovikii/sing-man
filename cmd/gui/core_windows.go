@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -168,10 +169,11 @@ func (b *Backend) coreAction(ctx context.Context, action string) (result error) 
 	if !ok {
 		return errors.New("no active configuration")
 	}
-	if err := b.checkArchive(profile); err != nil {
+	raw, err := configuration.ReadProfile(b.dir, profile.ID)
+	if err != nil {
 		return err
 	}
-	if profile.Source == "nodes" && profile.Template != "windows" {
+	if !bytes.Equal(raw, profile.Raw) || profile.Source == "nodes" && profile.Template != "windows" {
 		if err := b.configure(ctx, Command{Kind: "selectProfile", ID: profile.ID}); err != nil {
 			return err
 		}
@@ -405,6 +407,7 @@ func (b *Backend) adoptCore(ctx context.Context, client *winservice.Client, stat
 
 func (b *Backend) setCore(process *coreProcess) {
 	b.mu.Lock()
+	changed := (b.core == nil) != (process == nil) || b.core != nil && process != nil && b.core.mode != process.mode
 	if b.core != nil {
 		close(b.core.exited)
 		b.core.pause.Close()
@@ -412,6 +415,9 @@ func (b *Backend) setCore(process *coreProcess) {
 	b.core, b.status = process, ""
 	b.dashboard, b.endpoint = nil, dashboard.Endpoint{}
 	b.mu.Unlock()
+	if changed && b.refreshTray != nil {
+		b.refreshTray()
+	}
 	b.panelProxy.Get("", dashboard.Endpoint{})
 }
 

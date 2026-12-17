@@ -33,7 +33,6 @@ export interface HostUpdate {
   progress?: number
   notes?: string
   error?: string
-  direct?: boolean
   preview?: boolean
 }
 
@@ -50,6 +49,7 @@ export function hostMessage(message: HostMessage, text: UiText) {
 }
 
 export interface HostSnapshot {
+  revision?: number
   status: Status
   mode: Mode | null
   profiles: readonly HostProfile[]
@@ -84,11 +84,11 @@ export type HostCommand = Operation
   | { kind: 'setConfigOverrides'; value: 'on' | 'off' }
   | { kind: 'setLogLevel'; value: string }
   | { kind: 'setUpdatePreview'; target: UpdateTarget; corePreview: boolean }
-  | { kind: 'setCoreDirect'; coreDirect: boolean }
-  | { kind: 'cleanDirectory'; target: 'work' | 'data' }
+  | { kind: 'setAccelerate'; accelerate: boolean }
+  | { kind: 'cleanDirectory'; target: 'work' }
   | { kind: 'removeCore' }
-  | { kind: 'checkUpdate'; target: UpdateTarget; background?: boolean; coreDirect?: boolean; corePreview?: boolean }
-  | { kind: 'installUpdate'; target: UpdateTarget; expectedVersion?: string; coreDirect?: boolean; corePreview?: boolean }
+  | { kind: 'checkUpdate'; target: UpdateTarget; background?: boolean; corePreview?: boolean }
+  | { kind: 'installUpdate'; target: UpdateTarget; expectedVersion?: string; corePreview?: boolean }
   | ProfileCommand
 
 export type ProfileCommand = { kind: 'saveProfile'; previewDigest?: string; source: HostProfile['source']; id: string | null; name: string; address: string; requestId?: string; expectedRevision?: string; content?: string }
@@ -99,12 +99,13 @@ export interface FrontendHost {
   modeControl?: ModeControl
   platform: string
   appVersion: string
-  openDirectory?(kind: 'data' | 'work'): Promise<void>
   read(signal: AbortSignal): Promise<HostSnapshot>
   execute(command: HostCommand, signal: AbortSignal): Promise<HostSnapshot>
   previewDraft(input: { source: HostProfile['source']; address: string; content?: string }, signal: AbortSignal): Promise<{ content?: string; digest?: string; error?: string }>
   readConfiguration(profileId: string, signal: AbortSignal, preview?: boolean): Promise<ConfigurationPreview | null>
-  subscribe?(invalidate: () => void): () => void
+  subscribe?(invalidate: (revision?: number) => void, schedule: () => void): () => void
+  pollDelay?(): number
+  refreshPreferences?(): void
   acknowledgeTrayNotice?(id: number): Promise<void>
   connectDashboard?(path: string): Promise<string>
   signOut?(): Promise<void>

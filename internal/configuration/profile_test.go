@@ -12,6 +12,18 @@ import (
 const firstID = "00000000-0000-4000-8000-000000000001"
 const otherID = "00000000-0000-4000-8000-000000000002"
 
+func TestRenameOnly(t *testing.T) {
+	p := Profile{ID: "id", Source: "nodes", Address: "https://example.org/"}
+	r := ProfileRequest{Kind: "saveProfile", ID: p.ID, Address: " " + p.Address, Name: "New"}
+	if !r.RenameOnly(p) {
+		t.Fatal("unchanged source should allow offline rename")
+	}
+	r.Source = "subscription"
+	if r.RenameOnly(p) {
+		t.Fatal("changing source requires validation")
+	}
+}
+
 func TestProfileDecisions(t *testing.T) {
 	for _, desktop := range []bool{false, true} {
 		idx := ProfileIndex{}
@@ -232,5 +244,13 @@ func TestArchiveReadSize(t *testing.T) {
 		if got, err := ReadProfile(dir, firstID); err != nil || !bytes.Equal(got, raw) {
 			t.Fatal(n, err)
 		}
+	}
+}
+
+func TestReleaseURL(t *testing.T) {
+	const url = "https://api.github.com/repos/Leovikii/sing-man/releases"
+	relay := ReleaseURL(url, true)
+	if relay == url || ReleaseURL(url, false) != url || ReleaseURL(relay, true) != relay {
+		t.Fatal(relay)
 	}
 }

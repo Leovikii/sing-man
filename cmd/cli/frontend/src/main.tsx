@@ -22,10 +22,9 @@ type Identity = Awaited<ReturnType<typeof getIdentity>>
 
 function BrowserEntry() {
   const [identity, setIdentity] = useState<Identity>()
-  const [reset, setReset] = useState(false)
   const [loading, setLoading] = useState(true)
   const identityRequest = useRef<AbortController>(null)
-  const client = useMemo(() => identity?.authenticated ? makeHost(identity, () => setReset(true)) : undefined, [identity])
+  const client = useMemo(() => identity?.authenticated ? makeHost(identity) : undefined, [identity])
   const refreshIdentity = useCallback(() => {
     identityRequest.current?.abort()
     const current = new AbortController()
@@ -40,25 +39,23 @@ function BrowserEntry() {
     })
   }, [])
   useEffect(() => {
-    if (reset) return
     refreshIdentity()
     window.addEventListener('sing-man-sign-out', refreshIdentity)
     return () => {
       identityRequest.current?.abort()
       window.removeEventListener('sing-man-sign-out', refreshIdentity)
     }
-  }, [refreshIdentity, reset])
+  }, [refreshIdentity])
 
-  return <SettingsMotion visible key={client && !reset ? 'app' : 'sign-in'}>
-    {client && !reset ? <div className="server-signed-in"><FrontendApp client={client} /></div>
-      : <div className="server-entry"><SignIn {...{ identity, reset, loading, refreshIdentity, setIdentity }} /></div>}
+  return <SettingsMotion visible appear={Boolean(client)} key={client ? 'app' : 'sign-in'}>
+    {client ? <div className="server-signed-in"><FrontendApp client={client} /></div>
+      : <div className="server-entry"><SignIn {...{ identity, loading, refreshIdentity, setIdentity }} /></div>}
   </SettingsMotion>
 }
 
-function SignIn({ identity, loading, reset, refreshIdentity, setIdentity }: {
+function SignIn({ identity, loading, refreshIdentity, setIdentity }: {
   identity?: Identity
   loading: boolean
-  reset: boolean
   refreshIdentity(): void
   setIdentity(value: Identity): void
 }) {
@@ -100,7 +97,7 @@ function SignIn({ identity, loading, reset, refreshIdentity, setIdentity }: {
           <img src={logo} width={24} height={24} alt="" />
           <h1 id="server-sign-in-title">{setup ? t('Set up administrator credentials') : 'Sing Man'}</h1>
         </header>
-        {reset ? <p role="status">{t('WebUI stopped')}</p> : loading ? <Spinner label={t('Connecting…')} /> : !identity
+        {loading ? <Spinner label={t('Connecting…')} /> : !identity
           ? <div className="server-sign-in-form"><p role="alert">{t('Check your connection.')}</p>
             <Button className="server-sign-in-action" appearance="primary" onClick={refreshIdentity}>{t('Retry')}</Button></div>
           :

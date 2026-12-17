@@ -90,7 +90,7 @@ button.ui-icon-button.ui-icon-button {
 .ui-select-value { flex: 1 1 auto; min-inline-size: 0; overflow: hidden; text-align: start; text-overflow: ellipsis; white-space: nowrap; }
 .ui-select-chevron { flex: none; }
 .ui-select-options.ui-select-options { max-block-size: min(300px, 50dvh); max-inline-size: calc(100vw - 24px); }
-.ui-select-options .fui-Option.fui-Option { overflow-wrap: anywhere; white-space: normal; }
+.ui-select-options .fui-Option.fui-Option { flex-shrink: 0; overflow-wrap: anywhere; white-space: normal; }
 .fui-Listbox.fui-Listbox { border-radius: var(--ui-surface-radius); }
 
 .app-shell { position: relative; display: flex; flex-direction: column; width: 100%; min-width: 0; height: 100dvh; overflow: hidden; }
@@ -111,7 +111,8 @@ button.ui-icon-button.ui-icon-button {
 .setting-control { display: flex; align-items: center; justify-content: flex-end; min-width: 0; }
 .setting-label { min-width: 0; overflow-wrap: anywhere; font-size: var(--ui-body-size); line-height: var(--ui-body-line); }
 .setting-row { display: flex; align-items: center; justify-content: space-between; gap: var(--ui-section-gap); min-height: var(--ui-control); padding-block: var(--ui-gap); }
-.dialog-unsaved { color: var(--colorPaletteDarkOrangeForeground1); background: var(--colorPaletteDarkOrangeBackground1); padding: 0 6px; border-radius: 1em; font-size: var(--ui-caption-size); line-height: var(--ui-caption-line); font-weight: 500; white-space: nowrap; }
+.dialog-unsaved { color: var(--colorStatusWarningForeground1); font-size: var(--ui-caption-size); line-height: var(--ui-caption-line); font-weight: 400; }
+.dialog-unsaved:empty { position: absolute; }
 .setting-row:has(.settings-action) { flex-wrap: wrap; }
 .setting-control:has(.settings-action) { margin-inline-start: auto; max-inline-size: 100%; gap: var(--ui-gap-compact); }
 .setting-row:has(.ui-select) { flex-wrap: wrap; }
@@ -135,13 +136,13 @@ button.ui-icon-button.ui-icon-button {
 .product-dialog-body.product-dialog-body { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; gap: 0; max-block-size: calc(100dvh - var(--dialog-top) - var(--dialog-bottom) - 2px); padding: 0; min-inline-size: 0; }
 .product-dialog-header, .product-dialog-content.product-dialog-content, .product-dialog-footer.product-dialog-footer { grid-column: 1; }
 .product-dialog-header { grid-row: 1; display: flex; align-items: center; justify-content: space-between; gap: var(--ui-gap); padding: var(--ui-section-gap) var(--ui-dialog-padding); }
-.product-dialog-title.product-dialog-title { display: flex; align-items: center; flex-wrap: wrap; gap: var(--ui-gap); font-size: var(--ui-title-size); line-height: var(--ui-title-line); font-weight: 600; min-inline-size: 0; overflow-wrap: anywhere; }
+.product-dialog-title.product-dialog-title { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--ui-gap); font-size: var(--ui-title-size); line-height: var(--ui-title-line); font-weight: 600; min-inline-size: 0; overflow-wrap: anywhere; }
 .product-dialog-title-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; min-inline-size: 0; }
 .product-dialog-title-action.product-dialog-title-action { flex: none; align-self: center; }
 .product-dialog-content.product-dialog-content { grid-row: 2; display: flex; flex-direction: column; gap: var(--ui-section-gap); margin: 0; padding: 0 var(--ui-dialog-padding) var(--ui-dialog-padding); min-inline-size: 0; min-block-size: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; }
 .product-dialog-content > p { margin: 0; }
-.product-dialog-footer.product-dialog-footer { grid-row: 3; display: flex; flex-flow: row wrap; justify-self: stretch; justify-content: flex-end; gap: var(--ui-gap); padding: var(--ui-section-gap) var(--ui-dialog-padding); border-block-start: 1px solid var(--colorNeutralStroke2); background: var(--colorNeutralBackground2); }
-.product-dialog-footer button.fui-Button { min-inline-size: 72px; }
+.product-dialog-footer.product-dialog-footer { grid-row: 3; display: grid; grid-template-columns: repeat(2, minmax(0, 10rem)); justify-self: stretch; justify-content: flex-end; gap: var(--ui-gap); padding: var(--ui-section-gap) var(--ui-dialog-padding); border-block-start: 1px solid var(--colorNeutralStroke2); background: var(--colorNeutralBackground2); }
+.product-dialog-footer > button.fui-Button { min-inline-size: 0; padding-inline: var(--ui-gap); }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; scroll-behavior: auto !important; transition-duration: .01ms !important; }
@@ -163,8 +164,6 @@ button.ui-icon-button.ui-icon-button {
 .progress-action { display: flex; flex-direction: column; justify-content: center; gap: var(--ui-gap-compact); width: var(--ui-setting-select-width); max-inline-size: 100%; min-height: var(--ui-control); color: var(--colorNeutralForeground2); font-size: var(--ui-caption-size); }
 .progress-action-bar { width: 100%; }
 .progress-action > span { text-align: center; font-variant-numeric: tabular-nums; }
-.update-dialog-actions { display: flex; flex-wrap: wrap; gap: var(--ui-gap); inline-size: 100%; }
-.update-dialog-actions > button { flex: 1; min-inline-size: max-content; }
 .update-release-notes { max-block-size: 45vh; overflow: auto; overflow-wrap: anywhere; }
 .app-toast-body { min-inline-size: 0; max-block-size: min(35vh, 240px); overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; }
 
@@ -191,4 +190,16 @@ button.ui-icon-button.ui-icon-button {
 
 .loopback-apps small {
   display: block;
+}
+
+.ui-overlay-scroll :is(.service-settings-content, .service-sheet-content, .service-dashboard-state, .product-dialog-content, .full-log-content, .update-release-notes, .ui-select-options, .loopback-apps, .app-toast-body, .configuration-dialog textarea) { scrollbar-width: none; }
+.ui-scroll-thumb {
+  position: fixed; top: 0; left: 0; z-index: 2147483647; pointer-events: none;
+  width: 3px; margin-left: 3px; border-radius: 99px; opacity: 0;
+  transition: opacity 150ms, width 150ms, margin-left 150ms;
+}
+.ui-scroll-thumb.visible { opacity: .72; }
+.ui-scroll-thumb.wide { width: 6px; margin-left: 0; }
+@media (forced-colors: active) {
+  .ui-scroll-thumb.visible { forced-color-adjust: none; background: CanvasText !important; opacity: 1; }
 }

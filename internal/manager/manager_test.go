@@ -46,12 +46,37 @@ func TestCleanUpdateFiles(t *testing.T) {
 	}
 }
 
+func TestPreferencePatch(t *testing.T) {
+	isolatedMaintenance(t)
+	for _, test := range []struct {
+		body   string
+		status int
+	}{
+		{`{"language":"en"}`, 200}, {`{"themeMode":"dark"}`, 200}, {`{"themeMode":null}`, 400}, {`{"colorScheme":"unknown"}`, 400}, {`{"invalid":"system"}`, 400}, {`{}`, 400}, {`{"colorScheme":"pink"}`, 200},
+	} {
+		res := httptest.NewRecorder()
+		Manager{}.savePreferences(res, httptest.NewRequest("PUT", "/preferences", strings.NewReader(test.body)))
+		if res.Code != test.status {
+			t.Fatal(test.body, res.Code)
+		}
+	}
+	cfg, err := configuration.ReadSettings(SettingsPath)
+	if err != nil || cfg.Appearance != (Preferences{Theme: "dark", Language: "en", Color: "pink"}) {
+		t.Fatal(cfg, err)
+	}
+}
+
 func TestRenameDoesNotRequireReadableArchive(t *testing.T) {
 	isolatedMaintenance(t)
 	const id = "baf0f1d1-5555-4000-8000-000000000002"
 	state := State{Schema: 1, Overrides: true, Profiles: []profile{{ID: id, Source: "local", Name: "local"}}}
 	if err := commitProfileCache(id, profileCache{Raw: []byte("{}")}, state); err != nil {
 		t.Fatal(err)
+	}
+	stale := "stale"
+	rename := Command{Kind: "saveProfile", ID: id, Source: "local", Name: "renamed", ExpectedRevision: &stale}
+	if err := rename.prepareSubscription(t.Context()); err == nil || !strings.Contains(err.Error(), "changed outside") {
+		t.Fatal("accepted stale rename", err)
 	}
 	if err := os.Chmod(filepath.Join(ConfigDir, "profiles", id+".json"), 0644); err != nil {
 		t.Fatal(err)
@@ -150,6 +175,27 @@ func TestRestoreCoreConfigurationAfterPackageRemoval(t *testing.T) {
 }
 
 func TestReinstallRestoresRetainedCoreBoot(t *testing.T) {
+	fresh := State{}
+	if boot := reinstalledCoreBoot(&fresh, false); boot != nil || fresh.Boot == nil || !*fresh.Boot || !fresh.Delayed {
+		t.Fatal(fresh)
+	}
+	if enabled, delayed := fresh.Startup(false, false); !enabled || !delayed {
+		t.Fatal("pending preference", fresh)
+	}
+	if boot := reinstalledCoreBoot(&fresh, true); boot != nil {
+		t.Fatal("placeholder enabled boot", boot)
+	}
+	fresh.Delayed = false
+	if fresh.startupDelayForChange(false, false, true, nil) {
+		t.Fatal("lost immediate startup preference")
+	}
+	if boot := reinstalledCoreBoot(&State{}, true); boot == nil || !boot.Enabled || !boot.Delayed {
+		t.Fatal(boot)
+	}
+	off := false
+	if boot := reinstalledCoreBoot(&State{Boot: &off}, true); boot == nil || boot.Enabled {
+		t.Fatal(boot)
+	}
 	enabled := true
 	state := State{Boot: &enabled, Delayed: true}
 	if boot := reinstalledCoreBoot(&state, true); boot == nil || !boot.Enabled || !boot.Delayed || state.ProfileRequired {
@@ -170,7 +216,7 @@ func TestStartupDelayUsesObservedBootMode(t *testing.T) {
 		{"active delay overrides saved immediate startup", false, false, true, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if got := (State{Delayed: test.stored}).StartupDelay(test.nativeBoot, test.helper); got != test.want {
+			if _, got := (State{Delayed: test.stored}).Startup(test.nativeBoot, test.helper); got != test.want {
 				t.Fatalf("StartupDelay = %v, want %v", got, test.want)
 			}
 		})
@@ -203,21 +249,22 @@ func TestStartupDelayDefaultsOnlyWhenEnabling(t *testing.T) {
 	}
 }
 
-func TestCoreDownloadAccelerationPersistence(t *testing.T) {
+func TestGlobalDownloadAccelerationPersistence(t *testing.T) {
 	isolatedMaintenance(t)
-	if readUpdate("core").Direct {
+	if !readUpdate("core").Accelerate || !readUpdate("app").Accelerate {
 		t.Fatal("acceleration was disabled by default")
 	}
-	if err := setUpdateOptions("core", updateState{State: "available", Version: "1.14.7", Preview: true}); err != nil {
+	if err := setUpdateOption("core", true); err != nil {
 		t.Fatal(err)
 	}
-	if err := setCoreDirect(true); err != nil {
+	off := false
+	if err := (Manager{}).mutate(t.Context(), command{Kind: "setAccelerate", Accelerate: &off}); err != nil {
 		t.Fatal(err)
 	}
 	if err := setUpdate("core", updateState{State: "checkError"}); err != nil {
 		t.Fatal(err)
 	}
-	if job := readUpdate("core"); !job.Direct || !job.Preview || job.State != "idle" || job.Version != "" {
+	if job := readUpdate("core"); job.Accelerate || readUpdate("app").Accelerate || !job.Preview || job.State != "idle" || job.Version != "" {
 		t.Fatalf("unexpected persisted download options: %+v", job)
 	}
 	if err := SaveCLIMode(CLIMode{WebUI: true}); err != nil {
@@ -232,13 +279,22 @@ func TestCoreDownloadAccelerationPersistence(t *testing.T) {
 	if cfg, err := configuration.ReadSettings(SettingsPath); err != nil || cfg.Updates.Accelerate || !cfg.Updates.CorePreview || cfg.Appearance.Language != "zh-Hans" || !cfg.Linux.WebUI {
 		t.Fatal("lost preferences", err)
 	}
-	if job := readUpdate("core"); !job.Direct || !job.Preview {
+	if job := readUpdate("core"); job.Accelerate || readUpdate("app").Accelerate || !job.Preview {
 		t.Fatal("preferences depend on temporary job data")
 	}
-	if err := setCoreDirect(false); err != nil {
+	if err := setUpdate("app", updateState{State: "updating", ID: "test"}); err != nil {
 		t.Fatal(err)
 	}
-	if readUpdate("core").Direct {
+	if err := setUpdateOption("accelerate", true); err != nil {
+		t.Fatal(err)
+	}
+	if readUpdate("app").Accelerate {
+		t.Fatal("in-flight job changed connection")
+	}
+	if err := setUpdate("app", updateState{State: "installError"}); err != nil {
+		t.Fatal(err)
+	}
+	if !readUpdate("core").Accelerate || !readUpdate("app").Accelerate || readUpdate("app").State != "installError" {
 		t.Fatal("acceleration did not persist when re-enabled")
 	}
 }
@@ -571,6 +627,17 @@ func TestProfileConflictAndRemovalRecovery(t *testing.T) {
 }
 
 func TestRefuseSharedWorkDir(t *testing.T) {
+	for _, target := range []string{"data", "", t.TempDir()} {
+		if err := resetDirectory(t.Context(), target); err == nil || err.Error() != "unknown directory" {
+			t.Fatal(target, err)
+		}
+	}
+	if err := checkResetPath("/proc"); err == nil {
+		t.Fatal("accepted mount point")
+	}
+	if err := resetWork(platform.Core{WorkDir: "/var/lib/sing-box", Config: "/var/lib/sing-box/config.json"}); err == nil {
+		t.Fatal("accepted configuration inside work directory")
+	}
 	dir := t.TempDir()
 	if err := resetWork(platform.Core{WorkDir: dir}); err == nil {
 		t.Fatal("accepted shared path")

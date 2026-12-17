@@ -123,7 +123,12 @@ func (c *Client) queueEvent(event Response) {
 		return
 	}
 	c.eventMu.Lock()
-	if i := slices.IndexFunc(c.pending, func(pending Response) bool { return pending.Event == event.Event }); i >= 0 {
+	if i := slices.IndexFunc(c.pending, func(pending Response) bool {
+		if event.Event == "suspend" || event.Event == "resume" {
+			return pending.Event == "suspend" || pending.Event == "resume"
+		}
+		return pending.Event == event.Event
+	}); i >= 0 {
 		c.pending[i] = event
 	} else {
 		c.pending = append(c.pending, event)

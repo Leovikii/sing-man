@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
+
 	"path/filepath"
 	"time"
 	"unsafe"
@@ -314,18 +314,6 @@ func (b *Backend) restoreProxyLocked() error {
 		winservice.RefreshProxy()
 	}
 	return os.Remove(path)
-}
-
-func openExplorer(args ...string) error {
-	dir, err := windows.GetWindowsDirectory()
-	if err != nil {
-		return err
-	}
-	cmd := exec.Command(filepath.Join(dir, "explorer.exe"), args...)
-	if err = cmd.Start(); err != nil {
-		return err
-	}
-	return cmd.Process.Release()
 }
 
 func desktopWorkDir() string {

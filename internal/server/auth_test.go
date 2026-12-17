@@ -101,6 +101,19 @@ func TestManagementSetupAndPasswordChange(t *testing.T) {
 	}
 }
 
+func TestManagementInterfaceOrder(t *testing.T) {
+	rank := func(name string) int { return managementPriority(net.Interface{Name: name, Flags: net.FlagUp}) }
+	if managementPriority(net.Interface{Flags: net.FlagLoopback | net.FlagUp}) >= 0 || managementPriority(net.Interface{}) >= 0 ||
+		rank("br-lan") >= rank("eth0") || rank("eth0") >= rank("docker0") {
+		t.Fatal("management interface order")
+	}
+	names := managementNames("::", []string{"panel.example", "192.0.2.2"}, true)
+	if len(names) != 2 || names[0] != "panel.example" {
+		t.Fatal(names)
+	}
+	t.Log("Auto-discovered management names", managementNames("::", nil, true))
+}
+
 func TestWildcardSiteIdentity(t *testing.T) {
 	listener, err := net.Listen("tcp6", "[::]:0")
 	if err != nil {

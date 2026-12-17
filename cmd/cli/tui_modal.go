@@ -13,7 +13,7 @@ type tuiField struct {
 	label, value, initial string
 	choices               []string
 	cursor                int
-	password              bool
+	password, optional    bool
 }
 
 type tuiModal struct {
@@ -23,7 +23,7 @@ type tuiModal struct {
 	focus                  int
 	submit                 func(context.Context, []string) tuiResult
 	confirm                func()
-	pending, warn          bool
+	pending                bool
 	inputs                 [3]tuiField
 	err                    error
 	pager                  bool
@@ -60,6 +60,9 @@ func (s *tui) modalButton(index int) {
 	if s.busy {
 		return
 	}
+	if !modal.canSubmit() {
+		return
+	}
 	if modal.confirm != nil {
 		s.modal = nil
 		modal.confirm()
@@ -75,6 +78,21 @@ func (s *tui) modalButton(index int) {
 		result.form = modal
 		return result
 	})
+}
+
+func (m *tuiModal) canSubmit() bool {
+	if m.pending {
+		return false
+	}
+	if m.confirm != nil {
+		return true
+	}
+	for _, field := range m.fields {
+		if !field.optional && (field.value == "" || !field.password && strings.TrimSpace(field.value) == "") {
+			return false
+		}
+	}
+	return m.dirty()
 }
 
 func (m *tuiModal) dirty() bool {
@@ -97,6 +115,7 @@ func (m *tuiModal) turnSource(step int) {
 	next := (old + step + len(f.choices)) % len(f.choices)
 	m.inputs[old] = m.fields[2]
 	f.value = f.choices[next]
+	m.fields[1].optional = f.value == "local"
 	input := m.inputs[next]
 	input.label = "Configuration file"
 	if f.value != "local" {
@@ -104,7 +123,7 @@ func (m *tuiModal) turnSource(step int) {
 	}
 	m.inputs[next] = tuiField{}
 	m.fields[2] = input
-	m.warn, m.err = false, nil
+	m.err = nil
 }
 
 func (s *tui) handleModal(event tuiInput) {
@@ -112,15 +131,14 @@ func (s *tui) handleModal(event tuiInput) {
 	if modal.pending {
 		return
 	}
-	if event.key == "escape" && !modal.warn && modal.dirty() {
-		modal.warn = true
+	if event.key == "escape" && modal.dirty() {
+		modal.focus = len(modal.fields)
 		return
 	}
 	if event.key == "escape" || modal.pager && event.key == "text" && event.text == "q" {
 		s.modal = nil
 		return
 	}
-	modal.warn = false
 	if modal.pager {
 		modal.scrollPage(event, s.width, s.height)
 		return
@@ -259,7 +277,12 @@ func skipTerminal(value string, offset int) string {
 func (s *tui) drawModal(frame *strings.Builder, left, top, cardWidth, height int, modal *tuiModal) {
 	width, x, y := cardWidth-5, left+3, top
 	fmt.Fprintf(frame, "\x1b[%d;%dH", y, left)
-	s.cardEdge(frame, s.text(modal.title), cardWidth, false)
+	title, cancel := s.text(modal.title), "Cancel"
+	if modal.dirty() {
+		cancel = "Discard"
+		title += "  " + s.text("Unsaved changes")
+	}
+	s.cardEdge(frame, title, cardWidth, false)
 	line := func(focused bool) {
 		y++
 		fmt.Fprintf(frame, "\x1b[%d;%dH", y, left)
@@ -288,7 +311,7 @@ func (s *tui) drawModal(frame *strings.Builder, left, top, cardWidth, height int
 		line(false)
 		frame.WriteString(clipTerminal(modal.message, width))
 	}
-	status := modal.warn || modal.pending || modal.err != nil
+	status := modal.pending || modal.err != nil
 	fieldRows := max(1, height-3)
 	if status && height >= 5 {
 		fieldRows--
@@ -324,17 +347,18 @@ func (s *tui) drawModal(frame *strings.Builder, left, top, cardWidth, height int
 	}
 	if status && height >= 5 {
 		line(false)
-		if modal.warn {
-			frame.WriteString(s.color(tuiDanger) + clipTerminal(s.text("Unsaved. Esc again to discard"), width) + tuiReset)
-		} else if modal.pending {
+		if modal.pending {
 			s.writeActivity(frame, x, y, width)
 		} else {
 			frame.WriteString(s.color(tuiDanger) + clipTerminal("✗ "+s.text(modal.err.Error()), width) + tuiReset)
 		}
 	}
 	line(modal.focus >= len(modal.fields))
-	cells := []tuiCell{s.button("Cancel", func() { s.modal = nil }), s.button(modal.accept, func() { s.modalButton(1) })}
+	cells := []tuiCell{s.button(cancel, func() { s.modal = nil }), s.button(modal.accept, func() { s.modalButton(1) })}
 	cells[1].tone = tuiAccent
+	if !modal.canSubmit() {
+		cells[1].action = nil
+	}
 	if modal.danger {
 		cells[1].tone = tuiDanger
 	}

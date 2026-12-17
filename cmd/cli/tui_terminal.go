@@ -16,6 +16,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/Leovikii/sing-man/internal/change"
 	"golang.org/x/sys/unix"
 )
 
@@ -289,6 +290,9 @@ func tuiMouse(data string) (tuiInput, bool) {
 func runTUI(ctx context.Context, fd int, out *os.File, resize <-chan os.Signal) error {
 	screen := newTUI(ctx)
 	defer screen.cancel()
+	if os.MkdirAll(change.Dir, 0750) == nil {
+		screen.events, _ = change.Watch(screen.ctx, change.Dir)
+	}
 	previousLogs := log.Writer()
 	log.SetOutput(screen.logs)
 	defer log.SetOutput(previousLogs)

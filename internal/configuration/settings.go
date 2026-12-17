@@ -4,9 +4,19 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"strings"
 
 	shared "github.com/Leovikii/sing-man/ui"
 )
+
+// ReleaseURL is only used with official release endpoints and verified asset paths.
+func ReleaseURL(address string, accelerate bool) string {
+	const relay = "https://gh-proxy.org/"
+	if accelerate && !strings.HasPrefix(address, relay) {
+		return relay + address
+	}
+	return address
+}
 
 type Preferences struct {
 	Theme    string `json:"themeMode"`

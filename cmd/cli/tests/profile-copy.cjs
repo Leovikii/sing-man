@@ -4,16 +4,19 @@ const path = require('node:path')
 module.exports = async function checkProfileCopy(browser, serveAsset) {
   for (const hasTouch of [false, true]) for (const desktop of [false, true]) for (const zh of [false, true]) {
     const label = (en, cn) => zh ? cn : en
-    const page = await browser.newPage({ locale: label('en-US', 'zh-CN'), viewport: { width: 1040, height: 720 }, hasTouch, colorScheme: hasTouch ? 'dark' : 'light', reducedMotion: 'reduce' })
+    const context = await browser.newContext({ locale: label('en-US', 'zh-CN'), viewport: { width: 1040, height: 720 }, hasTouch, colorScheme: hasTouch ? 'dark' : 'light', reducedMotion: 'reduce' })
+    const page = await context.newPage()
     page.setDefaultTimeout(4000)
     const preferences = { language: label('en', 'zh-Hans'), themeMode: 'system', colorScheme: 'blue' }
     const longName = label('Travel·', '出差·').repeat(18)
     const snapshot = {
       directories: { data: '/etc/sing-man', work: '/var/lib/sing-box' },
       status: 'running', appVersion: '0.1.0-rc.2', coreVersion: '1.14.6', activeProfileId: 'a',
-      profiles: [{ id: 'a', name: 'Home', source: 'nodes', address: 'https://example.test/nodes', nodeCount: 2, skippedCount: 8, used: 1024, total: 1073741824, expire: 1800000000 },
-        { id: 'b', name: longName, source: 'local' }],
-      configOverrides: true, logLevelOverride: 'warn', logs: [], settings: {}, dashboard: { state: 'disabled' }, canManageProfiles: true,
+      profiles: [{ id: 'a', name: 'Home', source: 'nodes', updatedAt: new Date(Date.now() - 5 * 60_000).toISOString(), address: 'https://example.test/nodes', nodeCount: 2, skippedCount: 8, used: 1024, total: 1073741824, expire: 1800000000 },
+        { id: 'b', name: longName, source: 'local' },
+        ...Array.from({ length: 30 }, (_, i) => ({ id: 'local-' + i, name: 'Local ' + i, source: 'local' })),
+        { id: 'c', name: 'Office', source: 'subscription', updatedAt: '2020-01-02T12:00:00', address: 'https://example.test/full', nodeCount: 7, skippedCount: 8, used: 2048 }],
+      configOverrides: true, logLevelOverride: 'warn', logs: [], settings: {accelerate:true}, dashboard: { state: 'disabled' }, canManageProfiles: true,
     }
     const file = { content: '{"log":{"level":"info"}}', revision: 'test' }
     const read = preview => preview ? { content: JSON.stringify(JSON.parse(file.content), null, 2) } : file
@@ -29,8 +32,8 @@ module.exports = async function checkProfileCopy(browser, serveAsset) {
     const execute = command => {
       calls.push(command)
       if (blockedSave && command.kind === 'saveProfile') return blockedSave.promise
-      if (!desktop && command.kind === 'cleanDirectory' && command.target === 'data') return {reset:true}
       if (error) return { ...snapshot, notice: { intent: 'error', message: { text: error } } }
+      if (command.kind === 'setAccelerate') snapshot.settings.accelerate = command.accelerate
       if (command.kind === 'selectProfile') snapshot.activeProfileId = command.id
       if (command.kind === 'saveProfile' && command.content) file.content = command.content
       return snapshot
@@ -43,7 +46,6 @@ module.exports = async function checkProfileCopy(browser, serveAsset) {
         case 'PreviewDraft': return previewDraft(input)
         case 'UWPApps': return [{sid:'1',name:'Mail',exempt:false}]
         case 'Configuration': return read(preview)
-        case 'OpenDirectory': calls.push(input); return null
         case 'Execute': return execute(input)
       }
     })
@@ -75,6 +77,9 @@ module.exports = async function checkProfileCopy(browser, serveAsset) {
       await page.getByRole('option',{name,exact:true}).click()
     }
     const switchTab = async name => page.locator('.configuration-dialog').getByRole('tab',{name,exact:true}).click()
+    const discard = label('Discard', '放弃')
+    const cancel = label('Cancel', '取消')
+    const close = label('Close', '关闭')
     const unsaved = label('Unsaved changes','未保存')
     const area = page.locator('.configuration-dialog .config-code:visible')
     const save = label('Save', '保存')
@@ -99,9 +104,23 @@ module.exports = async function checkProfileCopy(browser, serveAsset) {
       const panel = page.getByRole('dialog')
       await button(label('Update profile', '更新配置'), panel).waitFor()
       assert.equal(await button(label('Use', '使用'), panel).count(), 0)
+      const heading = panel.locator('.profile-heading')
+      const recent = label('5m ago','5分钟前')
+      const sourceIcon = root => root.locator('.profile-heading > span svg[aria-hidden=true] path').first().getAttribute('d')
+      const nodesIcon = await sourceIcon(panel)
+      assert.equal(await heading.locator('time').textContent(), recent)
+      assert.equal(await heading.locator('span').textContent(), label('Remote nodes','远程节点'))
+      assert.equal(await heading.locator('svg[aria-hidden=true]').count(), 3)
       await choose(longName, panel)
       await button(label('Update profile', '更新配置'), panel).waitFor({ state: 'hidden' })
       assert.equal(snapshot.activeProfileId, 'b')
+      assert.equal(await heading.locator('time').count(), 0)
+      assert.equal(await heading.locator('span').textContent(), label('Local configuration','本地配置'))
+      const localIcon = await sourceIcon(panel)
+      await choose('Office', panel)
+      await heading.getByText('2020/01/02').waitFor()
+      const remoteIcon = await sourceIcon(panel)
+      assert.equal(new Set([localIcon, remoteIcon, nodesIcon]).size, 3)
       await choose('Home', panel)
       await button(label('Update profile', '更新配置'), panel).waitFor()
       assert.equal(snapshot.activeProfileId, 'a')
@@ -121,26 +140,57 @@ module.exports = async function checkProfileCopy(browser, serveAsset) {
       assert.deepEqual(await page.getByRole('option').allTextContents(), ['Default', 'trace', 'debug', 'info', 'warn', 'error', 'fatal', 'panic'])
       await page.keyboard.press('Escape')
       assert.equal(await button(label('Use','使用')).count(),0)
+      await button(edit, card).focus()
       await page.locator('.configuration-selector').evaluate(el => { el.style.width = '90px' })
+      await page.waitForFunction(name => document.activeElement?.ariaLabel === name, label('More profile actions', '更多配置操作'))
       await button(label('More profile actions', '更多配置操作'), card).click()
       await page.getByRole('menuitem', { name: edit, exact: true }).waitFor()
+      const remove = page.getByRole('menuitem', { name: label('Delete profile', '删除配置'), exact: true })
+      assert.equal(await remove.getAttribute('aria-disabled'), 'true')
+      assert.ok(await remove.getAttribute('aria-description'))
+      await remove.focus()
+      assert.ok(await remove.evaluate(el => el === document.activeElement))
       await page.keyboard.press('Escape')
+      await button(label('More profile actions', '更多配置操作'), card).focus()
       await page.locator('.configuration-selector').evaluate(el => { el.style.width = '' })
-      await see(label('Used 1 KiB','已用 1 KiB'))
+      await page.waitForFunction(() => document.activeElement === document.querySelector('.profile-card .profile-actions button'))
+      await see(recent)
+      assert.doesNotMatch(await card.innerText(), /KiB|GiB|Expires|到期|已用/)
+      const time = card.locator('.profile-heading time')
+      const full = await time.getAttribute('title')
+      assert.ok(full.startsWith(label('Last updated','上次更新')))
+      assert.equal(await time.getAttribute('aria-description'),full)
       assert.doesNotMatch(await card.innerText(), /Skipped|已跳过/)
       await checkLayout(page)
+      const original = file.content
+      file.content = JSON.stringify({ path: 'a'.repeat(600), values: Array.from({length: 120}, (_, i) => i) })
       await enter(button(label('Preview configuration', '预览配置'), card))
       assert.equal(await area.inputValue(), read(true).content)
       assert.ok(await area.evaluate(el => el.readOnly))
       assert.equal(await page.getByRole('dialog').count(),1)
       assert.ok(await area.evaluate(el => el.offsetHeight <= innerHeight / 2 + 1 && el.parentElement.scrollHeight <= el.parentElement.clientHeight + 1))
       await area.focus()
+      const long = read(true).content
+      file.content = original
+      await area.press('PageDown')
+      await page.waitForFunction(() => document.querySelector('.config-code')?.scrollTop > 0)
+      const thumb = page.locator('.ui-scroll-thumb.visible')
+      await thumb.waitFor()
+      assert.ok(await area.evaluate(el => getComputedStyle(el).scrollbarWidth === 'none' &&
+        el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight > el.clientHeight))
       await page.keyboard.press('Control+a')
-      assert.ok(await area.evaluate(el => !el.selectionStart && el.selectionEnd === el.value.length))
+      assert.equal(await area.evaluate(el => el.value.slice(el.selectionStart, el.selectionEnd)), long)
       await checkLayout(page)
       await page.keyboard.press('Escape')
       await closed()
-      await enter(button(label('Add profile','新建配置')))
+      const add = button(label('Add profile','新建配置'))
+      await enter(add)
+      await enter(button(cancel, panel))
+      await closed()
+      await enter(add)
+      await page.mouse.click(5,5)
+      await closed()
+      await enter(add)
       const source = page.getByRole('combobox', { name: label('Source', '配置来源') })
       for (const name of [label('Remote nodes','远程节点'), label('Remote configuration','远程配置')]) {
         await source.click()
@@ -149,7 +199,12 @@ module.exports = async function checkProfileCopy(browser, serveAsset) {
         const nameInput = fields.first()
         const address = fields.last()
         assert.ok(await button(save).isDisabled())
+        assert.equal(await button(close, panel).count(), 0)
+        assert.ok(await button(cancel, panel).isEnabled())
         await nameInput.fill('Draft')
+        await see(unsaved)
+        if (name === label('Remote nodes','远程节点')) await checkLayout(page)
+        assert.ok(await button(discard, panel).isEnabled())
         assert.ok(await button(save).isDisabled())
         await address.fill('   ')
         assert.ok(await button(save).isDisabled())
@@ -164,6 +219,8 @@ module.exports = async function checkProfileCopy(browser, serveAsset) {
         assert.ok(await button(save).isDisabled())
         await nameInput.fill('')
         await address.fill('')
+        assert.equal(await panel.getByText(unsaved, {exact:true}).count(), 0)
+        assert.ok(await button(cancel, panel).isEnabled())
       }
       const fields = page.locator('.configuration-form input:not([type=file])')
       await fields.first().fill('Remote')
@@ -175,7 +232,17 @@ module.exports = async function checkProfileCopy(browser, serveAsset) {
       await fields.last().fill('https://example.test/remote')
       await switchTab(label('Preview','预览'))
       await area.waitFor()
+      if (!desktop) {
+        const warning = page.waitForEvent('dialog')
+        const attempt = hasTouch ? page.close({ runBeforeUnload: true }) : page.evaluate(() => location.reload())
+        const dialog = await warning
+        assert.equal(dialog.type(), 'beforeunload')
+        await dialog.dismiss()
+        await attempt
+        assert.ok(await area.isVisible())
+      }
       await switchTab(label('Edit','编辑'))
+      assert.equal(await fields.last().inputValue(), 'https://example.test/remote')
       await fields.first().fill('x'.repeat(129))
       await switchTab(label('Preview','预览'))
       await enter(button(save))
@@ -183,21 +250,31 @@ module.exports = async function checkProfileCopy(browser, serveAsset) {
       await fields.first().fill('Remote')
       blockedSave = Promise.withResolvers()
       await enter(button(save))
-      await page.waitForFunction(() => document.querySelectorAll('.configuration-dialog button:disabled').length >= 3)
-      assert.ok(await button(label('Cancel','取消'), panel).isDisabled())
-      assert.ok(await button(label('Close','关闭'), panel).isDisabled())
+      await page.waitForFunction(el => el.disabled, await button(discard, panel).elementHandle())
+      assert.equal(await button(close, panel).count(), 0)
+      await page.keyboard.press('Escape')
+      assert.ok(await button(discard, panel).isDisabled())
       blockedSave.resolve(snapshot)
       blockedSave = undefined
       await closed()
       assert.equal(calls.at(-1).previewDigest,'remote-digest')
-      error = 'sing-box configuration check failed: fixture-diagnostic'
       const invalid = label('Invalid configuration','配置无效')
-      await enter(update)
-      await card.getByText(invalid).waitFor()
-      assert.doesNotMatch(await page.locator('body').innerText(), /fixture-diagnostic/)
-      error = ''
-      await enter(button(label('Retry configuration update','重试配置更新'),card))
-      await card.getByText(invalid).waitFor({state:'hidden'})
+      const details = card.locator('.profile-heading > span, .profile-heading time')
+      for (const [name, type, timestamp] of [['Office',label('Remote configuration','远程配置'),'2020/01/02'], ['Home',label('Remote nodes','远程节点'),recent]]) {
+        await choose(name)
+        await see(timestamp)
+        const before = await details.allTextContents()
+        assert.deepEqual(before, [type, timestamp])
+        assert.equal(await sourceIcon(card), name === 'Office' ? remoteIcon : nodesIcon)
+        error = 'sing-box configuration check failed: fixture-diagnostic'
+        await enter(update)
+        await card.getByText(invalid).waitFor()
+        assert.deepEqual(await details.allTextContents(), before)
+        assert.doesNotMatch(await page.locator('body').innerText(), /fixture-diagnostic/)
+        error = ''
+        await enter(button(label('Retry configuration update','重试配置更新'),card))
+        await card.getByText(invalid).waitFor({state:'hidden'})
+      }
       error = 'sing-box configuration check failed'
       await choose(longName)
       await card.getByText(invalid).waitFor()
@@ -213,13 +290,20 @@ module.exports = async function checkProfileCopy(browser, serveAsset) {
       await see(unsaved)
       assert.ok(await page.locator('.dialog-unsaved').evaluate(el => {
         const title = el.previousElementSibling.getBoundingClientRect()
-        const badge = el.getBoundingClientRect()
-        return badge.left > title.right && badge.top < title.bottom
+        const status = el.getBoundingClientRect()
+        const style = getComputedStyle(el)
+        return status.left > title.right && status.top < title.bottom && style.fontWeight === '400' &&
+          style.backgroundColor === 'rgba(0, 0, 0, 0)' && style.borderWidth === '0px' &&
+          style.getPropertyValue('--colorStatusWarningForeground1').trim() !== ''
       }))
       assert.equal(await page.getByRole('dialog').count(),1)
       await switchTab(label('Edit','编辑'))
       assert.equal(await editor.inputValue(),'{"log":{"level":"warn"}}')
-      await button(label('Cancel','取消')).click()
+      await enter(button(save))
+      await panel.locator('.fui-MessageBar').waitFor()
+      assert.ok(await button(discard, panel).isEnabled())
+      assert.equal(await editor.inputValue(),'{"log":{"level":"warn"}}')
+      await button(discard, panel).click()
       await closed()
       assert.equal(file.content,'{"log":{"level":"info"}}')
       error = ''
@@ -228,13 +312,21 @@ module.exports = async function checkProfileCopy(browser, serveAsset) {
       await choose(longName)
       await update.waitFor({state:'hidden'})
       assert.equal(snapshot.activeProfileId,'b')
+      assert.equal(await sourceIcon(card), localIcon)
       await enter(button(edit,card))
       await editor.fill('{"log":{"level":"debug"}}')
       await page.keyboard.press('Escape')
       await see(unsaved)
       await checkLayout(page)
-      await button(label('Close','关闭'),page.getByRole('dialog')).click()
+      assert.equal(await button(close, panel).count(), 0)
+      await page.emulateMedia({ forcedColors: 'active' })
+      const status = panel.getByRole('status').filter({ hasText: unsaved })
+      await status.waitFor()
+      assert.ok(await status.evaluate(el => getComputedStyle(el).color !== getComputedStyle(el.closest('[role=dialog]')).backgroundColor))
+      await page.emulateMedia({ forcedColors: 'none' })
+      await enter(button(discard, panel))
       await closed()
+      await page.waitForFunction(el => document.activeElement === el, await button(edit,card).elementHandle())
       await enter(button(edit,card))
       await editor.fill('{"log":{"level":"debug"}}')
       await enter(button(save))
@@ -243,11 +335,20 @@ module.exports = async function checkProfileCopy(browser, serveAsset) {
       assert.equal(await page.locator('.fui-Toast').count(),0)
       await choose('Home')
       await update.waitFor()
-      await page.getByRole('tab', { name: label('Application','应用设置'), exact: true }).click()
+      await page.getByRole('tab', { name: label('App','应用'), exact: true }).click()
       assert.equal(await button(label('Clean working directory','清理工作目录')).getAttribute('aria-disabled'), 'true')
-      await enter(button(label('Open Data folder','打开 数据目录')))
-      if (!desktop) {
-        await see(snapshot.directories.data)
+      await page.getByRole('tabpanel', { name: label('App','应用'), exact: true }).waitFor()
+      const acceleration = page.getByRole('switch', { name: label('Download acceleration','下载加速'), exact: true })
+      assert.equal(await acceleration.isChecked(), true)
+      await acceleration.click()
+      await page.waitForFunction(el => !el.checked && !el.disabled, await acceleration.elementHandle())
+      assert.deepEqual(calls.at(-1), {kind:'setAccelerate', accelerate:false})
+      assert.equal(await acceleration.isChecked(), false)
+      for (const [name, path] of [[label('View Data folder','查看 数据目录'),snapshot.directories.data], [label('View Working directory','查看 工作目录'),snapshot.directories.work]]) {
+        await enter(button(name))
+        await see(path)
+        assert.ok(await button(close, panel).isEnabled())
+        assert.equal(await panel.locator('.directory-path').evaluate(el => getComputedStyle(el).userSelect), 'text')
         await page.keyboard.press('Escape')
         await panel.waitFor({ state: 'hidden' })
       }
@@ -258,19 +359,25 @@ module.exports = async function checkProfileCopy(browser, serveAsset) {
         await page.getByRole('checkbox',{name:'Mail'}).check({force:true})
         await page.mouse.click(5,5)
         await see(unsaved)
-        await button(label('Cancel','取消')).click()
+        await checkLayout(page)
+        assert.equal(await button(close, panel).count(), 0)
+        await page.getByRole('checkbox',{name:'Mail'}).uncheck()
+        assert.equal(await panel.getByText(unsaved, {exact:true}).count(),0)
+        await button(cancel, panel).click()
         await panel.waitFor({state:'hidden'})
       }
-      const clean = button(label('Clean data folder', '清理数据目录'))
-      assert.equal(await clean.getAttribute('aria-disabled'), 'true')
-      if (desktop) assert.equal(calls.at(-1), 'data')
+      assert.equal(await button(label('Clean data folder', '清理数据目录')).count(), 0)
       snapshot.status = 'stopped'
       const tab = name => page.getByRole('tab',{name,exact:true}).click()
       await tab(label('Configuration','配置'))
       await enter(update)
-      await tab(label('Application','应用设置'))
+      await tab(label('App','应用'))
       await enter(button(label('Clean working directory','清理工作目录')))
       await see(snapshot.directories.work)
+      await button(label('Cancel','取消')).click()
+      await panel.waitFor({ state:'hidden' })
+      assert.equal(calls.some(c=>c.kind==='cleanDirectory'),false)
+      await enter(button(label('Clean working directory','清理工作目录')))
       error = 'fixture-clean-error'
       await enter(button(label('Clean','清理')))
       await panel.getByRole('alert').waitFor()
@@ -278,28 +385,11 @@ module.exports = async function checkProfileCopy(browser, serveAsset) {
       await enter(button(label('Clean','清理')))
       await panel.waitFor({ state: 'hidden' })
       assert.deepEqual(calls.at(-1), { kind:'cleanDirectory', target:'work' })
-      await enter(clean)
-      assert.match(await panel.innerText(), desktop ? /exit Sing Man|退出 Sing Man/ : /WebUI/)
-      await enter(button(label('Cancel','取消')))
-      await panel.waitFor({ state: 'hidden' })
-      assert.equal(calls.filter(c => c.kind === 'cleanDirectory' && c.target === 'data').length, 0)
-      await enter(clean)
-      await enter(button(label('Clean','清理')))
-      await panel.waitFor({ state: 'hidden' })
-      assert.deepEqual(calls.at(-1), { kind: 'cleanDirectory', target: 'data' })
-      if (!desktop) {
-        await see(label('WebUI stopped', 'WebUI 已停止'))
-        let requests = 0
-        page.on('request', req => { if (req.url().endsWith('/identity')) requests++ })
-        await page.evaluate(() => window.dispatchEvent(new Event('sing-man-sign-out')))
-        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
-        assert.equal(requests, 0)
-      }
       console.log('PASS profile copy and keyboard', desktop ? 'Windows' : 'WebUI', preferences.language, hasTouch ? 'touch' : 'mouse')
     } catch (err) {
-      console.error((await page.locator('body').ariaSnapshot()).slice(-1600))
+      if (!page.isClosed()) console.error((await page.locator('body').ariaSnapshot()).slice(-1600))
       throw err
-    } finally { await page.close() }
+    } finally { await context.close() }
   }
 }
 
@@ -314,7 +404,7 @@ async function checkLayout(page, quickPanel = false) {
         const problems = []
         const hit = matchMedia('(pointer: coarse)').matches ? 44 : 32
         const buttons = el => [...el.querySelectorAll(':scope > button')].filter(b => b.clientWidth)
-        for (const el of document.querySelectorAll('.configuration-selector,.profile-card,.profile-actions,.product-dialog-footer,.product-dialog-content,.config-caption,.settings-card,.configuration-dialog')) {
+        for (const el of document.querySelectorAll('.configuration-selector,.profile-card,.profile-actions,.product-dialog-title,.product-dialog-footer,.product-dialog-content,.config-caption,.settings-card,.configuration-dialog')) {
           if (el.scrollWidth > el.clientWidth + 1) problems.push([el.classList[0], 'overflow', el.scrollWidth, el.clientWidth])
           const group = buttons(el)
           const text = group.filter(b => !b.classList.contains('ui-icon-button'))
@@ -330,6 +420,46 @@ async function checkLayout(page, quickPanel = false) {
         for (const b of document.querySelectorAll('.ui-icon-button')) {
           const expected = b.closest('.profile-actions') ? size : hit
           if (b.offsetWidth && (b.offsetWidth !== expected || b.offsetHeight !== expected || !b.ariaLabel)) problems.push(['icon', b.ariaLabel, b.offsetWidth, b.offsetHeight])
+        }
+        // An empty inline block exposes the text baseline, independent of glyph bounds.
+        const baseline = el => {
+          const text = el.lastChild
+          const line = document.createElement('span')
+          const mark = document.createElement('i')
+          mark.style.display = 'inline-block'
+          text.replaceWith(line)
+          line.append(mark, text)
+          const y = mark.getBoundingClientRect().top
+          line.replaceWith(text)
+          return y
+        }
+        for (const status of document.querySelectorAll('.dialog-unsaved:not(:empty)')) {
+          const title = status.previousElementSibling
+          if (status.getBoundingClientRect().top < title.getBoundingClientRect().bottom &&
+              Math.abs(baseline(status) - baseline(title)) > 1) problems.push(['dialog baseline', title.textContent])
+        }
+        for (const heading of document.querySelectorAll('.profile-heading')) {
+          const box = heading.getBoundingClientRect()
+          const items = [...heading.children].map(el => el.getBoundingClientRect())
+          const textRows = [...heading.children].map(el => {
+            const icon = el.querySelector('svg').getBoundingClientRect()
+            const range = document.createRange()
+            range.selectNodeContents(el.lastChild)
+            const text = range.getBoundingClientRect()
+            const row = el.getBoundingClientRect()
+            const gap = el.tagName === 'H3' ? 8 : 4
+            if (icon.width !== 16 || icon.height !== 16 || Math.abs(icon.top + 8 - row.top - row.height / 2) > 1 ||
+                Math.abs(text.left - icon.right - gap) > 1)
+              problems.push(['icon alignment',el.tagName,icon.width,icon.height,text.left - icon.right])
+            return baseline(el)
+          })
+          const visible = items.filter(r => r.top < box.bottom)
+          if (textRows.slice(0, visible.length).some(y => Math.abs(y - textRows[0]) > 1))
+            problems.push(['profile baseline', textRows])
+          if (!visible.length || visible.some(r => r.right > box.right + 1 || r.bottom > box.bottom + 1))
+            problems.push(['clipped profile info', box.width, visible.map(r => r.width)])
+          if (items.length === 3 && innerWidth === 1040 && scale === 100 && !matchMedia('(pointer: coarse)').matches && visible.length < 3)
+            problems.push(['missing profile info',box.width,items.map(r => r.width)])
         }
         const quick = [...document.querySelectorAll('.service-card .profile-action-button,.service-card .profile-actions')].map(b => b.getBoundingClientRect())
         if (quickPanel && (quick.length !== 2 || quick.some(b => b.width !== size * 3 + 8 || b.height !== size) || Math.abs(quick[0].right - quick[1].right) > 1)) {

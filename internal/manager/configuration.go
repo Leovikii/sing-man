@@ -176,9 +176,8 @@ func (m Manager) applyConfiguration(ctx context.Context, state State, core platf
 	}
 	undo := configurationUndo{Config: core.Config, Content: old, Old: cached, State: state, Running: core.Running, ProfileID: id}
 	var boot *configurationBoot
-	if state.needsConfiguration() && (state.Boot != nil && *state.Boot || state.Boot == nil && state.Delayed) {
+	if state.needsConfiguration() && state.Boot != nil && *state.Boot {
 		boot = &configurationBoot{Enabled: true, Delayed: state.Delayed}
-		state.Boot = &boot.Enabled
 	}
 	target.Raw = nil
 	state.Profiles = slices.Clone(state.Profiles)

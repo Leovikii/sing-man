@@ -20,7 +20,7 @@ export function createMockHost(configuration: ConfigurationFixture, scenario: Sc
   const openwrt = configuration === 'openwrt'
   let availableProfiles: HostProfile[] = profiles.map(name => ({ id: name, name, source: 'subscription', address: `https://example.net/${name.toLowerCase()}.json` }))
   let model = createPreview(configuration, scenario)
-  let settings: SettingsModel = openwrt ? { autostart: true, startupDelay: true } : {}
+  let settings: SettingsModel = { accelerate: true, ...(openwrt ? { autostart: true, startupDelay: true } : {}) }
   let appearance = defaultPreferences
   let overrideInbounds = !openwrt
   let runningWithOverride = overrideInbounds
@@ -107,7 +107,9 @@ export function createMockHost(configuration: ConfigurationFixture, scenario: Sc
         logLevels.delete(command.id)
         if (command.id === model.profile) activateProfile('')
       } else if (command.kind === 'saveSettings') {
-        settings = { ...command.settings }
+        settings = { ...settings, ...command.settings }
+      } else if (command.kind === 'setAccelerate') {
+        settings = { ...settings, accelerate: command.accelerate }
       } else if (command.kind === 'setInboundOverride') {
         if (openwrt) throw new HostError('operationFailed')
         overrideInbounds = command.enabled
@@ -117,7 +119,7 @@ export function createMockHost(configuration: ConfigurationFixture, scenario: Sc
       } else if (command.kind === 'setLogLevel') {
         if (!openwrt || !overridesEnabled || !profileDownloaded.get(model.profile)) throw new HostError('operationFailed')
         logLevels.set(model.profile, command.value)
-      } else if (command.kind === 'cleanDirectory' || command.kind === 'removeCore' || command.kind === 'setCoreDirect' || command.kind === 'setUpdatePreview' || command.kind === 'checkUpdate' || command.kind === 'installUpdate' || command.kind === 'setIPv6Override') {
+      } else if (command.kind === 'cleanDirectory' || command.kind === 'removeCore' || command.kind === 'setUpdatePreview' || command.kind === 'checkUpdate' || command.kind === 'installUpdate' || command.kind === 'setIPv6Override') {
         throw new HostError('operationFailed')
       } else {
         if (command.kind === 'mode' && openwrt && !overridesEnabled) throw new HostError('operationFailed')

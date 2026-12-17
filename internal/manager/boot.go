@@ -28,13 +28,16 @@ func bootLock(ctx context.Context) (*os.File, error) {
 func changeBoot(ctx context.Context, before State, enabled, delay bool,
 	capture func(context.Context) (func(context.Context) error, error),
 	apply func(context.Context, bool, bool) error, save func(State) error, read func() (State, error)) error {
+	next := before
+	next.Delayed = delay
+	next.Boot = &enabled
+	if before.needsConfiguration() {
+		return save(next)
+	}
 	restore, err := capture(ctx)
 	if err != nil {
 		return err
 	}
-	next := before
-	next.Delayed = delay
-	next.Boot = &enabled
 	err = apply(ctx, enabled, delay)
 	changed := err == nil
 	if changed {

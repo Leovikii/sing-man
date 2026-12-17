@@ -5,9 +5,48 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/windows"
 )
+
+func TestCleanWebviewStages(t *testing.T) {
+	root := t.TempDir()
+	old := time.Now().Add(-48 * time.Hour)
+	for _, name := range []string{"webview-1", "webview-2", "webview-3", "webview-4", "webview-custom"} {
+		dir := filepath.Join(root, name)
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, WebviewSetup), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if name == "webview-4" {
+			if err := os.WriteFile(filepath.Join(dir, "other"), nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if name != "webview-3" {
+			if err := os.Chtimes(dir, old, old); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	lock, err := openDirectory(filepath.Join(root, "webview-2"), windows.FILE_LIST_DIRECTORY)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(lock)
+	cleanWebviewStages(root)
+	if _, err := os.Stat(filepath.Join(root, "webview-1")); !os.IsNotExist(err) {
+		t.Fatal("abandoned stage remains", err)
+	}
+	for _, name := range []string{"webview-2", "webview-3", "webview-4", "webview-custom"} {
+		if _, err := os.Stat(filepath.Join(root, name, WebviewSetup)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
 
 func TestDataPathMatchesProgramData(t *testing.T) {
 	parent, err := windows.KnownFolderPath(windows.FOLDERID_ProgramData, 0)

@@ -51,6 +51,9 @@ func checkResetPath(dir string) error {
 
 // The caller holds the device lock and has checked pending transactions.
 func resetDirectory(ctx context.Context, target string) error {
+	if target != "work" {
+		return errors.New("unknown directory")
+	}
 	core, err := platform.Read(ctx)
 	if err != nil {
 		return err
@@ -58,45 +61,5 @@ func resetDirectory(ctx context.Context, target string) error {
 	if core.Running || core.PID != 0 {
 		return errors.New("stop sing-box before cleaning")
 	}
-	switch target {
-	case "work":
-		return resetWork(core)
-	case "data":
-	default:
-		return errors.New("unknown directory")
-	}
-	// /var/run can be a symlink on both Debian and OpenWrt.
-	run, err := filepath.EvalSymlinks(filepath.Dir(RunDir))
-	if err != nil {
-		return err
-	}
-	run = filepath.Join(run, "sing-man")
-	for _, path := range []string{ConfigDir, StateDir, run} {
-		if err := checkResetPath(path); err != nil {
-			return err
-		}
-	}
-	if err := restoreNativeCore(ctx); err != nil {
-		return err
-	}
-	if err := platform.StopCoreBoot(ctx); err != nil {
-		return err
-	}
-	if err := platform.PanelAction(ctx, "disable"); err != nil {
-		return err
-	}
-	// Only restore the installer trust anchor if it was verified before reset.
-	key, _ := releaseKey(trustedReleaseKey)
-	if err := configuration.EmptyDirectory(ConfigDir); err != nil {
-		return err
-	}
-	if key != nil {
-		if err := os.WriteFile(trustedReleaseKey, key, 0600); err != nil {
-			return err
-		}
-	}
-	if err := configuration.EmptyDirectory(StateDir); err != nil {
-		return err
-	}
-	return configuration.EmptyDirectory(run)
+	return resetWork(core)
 }

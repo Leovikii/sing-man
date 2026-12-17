@@ -32,7 +32,7 @@ done
 
 endpoint=$(sed -n "s/^DEFAULT_MIRROR='\([^']*\)'$/\1/p" "$installer")
 [[ -n "$endpoint" ]]
-grep -F "const AccelerationEndpoint = \"$endpoint\"" "$root/internal/corefetch/release.go" >/dev/null
+grep -F "const relay = \"$endpoint/\"" "$root/internal/configuration/settings.go" >/dev/null
 if grep -Eq -- '(^[[:space:]]*--mirror|openwrt_expand|--connection|(^|[[:space:]])sm[.]sh)' "$installer"; then
     echo 'The installer contains an obsolete installation path.' >&2
     exit 1

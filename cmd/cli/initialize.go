@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Leovikii/sing-man/internal/change"
 	"github.com/Leovikii/sing-man/internal/manager"
 	"github.com/Leovikii/sing-man/internal/platform"
 	"github.com/Leovikii/sing-man/internal/server"
@@ -100,6 +101,7 @@ func configureWebUITo(ctx context.Context, enabled bool, bind string, credential
 	if err != nil {
 		return err
 	}
+	defer change.Notify(change.State)
 	defer lock.Close()
 	if err := manager.CheckMaintenance(); err != nil {
 		return err

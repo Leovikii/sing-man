@@ -93,7 +93,7 @@ func TestOverrideCache(t *testing.T) {
 func TestRejectChangedRelease(t *testing.T) {
 	isolatedMaintenance(t)
 	for _, target := range []string{"app", "core"} {
-		if err := setUpdate(target, updateState{State: "available", Version: "2.0.0"}); err != nil {
+		if err := setUpdate(target, updateState{State: "available", Accelerate: true, Version: "2.0.0"}); err != nil {
 			t.Fatal(err)
 		}
 		err := (Manager{}).mutate(t.Context(), command{Kind: "installUpdate", Target: target, ExpectedVersion: "1.0.0"})
@@ -106,6 +106,16 @@ func TestRejectChangedRelease(t *testing.T) {
 			if err == nil || readUpdate(target).State != "available" {
 				t.Fatal("changed channel was accepted")
 			}
+		}
+	}
+}
+
+func TestStartupBeforeConfiguration(t *testing.T) {
+	state := State{ProfileRequired: true}
+	for _, enabled := range []bool{true, false, true} {
+		err := changeBoot(t.Context(), state, enabled, true, nil, nil, func(next State) error { state = next; return nil }, nil)
+		if err != nil || state.Boot == nil || *state.Boot != enabled || !state.Delayed {
+			t.Fatal(state, err)
 		}
 	}
 }

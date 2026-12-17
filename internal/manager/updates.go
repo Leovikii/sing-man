@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/Leovikii/sing-man/internal/apprelease"
+	"github.com/Leovikii/sing-man/internal/change"
 	"github.com/Leovikii/sing-man/internal/configuration"
 	"github.com/Leovikii/sing-man/internal/corefetch"
 	"github.com/Leovikii/sing-man/internal/downloadprogress"
@@ -26,16 +27,16 @@ import (
 )
 
 type updateState struct {
-	ID        string `json:"id,omitempty"`
-	State     string `json:"state"`
-	Version   string `json:"version,omitempty"`
-	Progress  int    `json:"progress,omitempty"`
-	Error     string `json:"error,omitempty"`
-	Notes     string `json:"notes,omitempty"`
-	Preview   bool   `json:"preview,omitempty"`
-	Direct    bool   `json:"direct,omitempty"`
-	CheckedAt int64  `json:"checkedAt,omitempty"`
-	QueuedAt  int64  `json:"queuedAt,omitempty"`
+	ID         string `json:"id,omitempty"`
+	State      string `json:"state"`
+	Version    string `json:"version,omitempty"`
+	Progress   int    `json:"progress,omitempty"`
+	Error      string `json:"error,omitempty"`
+	Notes      string `json:"notes,omitempty"`
+	Preview    bool   `json:"preview,omitempty"`
+	Accelerate bool   `json:"accelerate,omitempty"`
+	CheckedAt  int64  `json:"checkedAt,omitempty"`
+	QueuedAt   int64  `json:"queuedAt,omitempty"`
 }
 
 const updateLockWait = 30 * time.Second
@@ -60,13 +61,14 @@ func readUpdateWithSettings(target string, cfg *configuration.Settings) updateSt
 	}
 	if target == "app" || target == "core" {
 		if cfg != nil && update.State != "updating" {
-			preview, direct := cfg.Updates.AppPreview, false
+			preview := cfg.Updates.AppPreview
 			if target == "core" {
-				preview, direct = cfg.Updates.CorePreview, !cfg.Updates.Accelerate
+				preview = cfg.Updates.CorePreview
 			}
-			if preview != update.Preview || direct != update.Direct {
-				return updateState{State: "idle", Preview: preview, Direct: direct}
+			if preview != update.Preview {
+				update = updateState{State: "idle", Preview: preview}
 			}
+			update.Accelerate = cfg.Updates.Accelerate
 		}
 		return mergeDownloadProgress(progressPath(target), update)
 	}
@@ -114,42 +116,41 @@ func writeDownloadProgress(path string, progress progressRecord) error {
 	return os.Rename(file.Name(), path)
 }
 
-func setUpdateOptions(target string, update updateState) error {
-	if target == "app" || target == "core" {
-		cfg, err := configuration.ReadSettings(SettingsPath)
-		if err != nil {
-			return err
-		}
-		previous := cfg.Updates
-		if target == "app" {
-			cfg.Updates.AppPreview = update.Preview
-		} else {
-			cfg.Updates.CorePreview, cfg.Updates.Accelerate = update.Preview, !update.Direct
-		}
-		if previous != cfg.Updates {
-			if err := store.WriteJSON(SettingsPath, cfg); err != nil {
-				return err
-			}
-		}
+func setUpdateOption(name string, enabled bool) error {
+	cfg, err := configuration.ReadSettings(SettingsPath)
+	if err != nil {
+		return err
 	}
-	return setUpdate(target, update)
+	switch name {
+	case "accelerate":
+		cfg.Updates.Accelerate = enabled
+	case "app":
+		cfg.Updates.AppPreview = enabled
+	case "core":
+		cfg.Updates.CorePreview = enabled
+	default:
+		return errors.New("invalid update option")
+	}
+	if err := store.WriteJSON(SettingsPath, cfg); err != nil {
+		return err
+	}
+	if name != "accelerate" {
+		return setUpdate(name, updateState{State: "idle", Preview: enabled})
+	}
+	return nil
 }
 
 func setUpdate(target string, update updateState) error {
-	return store.WriteJSON(updatePath(target), update)
-}
-
-func UpdateOptions(target string) (preview, direct bool) {
-	update := readUpdate(target)
-	return update.Preview, update.Direct
-}
-
-func setCoreDirect(direct bool) error {
-	current := readUpdate("core")
-	if current.Direct == direct {
-		return nil
+	if err := store.WriteJSON(updatePath(target), update); err != nil {
+		return err
 	}
-	return setUpdateOptions("core", updateState{State: "idle", Direct: direct, Preview: current.Preview})
+	change.Notify(change.State)
+	return nil
+}
+
+func UpdateOptions(target string) (preview, accelerate bool) {
+	update := readUpdate(target)
+	return update.Preview, update.Accelerate
 }
 
 // Check before network I/O, then recheck under the mutation lock before commit.
@@ -232,7 +233,7 @@ func (m Manager) backgroundAppUpdate(ctx context.Context) bool {
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
 	defer cancel()
-	return m.checkUpdate(ctx, "app", true, false, false) == nil
+	return m.checkUpdate(ctx, "app", true) == nil
 }
 
 func reserveBackgroundCheck() bool {
@@ -252,11 +253,12 @@ func reserveBackgroundCheck() bool {
 	return setUpdate("app", previous) == nil
 }
 
-func (m Manager) checkUpdate(ctx context.Context, target string, background, direct, preview bool) error {
+func (m Manager) checkUpdate(ctx context.Context, target string, background bool) error {
 	if !oneOf(target, "app", "core") {
 		return errors.New("unsupported update target")
 	}
 	previous := readUpdate(target)
+	accelerate, preview := previous.Accelerate, previous.Preview
 	if previous.State == "updating" {
 		return nil
 	}
@@ -271,7 +273,7 @@ func (m Manager) checkUpdate(ctx context.Context, target string, background, dir
 			return tempErr
 		}
 		defer os.RemoveAll(directory)
-		record, fetchErr := fetchRelease(lookup, m.Version, "", directory)
+		record, fetchErr := fetchRelease(lookup, m.Version, "", directory, previous)
 		if errors.Is(fetchErr, apprelease.ErrOlderRelease) {
 			record.Version, fetchErr = m.Version, nil
 		}
@@ -284,7 +286,7 @@ func (m Manager) checkUpdate(ctx context.Context, target string, background, dir
 				return errors.New("installed sing-box version could not be verified")
 			}
 			var release corefetch.Asset
-			release, err = coreLatest(ctx, direct, preview)
+			release, err = coreLatest(ctx, accelerate, preview)
 			version, notes, current = release.Version, release.Notes, core.Version
 		}
 	default:
@@ -304,22 +306,22 @@ func (m Manager) checkUpdate(ctx context.Context, target string, background, dir
 	}
 	if err != nil {
 		if target == "core" {
-			return setUpdate("core", updateState{State: "checkError", Error: err.Error(), Direct: direct, Preview: preview})
+			return setUpdate("core", updateState{State: "checkError", Error: err.Error(), Accelerate: accelerate, Preview: preview})
 		}
-		previous := readUpdate(target)
-		return setUpdate(target, updateState{State: "checkError", Error: err.Error(), Version: previous.Version, Notes: previous.Notes, Preview: previous.Preview})
+		previous.State, previous.Error = "checkError", err.Error()
+		return setUpdate(target, previous)
 	}
 	availability := "available"
 	if target == "core" {
 		if current != "" && corefetch.Compare(version, current) <= 0 {
 			availability = "latest"
 		}
-		return setUpdate("core", updateState{State: availability, Version: version, Notes: notes, Direct: direct, Preview: preview})
+		return setUpdate("core", updateState{State: availability, Version: version, Notes: notes, Accelerate: accelerate, Preview: preview})
 	}
 	if current != "" && apprelease.Compare(version, current) <= 0 {
 		availability = "latest"
 	}
-	return setUpdate(target, updateState{State: availability, Version: version, Notes: notes, Preview: previous.Preview, CheckedAt: time.Now().Unix()})
+	return setUpdate(target, updateState{State: availability, Version: version, Notes: notes, Preview: preview, Accelerate: accelerate, CheckedAt: time.Now().Unix()})
 }
 
 func RequestAppUpdate(current, version string) error {
@@ -334,7 +336,7 @@ func RequestAppUpdate(current, version string) error {
 		return err
 	}
 	defer lock.Close()
-	return startUpdate("app", version, nil, nil)
+	return startUpdate("app", version)
 }
 
 func WriteUpdateStatus(w io.Writer, target string) error {
@@ -366,7 +368,7 @@ func UpdateExistingCore(ctx context.Context) error {
 		return err
 	}
 	options := readUpdate("core")
-	release, lookupErr := coreLatest(ctx, options.Direct, options.Preview)
+	release, lookupErr := coreLatest(ctx, options.Accelerate, options.Preview)
 
 	lock, err := Lock()
 	if err != nil {
@@ -377,7 +379,7 @@ func UpdateExistingCore(ctx context.Context) error {
 		return err
 	}
 	next := readUpdate("core")
-	if next.Direct != options.Direct || next.Preview != options.Preview {
+	if next.Accelerate != options.Accelerate || next.Preview != options.Preview {
 		return nil
 	}
 	if lookupErr != nil {
@@ -392,10 +394,10 @@ func UpdateExistingCore(ctx context.Context) error {
 		next.State, next.Version, next.Error = "latest", core.Version, ""
 		return setUpdate("core", next)
 	}
-	return startUpdate("core", release.Version, &options.Preview, &options.Direct)
+	return startUpdate("core", release.Version)
 }
 
-func startUpdate(target, version string, preview, direct *bool) error {
+func startUpdate(target, version string) error {
 	if !oneOf(target, "app", "core") {
 		return errors.New("unsupported update target")
 	}
@@ -424,7 +426,7 @@ func startUpdate(target, version string, preview, direct *bool) error {
 		return errBusy
 	}
 	if version != "" {
-		current = updateState{Version: version, Preview: current.Preview, Direct: current.Direct}
+		current = updateState{Version: version, Preview: current.Preview, Accelerate: current.Accelerate}
 	} else if target == "app" && (current.State != "available" || current.Version == "") {
 		return errors.New("check for an application update first")
 	}
@@ -433,16 +435,6 @@ func startUpdate(target, version string, preview, direct *bool) error {
 		// Only a checked release or an explicit target pins the next job.
 		if version == "" && current.State != "available" {
 			current.Version = ""
-		}
-		nextDirect, nextPreview := current.Direct, current.Preview
-		if direct != nil {
-			nextDirect = *direct
-		}
-		if preview != nil {
-			nextPreview = *preview
-		}
-		if current.Direct != nextDirect || current.Preview != nextPreview {
-			current = updateState{Direct: nextDirect, Preview: nextPreview}
 		}
 	}
 	return launchUpdate(target, current)
@@ -458,7 +450,7 @@ func launchUpdate(target string, current updateState) error {
 	current.ID = hex.EncodeToString(bytes[:])
 	current.State, current.Error, current.Progress = "updating", "", 0
 	current.QueuedAt = time.Now().Unix()
-	if err := setUpdateOptions(target, current); err != nil {
+	if err := setUpdate(target, current); err != nil {
 		return err
 	}
 	cmd := exec.Command(executable, "apply-update", target, current.ID)
@@ -526,7 +518,7 @@ func RunUpdate(ctx context.Context, target, id, appVersion string) error {
 				err = errors.New("installed sing-box version could not be verified")
 			} else if core.Version != "" && job.Version == "" {
 				var release corefetch.Asset
-				release, err = coreLatest(ctx, job.Direct, job.Preview)
+				release, err = coreLatest(ctx, job.Accelerate, job.Preview)
 				job.Version = release.Version
 			}
 			if err == nil {
@@ -534,13 +526,13 @@ func RunUpdate(ctx context.Context, target, id, appVersion string) error {
 					job.State = "latest"
 					return setUpdate(target, job)
 				}
-				err = installCorePackage(ctx, job.Version, job.Direct, job.Preview, &job)
+				err = installCorePackage(ctx, job.Version, job.Accelerate, job.Preview, &job)
 			}
 		}
 	} else if target == "remove-core" {
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 		defer cancel()
-		err = uninstallCoreLocked(ctx, job.Direct)
+		err = uninstallCoreLocked(ctx, job.Accelerate)
 	} else {
 		job.Version, err = installApp(ctx, appVersion, job)
 	}

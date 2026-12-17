@@ -2,11 +2,7 @@
 
 `ui/` 维护共享界面及契约。`cmd/gui` 承载 Windows GUI，`cmd/cli` 承载 Debian 和 OpenWrt 的 CLI、TUI 与 WebUI。宿主共用根 Go 模块中的业务规则，平台适配器负责差异。[前端设计](UI_DESIGN.md)
 
-**当前计划**　[0.1.0-rc.2 开发方案](RC_2_PLAN.md) · [RC 2 验收台账](RC_2_PROGRESS.md) · [Windows 试用反馈](RC_2_PLAN.md#windows-试用反馈) · [界面文案审计](RC_2_PLAN.md#界面文案审计) · [配置流程与新增文案](RC_2_PLAN.md#配置流程与新增文案审计) · [预览删减审计](RC_2_PLAN.md#预览代码删减审计) · [试用反馈实施范围](RC_2_PLAN.md#试用反馈实施范围) · [全仓审计修复](RC_2_PLAN.md#rc2-a1-全仓代码与性能审计修复) · [TUI 对齐优化](RC_2_PLAN.md#rc2-t1-tui-布局与控件对齐优化)
-
-**0.1.0 原发行记录（已撤回）**　[开发方案](https://github.com/Leovikii/sing-man/blob/c3060593c44375447e500c0d32150a22e8abb76f/docs/V0_1_0_PLAN.md) · [验收台账](https://github.com/Leovikii/sing-man/blob/c3060593c44375447e500c0d32150a22e8abb76f/docs/V0_1_0_PROGRESS.md)
-
-**版本记录**　[变更日志](CHANGELOG.md) · [RC 1 结项台账](https://github.com/Leovikii/sing-man/blob/4355e2dc413a6c73b31136bf1e2a7ff913509c6d/docs/RC_1_PROGRESS.md) · [Beta 2 结项台账](https://github.com/Leovikii/sing-man/blob/302e8aaf84b01cf2c09117377c5fa7a2036d52f4/docs/BETA_2_PROGRESS.md)
+**0.1.0-rc.2**　[验收状态](RC_2_PROGRESS.md) | [剩余验收](RC_2_PROGRESS.md#剩余验收) | [开发方案](RC_2_PLAN.md) | [变更日志](CHANGELOG.md)
 
 ## 前端宿主接入
 
@@ -48,7 +44,9 @@ Go 按档案原文判定可用项，剔除逻辑规则中针对 `direct` / Windo
 
 Windows 使用 [Wails v3.1.0 正式版](https://github.com/wailsapp/wails/releases/tag/v3.1.0)。真实内核测试需在隔离安装中先经 GUI 下载官方内核，关闭 GUI 后设置 `SING_MAN_TEST_INSTALLED_SERVICE=1` 运行。涉及服务生命周期的改动须在物理机验证系统代理恢复与睡眠唤醒；稳态服务私有工作集目标 ≤ 10 MB、空闲 CPU 接近 0%、无周期性定时器唤醒。
 
-GUI 日志页记录 Sing Man 事件，sing-box 日志由 Dashboard 提供。启用自动连接时，服务在内核运行期间按需监听物理默认路由与电源事件。停核后由 GUI 监听恢复条件，`smart` 还监听连通性变化，智能待机保留事件监听，换网或唤醒时重新检测。启动成功、手动停止或关闭自动连接后释放 GUI 监听。手动停止取消本次恢复，直到下一次手动启动或重启成功后才重新启用策略。
+GUI 与 WebUI 由 [useHost](../ui/src/ui/useHost.ts) 统一处理快照读取、事件合并、可见性和空闲计时。宿主仅接入 Wails 或 SSE 等通知来源和平台所需的时限。后台变化需通知前端，GUI 与 WebUI 用快照序号去重，日志和进度不刷新托盘。Linux 写入完成后调用 `change.Notify(change.State)`，在组权限受限的运行目录更新 8 字节计数。生成快照前采样，SSE 发送 `state:<序号>`。锁冲突时不等待，通知所有订阅者校准。缺少可信序号时保留补读。
+
+GUI 日志页记录 Sing Man 事件，sing-box 日志由 Dashboard 提供。启用自动连接时，服务在内核运行期间按需监听物理默认路由与电源事件。停核后由 GUI 监听恢复条件，`smart` 还监听连通性变化，智能待机保留事件监听，换网或唤醒时重新检测。启动成功、手动停止或关闭自动连接后释放 GUI 监听。服务收到 GUI 的代理交接和策略确认后才执行暂停。智能和始终互切保留已有的恢复等待。手动停止取消本次恢复，直到下一次手动启动或重启成功后才重新启用策略。
 
 ```powershell
 pnpm install --frozen-lockfile
@@ -88,7 +86,7 @@ OpenWrt 经 procd、UCI、ubus 适配，Debian 经 systemd、journalctl 适配�
 
 CLI 安装脚本仅负责 Sing Man 的安装与卸载，内核运维、WebUI 与密码管理全部由 Go 后端承担。[脚本开发](#脚本开发)
 
-RC 2 按 `app`、`core`、`webui`、`config`、`override` 整理公开命令，同步调整安装器对 Go 后端的调用。现行命令见[服务端指南](SERVER.md)。[命令对照表](RC_2_PLAN.md#rc2-d3-cli-命令体系重构) · [安装脚本方案](RC_2_PLAN.md#rc2-d4-安装脚本与职责收束) · [验收清单](RC_2_PROGRESS.md#cli-验收清单)
+RC 2 按 `app`、`core`、`webui`、`config`、`override` 整理公开命令，同步调整安装器对 Go 后端的调用。现行命令见[服务端指南](SERVER.md)。[命令分组](RC_2_PLAN.md#rc2-d3-cli-命令体系重构) · [安装脚本方案](RC_2_PLAN.md#rc2-d4-安装脚本与职责收束) · [验收清单](RC_2_PROGRESS.md#cli-验收清单)
 
 ### 权限与访问
 
@@ -100,7 +98,7 @@ RC 2 按 `app`、`core`、`webui`、`config`、`override` 整理公开命令，�
 
 ### 配置与设备状态
 
-- [RC 2 目录方案](RC_2_PLAN.md#rc2-d1-配置原文与应用数据)统一三端的 `settings.json` 和 `profiles/`，宿主状态与内核工作目录分开管理。[目录验收清单](RC_2_PROGRESS.md#目录验收清单)
+- [RC 2 目录方案](RC_2_PLAN.md#rc2-d1-配置原文与应用数据)统一三端的 `settings.json` 和 `profiles/`，宿主状态与内核工作目录分开管理。[目录验收清单](RC_2_PROGRESS.md#目录验收清单) [目录操作](RC_2_PLAN.md#rc2-d6-目录查看与清理)与[开机启动默认值](RC_2_PLAN.md#rc2-d7-开机启动默认值)按 RC 2 方案实施，验收状态见[台账](RC_2_PROGRESS.md#目录与开机启动)。
 - [RC 2 共享后端重构](RC_2_PLAN.md#rc2-d2-共享后端重构)将配置管理和订阅处理收束到共享 Go 实现，平台适配器负责权限、服务控制和配置交付。[共享后端验收清单](RC_2_PROGRESS.md#共享后端验收清单)
 - `/etc/sing-man/` 存配置与档案原文，事务及回退包存于 OpenWrt `/usr/lib/sing-man/state/` 或 Debian `/var/lib/sing-man/`；写入校验归属并用临时文件 + `fsync` + 原子改名。
 - 首次进入 TUI 自动初始化并打开内核页，WebUI 页只保留一个功能开关。OpenWrt 默认启用 WebUI、Debian 默认禁用，默认监听 `[::]:9091`；改密或重置会失效旧会话，修改监听经健康检查提交，失败恢复。[SSH 用法](SERVER.md#webui-management)
@@ -120,7 +118,9 @@ RC 2 按 `app`、`core`、`webui`、`config`、`override` 整理公开命令，�
 
 ### Alpha 8 下载加速
 
-内核首装和更新默认通过固定 gh-proxy 端点下载，关闭加速时直连 GitHub。CLI 安装脚本默认直连，可在交互提示开启同一端点，或在命令中指定 `--accelerate`。同一次操作内的查询、下载与摘要复验使用同一路径。安装脚本仅在加速请求遇到非 404 错误时提示改用直连。
+[RC 2 全局下载加速](RC_2_PLAN.md#rc2-d8-全局下载加速)统一 Sing Man 公开更新和 sing-box 官方发行下载。三平台共用 Go 端的加速地址处理与 `updates.accelerate`，默认开启。查询、清单、签名和安装包按同一任务策略请求，保留各自的校验流程。私有源不转发，加速失败不自动改用直连。
+
+CLI 安装脚本独立于应用设置，默认直连，可在交互提示开启同一端点或传入 `--accelerate`。仅在加速请求遇到非 404 错误时提示改用直连。
 
 ## 脚本开发
 

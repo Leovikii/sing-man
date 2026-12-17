@@ -12,9 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
-	"unsafe"
 
-	"github.com/Leovikii/sing-man/internal/configuration"
 	"github.com/Leovikii/sing-man/ui"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
@@ -132,6 +130,14 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	if exe, err := os.Executable(); err == nil && browserTestArg == "" {
+		base, err := windows.KnownFolderPath(windows.FOLDERID_ProgramFilesX64, 0)
+		if err == nil && strings.EqualFold(exe, filepath.Join(base, "Sing Man", "sing-man.exe")) {
+			if err := backend.initializeStartup(setAutostart); err != nil {
+				log.Printf("initialize startup: %v", err)
+			}
+		}
+	}
 	if len(os.Args) == 2 && os.Args[1] == "--update-failed" {
 		backend.updates["app"] = map[string]any{"state": "installError", "error": "Update failed"}
 	}
@@ -192,7 +198,7 @@ func main() {
 	var creatingWindow bool
 	show := func() {
 		application.InvokeAsync(func() {
-			if quitting.Load() || backend.resetData.Load() {
+			if quitting.Load() {
 				return
 			}
 			if backend.windowClosing.Load() {
@@ -279,7 +285,7 @@ func main() {
 					backend.mu.Unlock()
 					show()
 				}
-				backend.notify()
+				backend.notifyFrontend()
 			}()
 		}
 	}
@@ -361,15 +367,6 @@ func main() {
 	if err := app.Run(); err != nil {
 		log.Fatal(err)
 	}
-	if backend.resetData.Load() {
-		// WebView2 writes its final profile files after the window closes.
-		waitForWebView()
-		if err := retryRemoval(func() error { return configuration.EmptyDirectory(backend.dir) }); err != nil {
-			message, _ := windows.UTF16PtrFromString(err.Error())
-			title, _ := windows.UTF16PtrFromString("Sing Man")
-			windows.MessageBox(0, message, title, windows.MB_ICONERROR)
-		}
-	}
 }
 
 // Start identifies desktop apps by a known folder and a relative executable path.
@@ -408,51 +405,6 @@ func removeTileEntry(startTile, exe string) error {
 		return err
 	}
 	return registry.DeleteKey(registry.CURRENT_USER, startTile)
-}
-
-func waitForWebView() {
-	snapshot, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
-	if err != nil {
-		return
-	}
-	defer windows.CloseHandle(snapshot)
-	var entry windows.ProcessEntry32
-	entry.Size = uint32(unsafe.Sizeof(entry))
-	for err = windows.Process32First(snapshot, &entry); err == nil; err = windows.Process32Next(snapshot, &entry) {
-		if entry.ParentProcessID != uint32(os.Getpid()) || !strings.EqualFold(windows.UTF16ToString(entry.ExeFile[:]), "msedgewebview2.exe") {
-			continue
-		}
-		proc, err := windows.OpenProcess(windows.SYNCHRONIZE, false, entry.ProcessID)
-		if err == nil {
-			windows.WaitForSingleObject(proc, 5000)
-			windows.CloseHandle(proc)
-		}
-	}
-}
-
-func (b *Backend) requestDataReset() error {
-	exe, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	if rel, err := filepath.Rel(b.dir, exe); err == nil && filepath.IsLocal(rel) {
-		return errors.New("application is in the data directory")
-	}
-	if err := b.restoreProxy(); err != nil {
-		return err
-	}
-	if autostartEnabled() {
-		if err := setAutostart(false); err != nil {
-			return err
-		}
-	}
-	b.mu.Lock()
-	b.autoStopped = true
-	b.cancelAutomaticLocked()
-	b.mu.Unlock()
-	b.resetData.Store(true)
-	b.closeToTray()
-	return nil
 }
 
 func removeUserData(dir string) error {

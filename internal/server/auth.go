@@ -14,6 +14,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -154,6 +155,22 @@ func CheckListener(bind string) error {
 	return listener.Close()
 }
 
+// Prefer a LAN bridge on routers and leave container addresses as fallbacks.
+func managementPriority(iface net.Interface) int {
+	if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+		return -1
+	}
+	if iface.Name == "br-lan" {
+		return 0
+	}
+	for _, prefix := range []string{"docker", "veth", "br-", "virbr", "cni", "podman"} {
+		if strings.HasPrefix(iface.Name, prefix) {
+			return 2
+		}
+	}
+	return 1
+}
+
 func managementNames(host string, names []string, discover bool) []string {
 	address, _ := netip.ParseAddr(host)
 	var result []string
@@ -171,15 +188,22 @@ func managementNames(host string, names []string, discover bool) []string {
 		return result
 	}
 	if discover {
-		interfaces, _ := net.InterfaceAddrs()
-		for _, addr := range interfaces {
-			prefix, err := netip.ParsePrefix(addr.String())
-			if err != nil || !prefix.Addr().IsGlobalUnicast() || (address.Is4() && !prefix.Addr().Is4()) {
+		interfaces, _ := net.Interfaces()
+		slices.SortStableFunc(interfaces, func(a, b net.Interface) int { return managementPriority(a) - managementPriority(b) })
+		for _, iface := range interfaces {
+			if managementPriority(iface) < 0 {
 				continue
 			}
-			name := prefix.Addr().String()
-			if !slicesEqualFold(result, name) {
-				result = append(result, name)
+			addrs, _ := iface.Addrs()
+			for _, addr := range addrs {
+				prefix, err := netip.ParsePrefix(addr.String())
+				if err != nil || !prefix.Addr().IsGlobalUnicast() || address.Is4() && !prefix.Addr().Is4() {
+					continue
+				}
+				name := prefix.Addr().String()
+				if !slicesEqualFold(result, name) {
+					result = append(result, name)
+				}
 			}
 		}
 	}

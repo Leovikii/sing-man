@@ -39,6 +39,99 @@ func TestHTTPLoginAtWildcardDestination(t *testing.T) {
 	}
 }
 
+func TestSharedEventStreams(t *testing.T) {
+	var web Web
+	dir := t.TempDir()
+	var listeners []chan string
+	for range maxEventStreams {
+		ch, status := web.subscribe(dir)
+		if status != 0 {
+			t.Fatal(status)
+		}
+		listeners = append(listeners, ch)
+		defer web.unsubscribe(ch)
+	}
+	web.Site = Site{Username: "admin", Names: []string{"router.test"}, SessionKey: []byte(strings.Repeat("x", 32))}
+	req := httptest.NewRequest("GET", "http://router.test/api/v1/events", nil)
+	req.AddCookie(registeredTestSession(t, &web, time.Now().Add(time.Minute), false))
+	rec := httptest.NewRecorder()
+	web.events(rec, req, dir)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatal(rec.Code)
+	}
+	for range 5 {
+		if err := os.WriteFile(filepath.Join(dir, "preferences"), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		for _, ch := range listeners[1:] {
+			select {
+			case kind := <-ch:
+				if kind != "preferences" {
+					t.Fatal(kind)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("slow reader blocked other streams")
+			}
+		}
+	}
+	if <-listeners[0] != "all" {
+		t.Fatal("missed invalidation")
+	}
+	for _, ch := range listeners {
+		web.unsubscribe(ch)
+	}
+	if _, status := web.subscribe(filepath.Join(dir, "missing")); status != http.StatusServiceUnavailable {
+		t.Fatal("watcher still active", status)
+	}
+}
+
+func TestEvents(t *testing.T) {
+	web := Web{Site: Site{Username: "admin", Names: []string{"router.test"}, SessionKey: []byte(strings.Repeat("x", 32))}}
+	req := httptest.NewRequest("GET", "http://router.test/api/v1/events", nil)
+	rec := httptest.NewRecorder()
+	web.Handler().ServeHTTP(rec, req)
+	if rec.Code != 401 {
+		t.Fatal(rec.Code)
+	}
+	dir := t.TempDir()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { web.events(w, r, dir) }))
+	defer srv.Close()
+	req, _ = http.NewRequest("GET", srv.URL, nil)
+	req.AddCookie(registeredTestSession(t, &web, time.Now().Add(time.Minute), false))
+	c := srv.Client()
+	c.Timeout = 3 * time.Second
+	res, err := c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.Header.Get("Content-Type") != "text/event-stream" {
+		t.Fatal(res.Status)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "state"), []byte("secret"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	const want = ": ready\n\ndata: state\n\n"
+	data := make([]byte, len(want))
+	if _, err := io.ReadFull(res.Body, data); err != nil || string(data) != want {
+		t.Fatal(string(data), err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "state"), []byte{42, 0, 0, 0, 0, 0, 0, 0}, 0600); err != nil {
+		t.Fatal(err)
+	}
+	const versioned = "data: state:42\n\n"
+	data = make([]byte, len(versioned))
+	if _, err := io.ReadFull(res.Body, data); err != nil || string(data) != versioned {
+		t.Fatal(string(data), err)
+	}
+	_, _, id := web.Site.session(req)
+	web.panelSessions.Revoke(rec, id)
+	os.WriteFile(filepath.Join(dir, "preferences"), nil, 0600)
+	if data, err := io.ReadAll(res.Body); err != nil || len(data) > 0 {
+		t.Fatal(string(data), err)
+	}
+}
+
 type workerTransport func(*http.Request) (*http.Response, error)
 
 func TestFirstSetupAndSessionLifecycle(t *testing.T) {

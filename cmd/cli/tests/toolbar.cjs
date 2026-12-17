@@ -5,6 +5,7 @@ const path = require('node:path')
 const { chromium } = require(path.resolve(process.argv[2]))
 
 async function serveAsset(route, file) {
+  if (route.request().resourceType() === 'eventsource') return route.fulfill({ status: 204 })
   const contentType = { '.js': 'text/javascript', '.css': 'text/css' }[path.extname(file)]
   if (contentType && require('node:fs').existsSync(file + '.gz')) {
     const body = require('node:zlib').gunzipSync(await fs.readFile(file + '.gz'))
@@ -37,7 +38,7 @@ async function checkFirstSetup(browser, origin) {
   assert.ok(session.httpOnly && session.sameSite === 'Strict' && session.expires > Date.now() / 1000 + 29 * 86400)
   assert.equal(await page.locator('.app-shell').evaluate(el => getComputedStyle(el).animationName), 'none')
   await settings.click()
-  await page.getByRole('tab', { name: 'Application' }).click()
+  await page.getByRole('tab', { name: 'App', exact: true }).click()
   await page.getByRole('button', { name: 'Sign out' }).click()
   await page.getByRole('button', { name: 'Sign in', exact: true }).waitFor()
   assert.equal(await password.getAttribute('autocomplete'), 'current-password')
@@ -160,6 +161,14 @@ async function checkSignInCard(card, action, width, forcedColors) {
 
 async function checkHostRecovery(browser) {
   const page = await browser.newPage({ locale: 'en-US' })
+  await page.addInitScript(() => {
+    const animate = Element.prototype.animate
+    Element.prototype.animate = function (...args) {
+      const animation = animate.apply(this, args)
+      if (this.matches('.server-signed-in')) window.entryDuration = animation.effect.getTiming().duration
+      return animation
+    }
+  })
   await page.clock.install()
   const snapshot = {
     status: 'stopped', appVersion: '0.1.0', coreVersion: '1.14.7', activeProfileId: 'a',
@@ -205,6 +214,7 @@ async function checkHostRecovery(browser) {
   await page.goto('http://sing-man.test/')
   await first
   await failedRead()
+  assert.equal(await page.evaluate(() => window.entryDuration), 250)
   stall = true
   const read = page.waitForRequest('**/snapshot')
   await online()
@@ -237,10 +247,11 @@ async function checkHostRecovery(browser) {
 
 async function checkWindowsHost(browser) {
   const page = await browser.newPage({ locale: 'en-US' })
-  await page.clock.install()
+  await page.clock.install({ time: new Date(2026, 5, 15, 10) })
   await page.route('http://sing-man.test/**', route => {
     const url = new URL(route.request().url()).pathname
     if (url === '/wails/runtime.js') return route.fulfill({ contentType: 'text/javascript', body: `
+      window.revision = 0
       window.reads = 0
       window.acks = []
       window.trayId = 7
@@ -256,12 +267,25 @@ async function checkWindowsHost(browser) {
         switch (method.split('.').pop()) {
           case 'Preferences': return { themeMode: 'system', colorScheme: 'blue', language: 'en' }
           case 'Version': return '0.1.0'
+          case 'UWPApps': return [{sid:'1', name:'Mail', exempt:false}]
           case 'AcknowledgeTrayNotice': window.acks.push(id); return
-          case 'Snapshot':
-            window.reads++
-            return { status: 'stopped', appVersion: '0.1.0', coreVersion: '1.14.7', logs: [], profiles: [], canManageProfiles: true,
-              settings: { closeAction: 'ask' }, dashboard: { state: 'disabled' },
+          case 'Execute':
+          case 'Snapshot': {
+            const command = method.endsWith('Execute')
+            if (command) {
+              window.autostart = id.settings.autostart
+              window.invalidate({ data: ++window.revision })
+            } else {
+              window.reads++
+              if (window.failRead) { window.failRead = false; throw new Error('temporary read failure') }
+            }
+            const revision = window.revision
+            if (command && !window.autostart) window.invalidate({ data: ++window.revision })
+            return { revision, status: 'stopped', appVersion: '0.1.0', coreVersion: '1.14.7', logs: [], canManageProfiles: true,
+              activeProfileId: 'a', profiles: [{ id:'a', name:'Home', source:'local', updatedAt:window.updatedAt }],
+              settings: { closeAction: 'ask', autoConnect: 'smart', autostart: !!window.autostart }, dashboard: { state: 'disabled' },
               trayNotice: { id: window.trayId, intent: 'error', message: { text: 'tray failure' } } }
+          }
         }
       }}
     ` })
@@ -274,7 +298,16 @@ async function checkWindowsHost(browser) {
   await page.locator('.fui-Toast').waitFor({ state: 'hidden' })
   const reads = () => page.evaluate(() => window.reads)
   const initial = await reads()
-  await page.clock.runFor(60000)
+  await page.clock.runFor(20000)
+  await page.evaluate(() => {
+    for (let data = 1; data <= 10; data++) window.invalidate({ data })
+    window.revision = 10
+  })
+  await page.clock.fastForward(100)
+  await page.evaluate(() => window.invalidate({ data: 10 }))
+  await page.clock.fastForward(170000)
+  assert.equal(await reads(), initial + 1)
+  await page.clock.fastForward(11000)
   assert.equal(await reads(), initial + 2)
   assert.equal(await page.locator('.fui-Toast').count(), 0)
   const visibility = hidden => page.evaluate(value => {
@@ -283,15 +316,50 @@ async function checkWindowsHost(browser) {
     window.invalidate()
   }, hidden)
   await visibility(true)
-  await page.clock.runFor(60000)
+  await page.clock.fastForward(360000)
   assert.equal(await reads(), initial + 2)
   await page.evaluate(() => { window.trayId++ })
   await visibility(false)
   await page.locator('.fui-Toast').filter({ hasText: 'The operation failed' }).waitFor()
-  assert.ok(await reads() > initial + 2)
+  assert.equal(await reads(), initial + 3)
   assert.equal(await page.evaluate(() => window.acks.at(-1)), 8)
   const button = name => page.getByRole('button', { name, exact: true })
   await button('Settings').click()
+  await page.getByRole('tab', { name: 'App', exact: true }).click()
+  const startup = page.getByRole('switch', { name: 'Run at startup' })
+  await startup.click()
+  await page.clock.fastForward(100)
+  assert.equal(await reads(), initial + 3)
+  await startup.click()
+  await page.clock.fastForward(100)
+  assert.equal(await reads(), initial + 4)
+  await page.evaluate(() => { window.failRead = true; window.invalidate() })
+  await page.clock.fastForward(100)
+  assert.equal(await reads(), initial + 5)
+  await page.clock.fastForward(5100)
+  assert.equal(await reads(), initial + 6)
+  await page.getByRole('tab', { name: 'Configuration' }).click()
+  const timestamp = page.locator('.profile-heading time')
+  const setTime = value => page.evaluate(value => {
+    window.updatedAt = value ?? new Date().toISOString()
+    window.invalidate({data: ++window.revision})
+  }, value)
+  await setTime(null)
+  await page.getByText('Just now', {exact:true}).waitFor()
+  await page.clock.fastForward(60_000)
+  await page.getByText('1m ago', { exact:true }).waitFor()
+  await visibility(true)
+  await page.clock.fastForward(3_600_000)
+  assert.equal(await timestamp.textContent(), '1m ago')
+  await visibility(false)
+  await page.getByText('1h ago', { exact:true }).waitFor()
+  await page.clock.fastForward(23 * 3_600_000)
+  await page.getByText(/^06\/15 \d\d:\d\d$/).waitFor()
+  await setTime('invalid')
+  await timestamp.waitFor({state:'detached'})
+  await setTime('2027-01-01T12:00:00')
+  await page.getByText('2027/01/01', {exact:true}).waitFor()
+  console.log('PASS relative update time, hidden pause, resume, absolute dates and invalid timestamps')
   await button('Add profile').click()
   const draft = page.getByRole('textbox').first()
   await draft.fill('Tray draft')
@@ -303,8 +371,22 @@ async function checkWindowsHost(browser) {
   await page.getByText('Unsaved changes', { exact: true }).waitFor()
   await page.keyboard.press('Escape')
   assert.equal(await draft.inputValue(), 'Tray draft')
-  await button('Cancel').click()
+  assert.ok(!await page.evaluate(() => window.hostCalls.some(([name, quit]) => name === 'ResolveClose' && quit)))
+  await button('Discard').click()
   await page.locator('.configuration-dialog').waitFor({ state: 'detached' })
+  await page.getByRole('tab', { name: 'App', exact: true }).click()
+  await button('Edit').click()
+  const mail = page.getByRole('checkbox', { name: 'Mail' })
+  await mail.check({force:true})
+  await button('Discard').waitFor()
+  await page.evaluate(() => window.callbacks['sing-man:window-close-request']())
+  await button('Minimize to tray').click()
+  await page.waitForFunction(() => window.hostCalls.filter(([name]) => name === 'HideEditor').length === 2)
+  await page.evaluate(() => window.callbacks['sing-man:quit-request']())
+  assert.ok(await mail.isChecked())
+  assert.ok(!await page.evaluate(() => window.hostCalls.some(([name, quit]) => name === 'ResolveClose' && quit)))
+  await button('Discard').click()
+  await page.getByRole('dialog').waitFor({state:'hidden'})
   await page.evaluate(() => window.callbacks['sing-man:quit-request']())
   await page.waitForFunction(() => window.hostCalls.some(([name, quit]) => name === 'ResolveClose' && quit))
   console.log('PASS Windows close intent, tray draft, cancel quit and discard')
@@ -339,11 +421,12 @@ async function checkVersionRows(browser) {
       updates: { app: update, core: update },
     }
     let grants = 0
+    if (state === 'checkError') snapshot.updates.app = { ...update, error: 'No stable release available' }
     if (missingKernel) {
       snapshot.status = 'coreMissing'
       snapshot.coreVersion = null
       snapshot.canRemoveCore = false
-      snapshot.updates.core = { ...update, direct: true, preview: true }
+      snapshot.updates.core = { ...update, preview: true }
     } else if (state === 'idle') {
       snapshot.updates.core = { ...update, error: 'Old client release notes' }
       snapshot.status = 'running'
@@ -416,7 +499,15 @@ async function checkVersionRows(browser) {
       await page.getByRole('tab', { name: 'Logs', exact: true }).click()
       const log = page.locator('.full-log-content')
       await log.evaluate(el => { el.scrollTop = 147; el.dispatchEvent(new Event('scroll')) })
-      await page.getByRole('tab', { name: 'Application', exact: true }).click()
+      await log.evaluate(el => {
+        const rect = el.getBoundingClientRect()
+        el.setPointerCapture = () => { throw new DOMException('capture unavailable') }
+        el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 87, clientX: rect.right - 4, clientY: rect.top + 5 }))
+        delete el.setPointerCapture
+        el.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerId: 87, clientY: rect.bottom }))
+      })
+      assert.equal(await log.evaluate(el => el.scrollTop), 147)
+      await page.getByRole('tab', { name: 'App', exact: true }).click()
       await page.getByRole('tab', { name: 'Logs', exact: true }).click()
       assert.equal(await log.evaluate(el => el.scrollTop), 147)
       assert.doesNotMatch(await log.innerText(), /Old client release notes/)
@@ -431,18 +522,24 @@ async function checkVersionRows(browser) {
         const settings = content.querySelector('.service-settings-layer')
         const dashboard = content.querySelector('.service-dashboard')
         const visibility = []
+        const logs = settings.querySelector('.full-log-content')
+        const original = logs.textContent
+        let stable = true
         const observer = new MutationObserver(() => {
           if (settings.isConnected) {
+            stable &&= logs.textContent === original && logs.scrollTop === 147
             if (settings.inert) visibility.push(getComputedStyle(dashboard).visibility)
           } else {
             observer.disconnect()
-            resolve({ during: visibility, after: getComputedStyle(dashboard).visibility })
+            resolve({ during: visibility, after: getComputedStyle(dashboard).visibility, stable })
           }
         })
         observer.observe(content, { attributes: true, childList: true, subtree: true })
         button.click()
       }))
       assert.ok(exit.during.length > 0, 'the settings layer stays mounted during its exit')
+      assert.ok(exit.stable, 'logs remain visible at the same offset during exit')
+      await page.locator('.ui-scroll-thumb.visible').waitFor({ state: 'detached', timeout: 500 })
       assert.ok(exit.during.every(value => value === 'hidden'), 'the dashboard stays hidden during the exit')
       assert.equal(exit.after, 'visible')
       await page.waitForFunction(() => document.activeElement?.ariaLabel === 'Settings')
@@ -532,12 +629,13 @@ async function checkVersionRows(browser) {
       await later.click()
     }
     await page.getByRole('button', { name: 'Settings', exact: true }).click()
-    await page.getByRole('tab', { name: 'Application', exact: true }).click()
+    await page.getByRole('tab', { name: 'App', exact: true }).click()
     const rows = page.locator('.version-row')
     await rows.first().waitFor()
     assert.equal(await rows.count(), 2, state)
     for (let i = 0; i < 2; i++) {
       const row = rows.nth(i)
+      if (state === 'checkError') assert.equal(await row.locator('.version-announcement').textContent(), i ? 'Update check failed' : 'No stable release available')
       assert.equal(await row.locator('.version-details > span:not(.version-announcement):not([hidden])').count(), 0, state)
       const label = state === 'updating' ? await row.getByRole('progressbar').getAttribute('aria-label') : await row.getByRole('button', { name: labels[i], exact: true }).textContent()
       assert.equal(label, labels[i], state)
@@ -562,7 +660,7 @@ async function checkVersionRows(browser) {
         const command = page.waitForRequest(request => new URL(request.url()).pathname === '/api/v1/commands' &&
           request.postDataJSON()?.kind === 'installUpdate')
         await actions.click()
-        assert.deepEqual((await command).postDataJSON(), { kind: 'installUpdate', target: 'core', coreDirect: true, corePreview: true })
+        assert.deepEqual((await command).postDataJSON(), { kind: 'installUpdate', target: 'core', corePreview: true })
       }
     } else if (state === 'idle') {
       await page.getByRole('button', { name: 'Check for updates', exact: true }).first().click()
@@ -643,7 +741,7 @@ async function checkProfiles(page) {
   assert.equal(await card.getByRole('button', { name: 'Update profile' }).count(), 0)
   await button('Edit profile').click()
   await json.fill('{}')
-  await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+  await dialog.getByRole('button', { name: 'Discard', exact: true }).click()
   await dialog.waitFor({ state: 'detached' })
   await button('Delete profile').click()
   await button('Delete').click()
@@ -762,6 +860,7 @@ async function main() {
     console.log('PASS configuration override layout, 320–1040 px, English and Chinese, text scaling and keyboard focus')
     await checkSetupErrors(browser)
     await checkSignInLayout(browser)
+    await require('./sync.cjs')(browser, serveAsset)
     await checkHostRecovery(browser)
     await require('./profile-copy.cjs')(browser, serveAsset)
     await checkWindowsHost(browser)

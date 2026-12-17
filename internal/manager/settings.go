@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/Leovikii/sing-man/internal/change"
 	"github.com/Leovikii/sing-man/internal/configuration"
 	"github.com/Leovikii/sing-man/internal/store"
 )
@@ -38,8 +39,19 @@ func SavePreferences(prefs Preferences) error {
 	if err != nil {
 		return err
 	}
+	return saveAppearance(cfg, prefs)
+}
+
+func saveAppearance(cfg configuration.Settings, prefs Preferences) error {
+	if cfg.Appearance == prefs {
+		return nil
+	}
 	cfg.Appearance = prefs
-	return store.WriteJSON(SettingsPath, cfg)
+	if err := store.WriteJSON(SettingsPath, cfg); err != nil {
+		return err
+	}
+	change.Notify(change.Preferences)
+	return nil
 }
 
 func readState() (State, error) {

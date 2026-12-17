@@ -26,7 +26,7 @@ type State struct {
 	Active      string    `json:"active"`
 	Profiles    []Profile `json:"profiles"`
 	Overrides   bool      `json:"overrides"`
-	Direct      bool      `json:"direct"`
+	Accelerate  bool      `json:"accelerate"`
 	Preview     bool      `json:"preview"`
 	AppPreview  bool      `json:"appPreview"`
 	AutoConnect string    `json:"autoConnectMode"`
@@ -53,7 +53,7 @@ type Command struct {
 	Value            string          `json:"value"`
 	Target           string          `json:"target"`
 	Enabled          bool            `json:"enabled"`
-	CoreDirect       *bool           `json:"coreDirect"`
+	Accelerate       *bool           `json:"accelerate"`
 	CorePreview      *bool           `json:"corePreview"`
 	Settings         desktopSettings `json:"settings"`
 }
@@ -82,6 +82,7 @@ type Backend struct {
 	logSequence        uint64
 	updates            map[string]map[string]any
 	dashboard          map[string]any
+	revision           atomic.Uint64
 	dashboardVisible   atomic.Bool
 	dashboardRetry     atomic.Uint64
 	dashboardWake      chan struct{}
@@ -94,7 +95,6 @@ type Backend struct {
 	app                *application.App
 	window             atomic.Pointer[application.WebviewWindow]
 	windowClosing      atomic.Bool
-	resetData          atomic.Bool
 	autostart          atomic.Bool
 	reopenWindow       bool // Main thread.
 	showWindow         func()
@@ -191,9 +191,10 @@ func (b *Backend) SetPreferences(prefs Preferences) error {
 		return err
 	}
 	b.mu.Lock()
+	languageChanged := b.prefs.Language != prefs.Language
 	b.prefs = prefs
 	b.mu.Unlock()
-	if b.refreshTray != nil {
+	if languageChanged && b.refreshTray != nil {
 		b.refreshTray()
 	}
 	return nil
@@ -219,9 +220,6 @@ func (b *Backend) closeToTray() {
 	application.InvokeAsync(func() {
 		window := b.window.Load()
 		if window == nil {
-			if b.resetData.Load() {
-				go b.quit()
-			}
 			return
 		}
 		if b.windowClosing.Swap(true) {
@@ -232,16 +230,15 @@ func (b *Backend) closeToTray() {
 		window.Close()
 		go func() {
 			// Wails removes the window from its registry after closing the native window.
-			ticker := time.NewTicker(20 * time.Millisecond)
-			defer ticker.Stop()
+			delay := 20 * time.Millisecond
+			timer := time.NewTimer(delay)
+			defer timer.Stop()
 			for {
 				if _, exists := b.app.Window.GetByID(window.ID()); !exists {
 					application.InvokeAsync(func() {
 						b.window.Store(nil)
 						b.windowClosing.Store(false)
-						if b.resetData.Load() {
-							go b.quit()
-						} else if b.reopenWindow {
+						if b.reopenWindow {
 							b.reopenWindow = false
 							b.showWindow()
 						}
@@ -251,7 +248,9 @@ func (b *Backend) closeToTray() {
 				select {
 				case <-b.context.Done():
 					return
-				case <-ticker.C:
+				case <-timer.C:
+					delay = min(2*delay, time.Second)
+					timer.Reset(delay)
 				}
 			}
 		}()
@@ -335,15 +334,23 @@ func (b *Backend) saveSettings(settings desktopSettings) (result error) {
 		}
 		b.mu.Lock()
 		b.state = next
+		resume := false
 		if next.AutoConnect != previous.AutoConnect {
+			resume = next.AutoConnect != "off" && (b.cancelAutomatic != nil || b.pausedAt != 0)
 			b.cancelAutomaticLocked()
-			b.pausedAt = 0
+			if !resume {
+				b.pausedAt = 0
+			}
 			switch b.status {
 			case "standby", "detecting", "networkUnverified", "networkTimeout":
 				b.status = ""
 			}
 		}
+		cold := b.pausedAt == 0
 		b.mu.Unlock()
+		if resume {
+			b.startAutomaticConnection(cold)
+		}
 	}
 	if changed {
 		b.autostart.Store(*settings.Autostart)
@@ -360,20 +367,6 @@ func (s State) active() (Profile, bool) {
 		}
 	}
 	return Profile{}, false
-}
-
-func (b *Backend) OpenDirectory(kind string) error {
-	switch kind {
-	case "data":
-		return openExplorer(b.dir)
-	case "work":
-		if path := desktopWorkDir(); path != "" {
-			return openExplorer(path)
-		}
-		return errors.New("working directory unavailable")
-	default:
-		return errors.New("unknown directory")
-	}
 }
 
 func (b *Backend) PreviewDraft(input Command) map[string]string {
@@ -428,17 +421,18 @@ func (b *Backend) Snapshot() map[string]any {
 			copy[field] = value
 		}
 		if key == "core" {
-			copy["direct"], copy["preview"] = b.state.Direct, b.state.Preview
+			copy["preview"] = b.state.Preview
 		} else {
 			copy["preview"] = b.state.AppPreview
 		}
 		updates[key] = copy
 	}
 	result := map[string]any{
+		"revision":    b.revision.Load(),
 		"directories": map[string]string{"data": b.dir, "work": desktopWorkDir()},
 		"status":      status, "mode": nil, "profiles": profiles, "activeProfileId": nullable(b.state.Active),
 		"appVersion": version, "coreVersion": nullable(b.coreVersion), "updatedAt": nullable(profile.UpdatedAt),
-		"logs": slices.Clone(b.logs), "settings": map[string]any{
+		"logs": slices.Clone(b.logs), "settings": map[string]any{"accelerate": b.state.Accelerate,
 			"autostart": b.autostart.Load(), "autoConnect": b.state.AutoConnect, "closeAction": b.state.CloseAction,
 		},
 		"dashboard": dashboard, "canManageProfiles": true, "updates": updates,
@@ -485,16 +479,10 @@ func profileMode(profile Profile) string {
 	return profile.Mode
 }
 
-func (b *Backend) notify() {
-	if b.refreshTray != nil {
-		b.refreshTray()
-	}
-	b.notifyFrontend()
-}
-
 func (b *Backend) notifyFrontend() {
+	revision := b.revision.Add(1)
 	if b.app != nil && b.dashboardVisible.Load() {
-		b.app.Event.Emit("sing-man:snapshot")
+		b.app.Event.Emit("sing-man:snapshot", revision)
 	}
 }
 
@@ -507,7 +495,7 @@ func (b *Backend) AcknowledgeTrayNotice(id uint64) {
 }
 
 func (b *Backend) Execute(input Command) (map[string]any, error) {
-	if b.resetData.Load() || !b.action.TryLock() {
+	if !b.action.TryLock() {
 		return nil, errors.New("another operation is in progress")
 	}
 	b.mu.Lock()
@@ -525,7 +513,7 @@ func (b *Backend) Execute(input Command) (map[string]any, error) {
 		}
 	}
 	keepWatch := b.core == nil && b.cancelAutomatic != nil && b.state.AutoConnect == "smart"
-	changeRunningPolicy := b.core != nil && input.Kind == "saveSettings" && input.Settings.AutoConnect != nil
+	changeRunningPolicy := b.core != nil && input.Kind == "saveSettings" && input.Settings.AutoConnect != nil && (*input.Settings.AutoConnect == "off") != (b.state.AutoConnect == "off")
 	if input.Kind == "start" || input.Kind == "stop" || input.Kind == "restart" ||
 		input.Kind == "removeCore" || changeRunningPolicy || editing && !keepWatch {
 		b.lastManual, b.pausedAt, b.wakingCore = winservice.UptimeMillis(), 0, nil
@@ -551,11 +539,13 @@ func (b *Backend) Execute(input Command) (map[string]any, error) {
 			b.action.Unlock()
 			return nil, errors.New("another update is in progress")
 		}
-		next, currentCore, err := b.saveUpdateOptions(input)
-		if err != nil {
+		b.mu.Lock()
+		next, currentCore := b.state, b.coreVersion
+		b.mu.Unlock()
+		if input.Target == "core" && input.CorePreview != nil && *input.CorePreview != next.Preview {
 			b.download.Unlock()
 			b.action.Unlock()
-			return nil, err
+			return nil, errors.New("the update channel changed")
 		}
 		working, failed := "checking", "checkError"
 		if input.Kind == "installUpdate" {
@@ -590,14 +580,10 @@ func (b *Backend) Execute(input Command) (map[string]any, error) {
 		if running {
 			return nil, errors.New("stop sing-box before cleaning")
 		}
-		switch input.Target {
-		case "data":
-			err = b.requestDataReset()
-		case "work":
-			_, _, err = b.idleCall(ctx, winservice.Request{Operation: winservice.ResetWorkDir}, nil, 0)
-		default:
-			err = errors.New("unknown directory")
+		if input.Target != "work" {
+			return nil, errors.New("unknown directory")
 		}
+		_, _, err = b.idleCall(ctx, winservice.Request{Operation: winservice.ResetWorkDir}, nil, 0)
 	case "retry":
 		b.dashboardRetry.Add(1)
 		b.wakeDashboard()
@@ -632,12 +618,12 @@ func (b *Backend) Execute(input Command) (map[string]any, error) {
 		err = b.openDashboard()
 	case "saveSettings":
 		err = b.saveSettings(input.Settings)
-	case "setCoreDirect", "setUpdatePreview":
+	case "setAccelerate", "setUpdatePreview":
 		if !b.download.TryLock() {
 			return nil, errors.New("another update is in progress")
 		}
 		defer b.download.Unlock()
-		_, _, err = b.saveUpdateOptions(input)
+		err = b.saveUpdateOptions(input)
 	case "removeCore":
 		if !b.download.TryLock() {
 			return nil, errors.New("another update is in progress")
@@ -648,9 +634,6 @@ func (b *Backend) Execute(input Command) (map[string]any, error) {
 		err = b.configure(ctx, input)
 	}
 	result := b.Snapshot()
-	if b.refreshTray != nil {
-		b.refreshTray()
-	}
 	if err != nil {
 		result["notice"] = map[string]any{"intent": "error", "message": map[string]string{"text": configuration.PublicLog(err.Error())}}
 	}
@@ -676,43 +659,46 @@ func (b *Backend) configure(ctx context.Context, input Command) error {
 		if input.Kind == "saveProfile" && id == "" {
 			id = input.RequestID
 		}
-		// A retry may refer to an inactive profile by request ID.
-		refresh := input.Kind == "removeProfile" || input.Kind == "update" || input.Kind == "saveProfile" && input.ExpectedRevision != nil
-		if p, i := idx.Find(id); i >= 0 && (refresh || id != idx.Active) {
+		request := configuration.ProfileRequest{
+			Previews: &b.previews, PreviewDigest: input.PreviewDigest,
+			Kind: input.Kind, ID: input.ID, RequestID: input.RequestID, Name: input.Name,
+			Address: input.Address, Source: input.Source, Content: []byte(input.Content),
+		}
+		p, i := idx.Find(id)
+		rename := request.RenameOnly(p)
+		// Active saves without an editor revision use the cached body for commit conflict checks.
+		load := !rename && (id != idx.Active || input.Kind != "saveProfile")
+		if i >= 0 && (load || input.ExpectedRevision != nil) {
 			raw, err := configuration.ReadProfile(b.dir, id)
 			if err != nil && !errors.Is(err, os.ErrNotExist) {
 				return err
 			}
-			if !refresh && p.ArchiveRevision != configuration.ProfileRevision(raw) ||
-				input.ExpectedRevision != nil && *input.ExpectedRevision != configuration.ProfileRevision(raw) {
+			expected := input.ExpectedRevision
+			if expected == nil && input.Kind == "saveProfile" && input.ID != "" && id != idx.Active {
+				expected = &p.ArchiveRevision
+			}
+			if expected != nil && *expected != configuration.ProfileRevision(raw) {
 				return errors.New("configuration changed outside Sing Man")
 			}
-			previous.Profiles = slices.Clone(previous.Profiles)
-			previous.Profiles[i].Raw = raw
-			if id != idx.Active {
+			if !rename {
+				previous.Profiles = next.Profiles
+				previous.Profiles[i].Raw = raw
 				previous.Profiles[i].ArchiveRevision = ""
 				idx = previous.index()
-				if input.Kind == "selectProfile" || input.Kind == "checkProfile" {
-					idx.Profiles[i].ReadCapabilities()
-				}
 			}
 		}
-		change, err := idx.Change(ctx, configuration.ProfileRequest{Previews: &b.previews, PreviewDigest: input.PreviewDigest, Kind: input.Kind, ID: input.ID, RequestID: input.RequestID, Name: input.Name, Address: input.Address, Source: input.Source, Content: []byte(input.Content)}, true, ready, running)
+		change, err := idx.Change(ctx, request, true, ready, running)
 		if err != nil {
 			return err
 		}
 		if input.Kind == "selectProfile" || input.Kind == "checkProfile" {
-			if id == idx.Active {
-				if err := b.checkArchive(change.Target); err != nil {
-					return err
-				}
-			} else if change.Target.Raw == nil {
+			if change.Target.Raw == nil {
 				return errors.New("configuration file is missing")
 			}
+			change.Target.ReadCapabilities()
 			if err := change.Target.PreparePlatform(true); err != nil {
 				return err
 			}
-			_, i := change.Find(change.Target.ID)
 			change.Profiles[i] = change.Target
 		}
 		if change.Validate && (change.Target.ID != change.Active || input.Kind == "checkProfile") {

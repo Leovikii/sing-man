@@ -32,10 +32,10 @@ func (b *Backend) setUpdate(target, state, version, detail string, progress int)
 	case "success":
 		b.recordAppLog("INFO", "Sing Man completed the "+target+" update.")
 	}
-	b.notify()
+	b.notifyFrontend()
 }
 
-const downloadReportInterval = 200 * time.Millisecond
+const downloadReportInterval = 500 * time.Millisecond
 
 func (b *Backend) downloadReporter(target, version string, size int64) io.Writer {
 	return downloadprogress.New(size, downloadReportInterval, func(value int) {
@@ -43,44 +43,36 @@ func (b *Backend) downloadReporter(target, version string, size int64) io.Writer
 	})
 }
 
-func (b *Backend) saveUpdateOptions(input Command) (State, string, error) {
+func (b *Backend) saveUpdateOptions(input Command) error {
 	b.mu.Lock()
 	next := b.state
-	currentCore := b.coreVersion
 	b.mu.Unlock()
-	if input.Kind == "setUpdatePreview" {
+	switch input.Kind {
+	case "setUpdatePreview":
 		if input.CorePreview == nil || input.Target != "app" && input.Target != "core" {
-			return next, currentCore, errors.New("invalid preview channel")
+			return errors.New("invalid preview channel")
 		}
 		if input.Target == "app" {
 			next.AppPreview = *input.CorePreview
 		} else {
 			next.Preview = *input.CorePreview
 		}
-		if err := b.saveDesktopSettings(next); err != nil {
-			return next, currentCore, err
+	case "setAccelerate":
+		if input.Accelerate == nil {
+			return errors.New("missing acceleration setting")
 		}
-		b.mu.Lock()
-		b.state = next
-		b.mu.Unlock()
+		next.Accelerate = *input.Accelerate
+	}
+	if err := b.saveDesktopSettings(next); err != nil {
+		return err
+	}
+	b.mu.Lock()
+	b.state = next
+	b.mu.Unlock()
+	if input.Kind == "setUpdatePreview" {
 		b.setUpdate(input.Target, "idle", "", "", 0)
-		return next, currentCore, nil
 	}
-	if input.CoreDirect != nil {
-		next.Direct = *input.CoreDirect
-	}
-	if input.CorePreview != nil {
-		next.Preview = *input.CorePreview
-	}
-	if input.Kind == "setCoreDirect" || input.Target == "core" && (input.CoreDirect != nil || input.CorePreview != nil) {
-		if err := b.saveDesktopSettings(next); err != nil {
-			return next, currentCore, err
-		}
-		b.mu.Lock()
-		b.state = next
-		b.mu.Unlock()
-	}
-	return next, currentCore, nil
+	return nil
 }
 
 func (input Command) confirmedUpdate(resolved string, missingCore bool) bool {
@@ -100,9 +92,9 @@ func (b *Backend) update(ctx context.Context, input Command, next State, current
 	}
 	defer os.RemoveAll(work)
 	if input.Target == "app" {
-		return b.updateApp(ctx, work, input, next.AppPreview)
+		return b.updateApp(ctx, work, input, next.AppPreview, next.Accelerate)
 	}
-	client, err := corefetch.New(corefetch.Options{Platform: "windows", Arch: "amd64", Direct: next.Direct, Preview: next.Preview})
+	client, err := corefetch.New(corefetch.Options{Platform: "windows", Arch: "amd64", Accelerate: next.Accelerate, Preview: next.Preview})
 	if err != nil {
 		return err
 	}
@@ -149,7 +141,7 @@ func (b *Backend) update(ctx context.Context, input Command, next State, current
 	}
 	defer body.Close()
 	service, result, installErr := b.idleCall(ctx, winservice.Request{
-		Operation: winservice.InstallCore, Version: asset.Version, Config: candidate.data, Direct: next.Direct, Preview: next.Preview,
+		Operation: winservice.InstallCore, Version: asset.Version, Config: candidate.data, Accelerate: next.Accelerate, Preview: next.Preview,
 	}, body, asset.Size)
 	if old != nil && service != nil && (int(result.Status.PID) != old.pid || result.Status.Created != old.created) {
 		if result.Status.PID == 0 {
@@ -171,9 +163,9 @@ func (b *Backend) update(ctx context.Context, input Command, next State, current
 	return nil
 }
 
-func fetchWindowsRelease(ctx context.Context, work string, preview bool) (apprelease.Release, error) {
+func fetchWindowsRelease(ctx context.Context, work string, preview, accelerate bool) (apprelease.Release, error) {
 	target := apprelease.Target{
-		Arch: "x64", BaseAsset: "sing-man-windows-x64-setup.exe", Extension: "-setup.exe", PublicKey: apprelease.PublicKey, Preview: preview,
+		Arch: "x64", BaseAsset: "sing-man-windows-x64-setup.exe", Extension: "-setup.exe", PublicKey: apprelease.PublicKey, Preview: preview, Accelerate: accelerate,
 	}
 	return apprelease.Fetch(ctx, target, version, "", work)
 }
@@ -184,7 +176,7 @@ func (b *Backend) checkAppInBackground() {
 	}
 	defer b.download.Unlock()
 	b.mu.Lock()
-	preview := b.state.AppPreview
+	preview, accelerate := b.state.AppPreview, b.state.Accelerate
 	eligible := b.updates["app"]["state"] == "idle"
 	b.mu.Unlock()
 	if !eligible {
@@ -206,7 +198,7 @@ func (b *Backend) checkAppInBackground() {
 	defer os.RemoveAll(work)
 	ctx, cancel := context.WithTimeout(b.context, 8*time.Second)
 	defer cancel()
-	release, err := fetchWindowsRelease(ctx, work, preview)
+	release, err := fetchWindowsRelease(ctx, work, preview, accelerate)
 	if errors.Is(err, apprelease.ErrOlderRelease) {
 		b.setUpdate("app", "latest", version, "", 0)
 		return
@@ -220,7 +212,7 @@ func (b *Backend) checkAppInBackground() {
 	}
 	defer b.action.Unlock()
 	b.mu.Lock()
-	eligible = b.state.AppPreview == preview && b.updates["app"]["state"] == "checking"
+	eligible = b.state.Accelerate == accelerate && b.state.AppPreview == preview && b.updates["app"]["state"] == "checking"
 	b.mu.Unlock()
 	if !eligible {
 		return
@@ -232,9 +224,9 @@ func (b *Backend) checkAppInBackground() {
 	}
 }
 
-func (b *Backend) updateApp(ctx context.Context, work string, input Command, preview bool) error {
+func (b *Backend) updateApp(ctx context.Context, work string, input Command, preview, accelerate bool) error {
 	install := input.Kind == "installUpdate" && input.ExpectedVersion != ""
-	release, err := fetchWindowsRelease(ctx, work, preview)
+	release, err := fetchWindowsRelease(ctx, work, preview, accelerate)
 	if errors.Is(err, apprelease.ErrOlderRelease) && !install {
 		b.setUpdate("app", "latest", version, "", 0)
 		return nil
