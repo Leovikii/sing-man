@@ -1,17 +1,19 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -23,8 +25,6 @@ import (
 	"github.com/Leovikii/sing-man/internal/winservice"
 	"golang.org/x/sys/windows"
 )
-
-var validRequestID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 type coreProcess struct {
 	id                string
@@ -53,7 +53,10 @@ func hiddenCommand(ctx context.Context, program string, args ...string) *exec.Cm
 }
 
 func prepareProfile(profile Profile, overrides bool) ([]byte, error) {
-	raw := []byte(profile.Raw)
+	if err := profile.PreparePlatform(true); err != nil {
+		return nil, err
+	}
+	raw := profile.Raw
 	var err error
 	if overrides {
 		if profile.AllPorts {
@@ -76,7 +79,7 @@ func prepareProfile(profile Profile, overrides bool) ([]byte, error) {
 			}
 		}
 	}
-	candidate, _, _, err := configuration.PrepareDesktopDashboard(raw)
+	candidate, _, _, err := configuration.PrepareDashboard(raw)
 	return candidate, err
 }
 
@@ -144,6 +147,11 @@ func (b *Backend) coreAction(ctx context.Context, action string) (result error) 
 	}
 	defer func() {
 		if result != nil {
+			b.mu.Lock()
+			if action != "stop" && state.Active != "" && b.coreVersion != "" && b.core == nil && b.status != "recoveryFailed" {
+				b.status = "error"
+			}
+			b.mu.Unlock()
 			b.recordAppLog("ERROR", "Sing Man could not "+action+" sing-box.")
 			return
 		}
@@ -166,6 +174,21 @@ func (b *Backend) coreAction(ctx context.Context, action string) (result error) 
 	if !ok {
 		return errors.New("no active configuration")
 	}
+	raw, err := configuration.ReadProfile(b.dir, profile.ID)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(raw, profile.Raw) || profile.Source == "nodes" && profile.Template != "windows" {
+		if err := b.configure(ctx, Command{Kind: "selectProfile", ID: profile.ID}); err != nil {
+			return err
+		}
+		if current != nil {
+			return nil
+		}
+		b.mu.Lock()
+		profile, _ = b.state.active()
+		b.mu.Unlock()
+	}
 	candidate, err := b.coreConfig(profile, state.Overrides)
 	if err != nil {
 		return err
@@ -176,24 +199,80 @@ func (b *Backend) coreAction(ctx context.Context, action string) (result error) 
 	return b.startCore(ctx, candidate)
 }
 
-func (b *Backend) applyState(ctx context.Context, previous, next State, running bool) error {
-	before, _ := previous.active()
+func idleDisconnect(err error) bool {
+	return errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) ||
+		errors.Is(err, windows.ERROR_BROKEN_PIPE) || errors.Is(err, windows.ERROR_NO_DATA) || errors.Is(err, windows.ERROR_PIPE_NOT_CONNECTED)
+}
+
+// An idle controller can disconnect before accepting a request. Never replay
+// a restart or an upload that has already begun.
+func (b *Backend) idleCall(ctx context.Context, req winservice.Request, body *os.File, size int64) (*winservice.Client, winservice.Response, error) {
+	for attempt := 0; ; attempt++ {
+		client, err := b.serviceConnection(ctx)
+		if err != nil {
+			return nil, winservice.Response{}, err
+		}
+		var result winservice.Response
+		if body == nil {
+			result, err = client.Call(ctx, req)
+		} else {
+			result, err = client.Upload(ctx, req, body, size)
+		}
+		if err == nil || attempt != 0 || ctx.Err() != nil || result.Error != "" || result.UploadSize != 0 || req.Operation == winservice.Restart || !idleDisconnect(err) {
+			return client, result, err
+		}
+		b.mu.Lock()
+		running := b.core != nil
+		b.mu.Unlock()
+		if running {
+			return client, result, err
+		}
+		if body != nil {
+			pos, e := body.Seek(0, io.SeekCurrent)
+			if e != nil || pos != 0 {
+				return client, result, err
+			}
+			if _, e = body.Seek(0, io.SeekStart); e != nil {
+				return client, result, e
+			}
+		}
+		client.Close()
+		select {
+		case <-client.Done():
+		case <-ctx.Done():
+			return client, result, ctx.Err()
+		}
+	}
+}
+
+func (b *Backend) validateConfig(ctx context.Context, raw []byte) error {
+	if b.checkConfig != nil {
+		return b.checkConfig(ctx, raw)
+	}
+	if _, _, err := b.idleCall(ctx, winservice.Request{Operation: winservice.Check, Config: raw}, nil, 0); err != nil {
+		return errors.New(configuration.PublicLog(err.Error()))
+	}
+	return nil
+}
+
+func (b *Backend) applyState(ctx context.Context, previous, next State, changedID string, running, validateActive bool) error {
+	b.mu.Lock()
+	before, _ := b.state.active()
+	b.mu.Unlock()
 	profile, configured := next.active()
-	changed := previous.Overrides != next.Overrides || !reflect.DeepEqual(before, profile)
+	oldRuntime, newRuntime := before, profile
+	oldRuntime.Name, oldRuntime.Address, oldRuntime.UpdatedAt, oldRuntime.SubscriptionInfo = profile.Name, profile.Address, profile.UpdatedAt, profile.SubscriptionInfo
+	changed := previous.Overrides != next.Overrides || !reflect.DeepEqual(oldRuntime, newRuntime)
 	var candidate coreCandidate
-	if configured && changed {
+	if configured && (changed || validateActive) {
 		var err error
 		candidate, err = b.coreConfig(profile, next.Overrides)
 		if err != nil {
 			return err
 		}
-		if b.coreVersion != "" && !running {
-			client, err := b.serviceConnection(ctx)
-			if err != nil {
+		if !running || !changed {
+			if err := b.validateConfig(ctx, candidate.data); err != nil {
 				return err
-			}
-			if _, err := client.Call(ctx, winservice.Request{Operation: winservice.Check, Config: candidate.data}); err != nil {
-				return errors.New(publicLog(err.Error()))
 			}
 		}
 	}
@@ -206,11 +285,17 @@ func (b *Backend) applyState(ctx context.Context, previous, next State, running 
 			return err
 		}
 	}
-	if err := b.save("settings.json", next); err != nil {
+	if err := b.commitDesktop(previous, next, changedID); err != nil {
 		if running && changed {
 			return errors.Join(err, b.restoreCore(before, previous.Overrides))
 		}
 		return err
+	}
+	for i := range next.Profiles {
+		p := &next.Profiles[i]
+		if p.ID != next.Active && p.Raw != nil {
+			releaseArchive(p)
+		}
 	}
 	b.mu.Lock()
 	b.state = next
@@ -253,25 +338,8 @@ func (b *Backend) startCore(ctx context.Context, candidate coreCandidate) error 
 			}
 		}
 	}
-	client, err := b.serviceConnection(ctx)
-	if err != nil {
-		return err
-	}
 	request := winservice.Request{Operation: operation, Config: candidate.data, Mode: candidate.mode()}
-	result, err := client.Call(ctx, request)
-	if err != nil && old == nil && result.Error == "" && ctx.Err() == nil {
-		// A paused service can hit its idle deadline just as a new start arrives.
-		client.Close()
-		select {
-		case <-client.Done():
-			client, err = b.serviceConnection(ctx)
-			if err == nil {
-				result, err = client.Call(ctx, request)
-			}
-		case <-ctx.Done():
-			err = ctx.Err()
-		}
-	}
+	client, result, err := b.idleCall(ctx, request, nil, 0)
 	if err != nil {
 		if old != nil && result.ConfirmsStopped(err) {
 			b.setCore(nil)
@@ -279,7 +347,7 @@ func (b *Backend) startCore(ctx context.Context, candidate coreCandidate) error 
 			defer cancel()
 			err = errors.Join(err, b.rollbackCandidate(restore, old.candidate))
 		}
-		return errors.New(publicLog(err.Error()))
+		return errors.New(configuration.PublicLog(err.Error()))
 	}
 	err = b.adoptCore(ctx, client, result.Status, candidate)
 	if err != nil && old != nil {
@@ -344,6 +412,7 @@ func (b *Backend) adoptCore(ctx context.Context, client *winservice.Client, stat
 
 func (b *Backend) setCore(process *coreProcess) {
 	b.mu.Lock()
+	changed := (b.core == nil) != (process == nil) || b.core != nil && process != nil && b.core.mode != process.mode
 	if b.core != nil {
 		close(b.core.exited)
 		b.core.pause.Close()
@@ -351,6 +420,9 @@ func (b *Backend) setCore(process *coreProcess) {
 	b.core, b.status = process, ""
 	b.dashboard, b.endpoint = nil, dashboard.Endpoint{}
 	b.mu.Unlock()
+	if changed && b.refreshTray != nil {
+		b.refreshTray()
+	}
 	b.panelProxy.Get("", dashboard.Endpoint{})
 }
 
@@ -430,13 +502,6 @@ func listenerProcess(pid uint32) string {
 		return fmt.Sprintf("%s (%s)", filepath.Base(windows.UTF16ToString(path[:size])), label)
 	}
 	return label
-}
-
-var urlPattern = regexp.MustCompile(`https?://[^\s"'<>]+`)
-var colorPattern = regexp.MustCompile("\x1b\\[[0-9;]*m")
-
-func publicLog(line string) string {
-	return urlPattern.ReplaceAllString(colorPattern.ReplaceAllString(line, ""), "[URL]")
 }
 
 func (b *Backend) shutdown() {

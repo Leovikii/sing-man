@@ -4,7 +4,7 @@ import './window.css'
 
 type WailsRuntime = {
   Call: { ByName<T>(method: string, ...args: unknown[]): Promise<T> }
-  Events: { On(name: string, listener: () => void): () => void }
+  Events: { On(name: string, listener: (event?: { data?: number }) => void): () => void }
 }
 
 const runtimePath = '/wails/runtime.js'
@@ -20,7 +20,6 @@ const checked = async <T,>(signal: AbortSignal, request: () => Promise<T>) => {
 
 const client: FrontendHost = {
   platform: 'windows',
-  acceptsLocalProfile: true,
   appVersion: await call<string>('Version'),
   preferences: {
     read: () => call('Preferences'),
@@ -30,30 +29,19 @@ const client: FrontendHost = {
   acknowledgeTrayNotice: id => call('AcknowledgeTrayNotice', id),
   execute: (command, signal) => checked(signal, () => call('Execute', command)),
   connectDashboard: () => call('DashboardURL'),
-  readConfiguration: (id, signal) => checked(signal, () => call('Configuration', id ?? '')),
+  previewDraft: (input, signal) => checked(signal, () => call('PreviewDraft', input)),
+  readConfiguration: (id, signal, preview = false) => checked(signal, () => call('Configuration', id, preview)),
   loopbackExemptions: {
     read: () => call('UWPApps'),
     save: changes => call('SetUWPExemptions', changes),
   },
-  subscribe: invalidate => {
-    const stop = runtime.Events.On('sing-man:snapshot', invalidate)
-    let timer: number | undefined
-    const schedule = () => {
-      window.clearInterval(timer)
-      if (!document.hidden) timer = window.setInterval(invalidate, 30000)
-    }
-    schedule()
-    document.addEventListener('visibilitychange', schedule)
-    return () => {
-      stop()
-      document.removeEventListener('visibilitychange', schedule)
-      window.clearInterval(timer)
-    }
-  },
+  subscribe: invalidate => runtime.Events.On('sing-man:snapshot', event => invalidate(event?.data)),
   windowControls: {
     minimize: () => call('Minimize'),
     close: () => call('CloseWindow'),
     onNativeClose: listener => runtime.Events.On('sing-man:window-close-request', listener),
+    onQuitRequest: listener => runtime.Events.On('sing-man:quit-request', listener),
+    hideEditor: () => call('HideEditor'),
     onCloseRequest: listener => runtime.Events.On('sing-man:close', listener),
     resolveClose: quit => call('ResolveClose', quit),
   },

@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Leovikii/sing-man/internal/configuration"
 	"github.com/Leovikii/sing-man/internal/dashboard"
 	"golang.org/x/sys/windows"
 )
@@ -26,18 +27,19 @@ type engine struct {
 	user   *windows.SID
 	notify func(string)
 
-	mu         sync.Mutex
-	core       *process
-	stopping   bool
-	diag       *coreDiagnostics
-	mode       string
-	version    string
-	lastError  string
-	proxy      *ProxyBackup
-	pause      PauseState
-	pauseToken string
-	pauseBegan int64
-	autoPause  bool
+	mu             sync.Mutex
+	core           *process
+	stopping       bool
+	diag           *coreDiagnostics
+	mode           string
+	version        string
+	lastError      string
+	proxy          *ProxyBackup
+	pause          PauseState
+	pauseToken     string
+	pauseBegan     int64
+	autoPause      bool
+	awaitingPolicy bool
 }
 
 type coreDiagnostics struct {
@@ -81,6 +83,7 @@ func (d *coreDiagnostics) record(line string) bool {
 }
 
 func diagnosticTail(line string) string {
+	line = configuration.PublicLog(line)
 	if len(line) <= 750 {
 		return line
 	}
@@ -250,6 +253,7 @@ func (e *engine) start(ctx context.Context, checked, mode string) error {
 	e.mu.Lock()
 	e.pause.Close()
 	e.pause, e.pauseToken, e.pauseBegan, e.autoPause = pause, pauseToken, pauseBegan, false
+	e.awaitingPolicy = true
 	e.core, e.diag = p, diag
 	e.mode = mode
 	e.lastError = ""

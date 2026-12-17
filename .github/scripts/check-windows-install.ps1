@@ -1,7 +1,6 @@
 param(
     [Parameter(Mandatory)][string]$Installer,
     [string]$UpgradeInstaller,
-    [string]$ReinstallFrom,
     [switch]$TestInteractive,
     [switch]$TestRunningHandoff,
     [switch]$TestRegisteredUpgrade,
@@ -21,8 +20,6 @@ $installDir = Join-Path $env:ProgramFiles 'Sing Man'
 $managedDir = Join-Path $env:ProgramData 'Sing Man'
 $localAppData = [Environment]::GetFolderPath('LocalApplicationData')
 $dataDir = Join-Path $localAppData 'Sing Man'
-$legacyDir = Join-Path $localAppData 'Programs/Sing Man'
-$legacyKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Sing Man'
 $uninstallKey = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Sing Man'
 $serviceKey = 'HKLM:\SYSTEM\CurrentControlSet\Services\sing-man-service'
 $shortcut = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'Sing Man.lnk'
@@ -32,7 +29,7 @@ $tileKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Start\TileProperties
 $app = Join-Path $installDir 'sing-man.exe'
 $service = Join-Path $installDir 'sing-man-service.exe'
 $uninstaller = Join-Path $installDir 'Uninstall.exe'
-foreach ($item in @($installDir, $managedDir, $dataDir, $legacyDir, $uninstallKey, $legacyKey, $serviceKey, $shortcut)) {
+foreach ($item in @($installDir, $managedDir, $dataDir, $uninstallKey, $serviceKey, $shortcut)) {
     if (Test-Path -LiteralPath $item) { throw "The installation check requires a clean system. Found $item" }
 }
 
@@ -145,22 +142,8 @@ function Confirm-GUI {
 New-Item -ItemType Directory -Path $qaRoot | Out-Null
 $profile = Join-Path $dataDir 'profile-qa.txt'
 $qaUninstaller = Join-Path $qaRoot 'uninstall-check.exe'
-$oldUninstaller = Join-Path $legacyDir 'Uninstall.exe'
 $testFailed = $false
 try {
-    if ($ReinstallFrom) {
-        Invoke-SetupProcess (Resolve-Path -LiteralPath $ReinstallFrom).Path '/S'
-        $oldVersion = Get-ItemPropertyValue -LiteralPath $legacyKey -Name DisplayVersion
-        New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
-        Set-Content -LiteralPath $profile -Value 'preceding-version-fixture'
-        Copy-Item -LiteralPath $oldUninstaller -Destination $qaUninstaller
-        Invoke-SetupProcess $qaUninstaller "/S _?=$legacyDir"
-        if ((Test-Path -LiteralPath $legacyDir) -or (Test-Path -LiteralPath $legacyKey) -or (Test-Path -LiteralPath $dataDir)) {
-            throw 'The preceding per-user installation left program files, registration, or settings.'
-        }
-        Write-Output "Verified removal of the preceding per-user version $oldVersion before reinstall."
-    }
-
     $first = (Resolve-Path -LiteralPath $Installer).Path
     if ($TestInteractive) { Invoke-SetupProcess $first '' } else { Invoke-SetupProcess $first '/S' }
     $initialVersion = Confirm-Installation
@@ -248,10 +231,6 @@ try {
     throw
 } finally {
     try {
-        if ($ReinstallFrom -and (Test-Path -LiteralPath $oldUninstaller)) {
-            Copy-Item -LiteralPath $oldUninstaller -Destination $qaUninstaller -Force
-            Invoke-SetupProcess $qaUninstaller "/S _?=$legacyDir"
-        }
         if (Test-Path -LiteralPath $uninstaller) {
             Copy-Item -LiteralPath $uninstaller -Destination $qaUninstaller -Force
             Invoke-SetupProcess $qaUninstaller "/S _?=$installDir"

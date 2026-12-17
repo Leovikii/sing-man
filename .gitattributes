@@ -9,5 +9,4 @@
 /VERSION text eol=lf
 shell/**/VERSION text eol=lf
 cmd/cli/packaging/debian/* text eol=lf
-cmd/cli/packaging/release.pub text eol=lf
 cmd/gui/assets/source/*.svg -text whitespace=-blank-at-eol

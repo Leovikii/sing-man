@@ -42,8 +42,8 @@ func followDefaultRoutes(ctx context.Context, delay time.Duration, snapshot func
 			stops = append(stops, stop)
 			*source.start = nil
 		}
-		if (watch != nil || connectivity != nil) && retries < 4 {
-			retry = time.After(time.Second << retries)
+		if watch != nil || connectivity != nil {
+			retry = winservice.WatchRetry(retries)
 			retries++
 		}
 		return len(stops) > before
@@ -148,24 +148,25 @@ func (b *Backend) suspendAutomaticConnection() {
 }
 
 func (b *Backend) resumeAutomaticConnection() {
-	b.wakeDashboard()
 	now := winservice.UptimeMillis()
 	b.mu.Lock()
-	recheck := b.sleeping || now-b.lastResume >= routeSettleDelay.Milliseconds()
+	if !b.sleeping && b.lastResume >= -b.pausedAt && b.lastResume != 0 && now-b.lastResume < routeSettleDelay.Milliseconds() {
+		b.mu.Unlock()
+		return
+	}
 	b.sleeping = false
 	b.lastResume = now
 	process, client := b.core, b.service
-	if recheck {
-		b.wakingCore = process
-		if b.cancelAutomatic != nil {
-			select {
-			case b.automaticWake <- struct{}{}:
-			default:
-			}
+	b.wakingCore = process
+	if b.cancelAutomatic != nil {
+		select {
+		case b.automaticWake <- struct{}{}:
+		default:
 		}
 	}
 	b.mu.Unlock()
-	if recheck && process != nil && client != nil {
+	b.wakeDashboard()
+	if process != nil && client != nil {
 		go func() {
 			probe, cancel := context.WithTimeout(b.context, 3*time.Second)
 			defer cancel()
@@ -238,7 +239,14 @@ func (b *Backend) startAutomaticConnection(cold bool) {
 		if ctx.Err() == nil {
 			followDefaultRoutes(ctx, routeSettleDelay, winservice.ReadDefaultRoutes, winservice.WatchDefaultRoutes,
 				connectivity, wake, !cold, func(ready bool, current func() bool) bool {
-					return b.tryAutomaticConnection(ctx, ready, current, smartConnection, b.coreAction)
+					return b.tryAutomaticConnection(ctx, ready, current, func(ctx context.Context) string {
+						return smartConnection(ctx, func() bool {
+							b.mu.Lock()
+							sleeping := b.sleeping
+							b.mu.Unlock()
+							return !sleeping && current()
+						})
+					}, b.coreAction)
 				})
 		}
 	}()
@@ -279,7 +287,7 @@ func (b *Backend) tryAutomaticConnection(ctx context.Context, ready bool, curren
 	if !ready {
 		b.status = "networkUnverified"
 		b.mu.Unlock()
-		b.notify()
+		b.notifyFrontend()
 		return false
 	}
 	if mode == "smart" {
@@ -289,7 +297,7 @@ func (b *Backend) tryAutomaticConnection(ctx context.Context, ready bool, curren
 
 	decision := ""
 	if mode == "smart" {
-		b.notify()
+		b.notifyFrontend()
 		decision = probe(ctx)
 	}
 	b.action.Lock()
@@ -312,21 +320,18 @@ func (b *Backend) tryAutomaticConnection(ctx context.Context, ready bool, curren
 	}
 	b.mu.Unlock()
 	if decision != "" {
-		b.notify()
+		b.notifyFrontend()
 		return false
 	}
 	start, cancel := context.WithTimeout(ctx, 40*time.Second)
 	defer cancel()
 	err := action(start, "start")
 	b.mu.Lock()
-	if err != nil && b.status == "" {
-		b.status = "error"
-	}
 	done := err == nil || !b.automaticAllowed() || b.serviceUnavailable
 	if done {
 		b.pausedAt = 0
 	}
 	b.mu.Unlock()
-	b.notify()
+	b.notifyFrontend()
 	return done
 }

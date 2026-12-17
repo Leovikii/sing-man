@@ -87,6 +87,27 @@ func TestSuspendStopsAnArmedCoreAndStartsServiceIdleTimeout(t *testing.T) {
 	if state.PausedAt() != 0 || !e.isRunning() {
 		t.Fatal("enabling the policy replayed an earlier suspend")
 	}
+	e.awaitingPolicy = true
+	e.autoPause = false
+	session.operation.Lock()
+	policy.sleep = UptimeMillis()
+	policy.update()
+	session.operation.Unlock()
+	policy.update()
+	if policy.sleep == 0 || !e.isRunning() {
+		t.Fatal("suspend lost during proxy handoff")
+	}
+	policy.resume()
+	if policy.sleep != 0 || !policy.refresh {
+		t.Fatal("resume retained a pending suspend")
+	}
+	if _, err := e.execute(t.Context(), Request{Operation: SetAutoPause, AutoPause: true}); err != nil {
+		t.Fatal(err)
+	}
+	policy.update()
+	if !e.isRunning() {
+		t.Fatal("stale suspend paused the kernel after wake")
+	}
 	policy.sleep = UptimeMillis()
 	policy.update()
 	if state.PausedAt() >= 0 || e.isRunning() || policy.routes != nil {
@@ -94,5 +115,13 @@ func TestSuspendStopsAnArmedCoreAndStartsServiceIdleTimeout(t *testing.T) {
 	}
 	if remaining := session.idleRemaining(idleDelay); remaining <= 0 || remaining > idleDelay {
 		t.Fatalf("idle timeout after pause = %v, want within %v", remaining, idleDelay)
+	}
+}
+
+func TestWatchRetryBound(t *testing.T) {
+	for i := range 6 {
+		if (WatchRetry(i) != nil) != (i < 4) {
+			t.Fatal(i)
+		}
 	}
 }

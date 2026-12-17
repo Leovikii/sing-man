@@ -2,16 +2,18 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strings"
 	"time"
 	"unicode"
 
+	"github.com/Leovikii/sing-man/internal/change"
 	"github.com/Leovikii/sing-man/internal/manager"
 	"github.com/rivo/uniseg"
 )
 
-var tuiTabs = [...]string{"Kernel", "Configuration", "WebUI", "System"}
+var tuiTabs = [...]string{"Kernel", "Configuration", "WebUI", "App", "Logs"}
 
 type tuiCell struct {
 	label   string
@@ -34,14 +36,15 @@ type tuiHit struct {
 }
 
 type tuiResult struct {
-	title     string
-	lines     []string
-	snapshot  *tuiSnapshot
-	form      *tuiModal
-	draftBind string
-	update    string
-	exit      bool
-	err       error
+	title    string
+	lines    []string
+	snapshot *tuiSnapshot
+	form     *tuiModal
+
+	preferences bool
+	update      string
+	exit        bool
+	err         error
 }
 
 type tuiLog chan string
@@ -55,25 +58,32 @@ func (l tuiLog) Write(p []byte) (int, error) {
 }
 
 type tui struct {
-	ctx                context.Context
-	cancel             context.CancelFunc
-	state              tuiSnapshot
-	results            chan tuiResult
-	logs               tuiLog
-	snapshots          chan tuiSnapshot
-	readSnapshot       func(context.Context) tuiSnapshot
-	readPending        bool
-	refreshAfter       time.Time
-	refreshAgain       bool
-	hasState           bool
-	tabTouched         bool
-	busy, quit         bool
-	quitWhenReady      bool
-	dirty              bool
-	tab, row, col      int
-	scroll, height     int
-	profile            string
-	draftBind          string
+	ctx          context.Context
+	cancel       context.CancelFunc
+	state        tuiSnapshot
+	results      chan tuiResult
+	logs         tuiLog
+	snapshots    chan tuiSnapshot
+	readSnapshot func(context.Context) tuiSnapshot
+	readPending  bool
+	events       <-chan string
+	refreshAfter time.Time
+	refreshAgain bool
+	hasState     bool
+
+	busy, quit     bool
+	quitWhenReady  bool
+	dirty          bool
+	tab, row, col  int
+	scroll, height int
+	lastFrame      string
+	logPage        tuiModal
+
+	profile                                 string
+	profileIndex, profileStart, profilePage int
+	nextProfileTime                         time.Time
+	profileTimes                            []profileStamp
+
 	feedback           string
 	feedbackErr        bool
 	activity           string
@@ -109,8 +119,9 @@ func (s *tui) refresh() {
 		return
 	}
 	s.readPending = true
+	logs := s.tab == 4
 	go func() {
-		state := s.captureSnapshot()
+		state := s.captureSnapshot(logs)
 		select {
 		case s.snapshots <- state:
 		case <-s.ctx.Done():
@@ -118,10 +129,22 @@ func (s *tui) refresh() {
 	}()
 }
 
-func (s *tui) captureSnapshot() tuiSnapshot {
+func (s *tui) captureSnapshot(logs bool) (snapshot tuiSnapshot) {
+	defer func() {
+		if recover() != nil {
+			snapshot.err = errors.New("Could not read status")
+		}
+	}()
 	ctx, cancel := context.WithTimeout(s.ctx, 3*time.Second)
 	defer cancel()
-	return s.readSnapshot(ctx)
+	snapshot = s.readSnapshot(ctx)
+	if logs {
+		snapshot.lines = manager.Logs(ctx)
+		if snapshot.lines == nil {
+			snapshot.lines = []string{}
+		}
+	}
+	return snapshot
 }
 
 func (s *tui) applySnapshot(snapshot tuiSnapshot) {
@@ -129,27 +152,31 @@ func (s *tui) applySnapshot(snapshot tuiSnapshot) {
 	if snapshot.preferences.Theme == "" {
 		snapshot.preferences = previous.preferences
 	}
-	if !hadState && !snapshot.initialized && !s.tabTouched {
-		s.selectTab(2)
-	}
 	s.state, s.hasState = snapshot, true
+	if snapshot.lines != nil {
+		p := &s.logPage
+		if p.scroll+max(1, s.height-2) >= len(p.lines) {
+			p.scroll = len(snapshot.lines)
+		}
+		p.lines, p.title, p.pager, p.maxLineWidth = snapshot.lines, "Logs", true, 0
+	}
 	if hadState && !s.quitWhenReady {
 		s.reportUpdate("core", "sing-box", previous.coreUpdate, snapshot.coreUpdate)
 		s.reportUpdate("app", "Sing Man", previous.appUpdate, snapshot.appUpdate)
 	}
-	if snapshot.initialized {
-		s.draftBind = ""
-	}
-	if s.selectedProfile().id == "" {
+	if s.selectedProfile().ID == "" {
 		s.profile = snapshot.active
-		if s.selectedProfile().id == "" && len(snapshot.profiles) != 0 {
-			s.profile = snapshot.profiles[0].id
+		if s.selectedProfile().ID == "" && len(snapshot.profiles) != 0 {
+			s.profile = snapshot.profiles[0].ID
 		}
 	}
 	if s.tab == 1 && (!hadState || s.profile != "" && len(previous.profiles) != len(snapshot.profiles)) {
 		s.focusProfile()
 	}
 	wait := 5 * time.Second
+	if s.events != nil && s.tab != 4 && snapshot.err == nil {
+		wait = 60 * time.Second
+	}
 	if s.busy || snapshot.appUpdate.State == "updating" || snapshot.coreUpdate.State == "updating" {
 		wait = time.Second
 	}
@@ -157,7 +184,7 @@ func (s *tui) applySnapshot(snapshot tuiSnapshot) {
 }
 
 func (s *tui) collect() bool {
-	changed := false
+	changed, preferences := false, false
 	select {
 	case detail := <-s.logs:
 		if detail != "" && !s.busy && !s.feedbackErr {
@@ -174,27 +201,30 @@ func (s *tui) collect() bool {
 			break
 		}
 		s.applySnapshot(snapshot)
-		changed = true
+		changed = s.modal == nil || !s.modal.pager
 	default:
 	}
 	select {
 	case result := <-s.results:
 		s.busy = false
-		s.feedback, s.feedbackErr = "Operation completed", false
+		s.feedback, s.feedbackErr = "", false
 		if result.err != nil {
 			if result.form == nil {
-				s.feedback, s.feedbackErr = result.err.Error(), true
+				s.feedback, s.feedbackErr = s.text(result.err.Error()), true
 			} else {
 				s.feedback = ""
 			}
 		} else if result.update != "" {
 			s.feedback = "Update requested"
-		} else if result.title != "" {
+		} else if result.title != "" || result.lines != nil {
 			s.modal = &tuiModal{title: result.title, lines: result.lines, pager: true}
 		}
 		s.quit = s.quitWhenReady || result.exit && result.err == nil
 		s.refreshAgain = s.readPending
-		s.refreshAfter = time.Time{}
+		preferences = result.preferences
+		if !preferences || s.readPending {
+			s.refreshAfter = time.Time{}
+		}
 		if result.snapshot != nil {
 			s.applySnapshot(*result.snapshot)
 			// A short job may have completed in a periodic snapshot before the launcher returned.
@@ -205,8 +235,8 @@ func (s *tui) collect() bool {
 				s.reportUpdate("app", "Sing Man", manager.UpdateProgress{}, s.state.appUpdate)
 			}
 		}
-		if result.draftBind != "" && !s.state.initialized {
-			s.draftBind = result.draftBind
+		if result.form == nil && s.modal != nil && s.modal.pending {
+			s.modal.pending = false
 		}
 		if result.form != nil && s.modal == result.form {
 			if result.err == nil {
@@ -218,10 +248,38 @@ func (s *tui) collect() bool {
 		changed = true
 	default:
 	}
+	// Leave invalidations queued until older command and snapshot results have been applied.
+	if !s.busy && !s.readPending {
+		state := false
+		for range cap(s.events) {
+			select {
+			case kind, ok := <-s.events:
+				if !ok {
+					s.events = nil
+				}
+				if kind == change.Preferences {
+					preferences = true
+				} else {
+					state = true
+				}
+			default:
+			}
+		}
+		if state {
+			s.refreshAfter = time.Time{}
+		} else if preferences {
+			if value, err := readPreferences(); err == nil {
+				s.state.preferences = value
+				changed = true
+			} else {
+				s.refreshAfter = time.Time{}
+			}
+		}
+	}
 	if !s.quit && !s.readPending && !time.Now().Before(s.refreshAfter) {
 		s.refresh()
 	}
-	return changed
+	return changed || !s.nextProfileTime.IsZero() && !time.Now().Before(s.nextProfileTime)
 }
 
 func (s *tui) reportUpdate(target, name string, before, after manager.UpdateProgress) {
@@ -232,7 +290,11 @@ func (s *tui) reportUpdate(target, name string, before, after manager.UpdateProg
 	case "installError":
 		s.feedback, s.feedbackErr = name+": "+after.Error, true
 	case "success", "latest":
-		s.feedback, s.feedbackErr = "✓ "+s.updateLine(target, name), false
+		if target == "app" && s.tab != 3 || target == "core" && s.tab != 0 {
+			s.feedback, s.feedbackErr = "✓ "+s.updateLine(target, name), false
+		} else {
+			s.feedback, s.feedbackErr = "", false
+		}
 	}
 }
 
@@ -247,12 +309,21 @@ func (s *tui) task(activity string, run func(context.Context) tuiResult) {
 	s.activity = activity
 	s.feedback, s.feedbackErr = "", false
 	s.spinnerFrame = 0
-	s.refreshAfter = time.Now()
-	s.nextSpinner = s.refreshAfter.Add(tuiSpinnerInterval)
+	s.nextSpinner = time.Now().Add(tuiSpinnerInterval)
+	if next := time.Now().Add(time.Second); s.refreshAfter.After(next) {
+		s.refreshAfter = next
+	}
 	go func() {
-		result := run(s.ctx)
-		if result.err == nil && !result.exit && s.ctx.Err() == nil {
-			snapshot := s.captureSnapshot()
+		result := func() (r tuiResult) {
+			defer func() {
+				if recover() != nil {
+					r.err = errors.New("Operation failed")
+				}
+			}()
+			return run(s.ctx)
+		}()
+		if result.err == nil && !result.preferences && !result.exit && s.ctx.Err() == nil {
+			snapshot := s.captureSnapshot(false)
 			result.snapshot = &snapshot
 		}
 		select {
@@ -268,21 +339,21 @@ func (s *tui) execute(activity string, action func(context.Context) error) {
 
 func (s *tui) selectTab(index int) {
 	s.tab, s.row, s.col, s.scroll = index, 0, 0, 0
-	s.tabTouched = true
+
+	if index == 4 {
+		s.refreshAfter = time.Time{}
+		if s.readPending {
+			s.refreshAgain = true
+		}
+	}
 	if index == 1 {
 		s.focusProfile()
 	}
 }
 
 func (s *tui) focusProfile() {
-	if s.profile == "" {
-		return
-	}
-	for i, row := range s.configurationRows() {
-		if len(row.cells) == 1 && row.cells[0].profile == s.profile {
-			s.row, s.col = i, 0
-			return
-		}
+	if s.selectedProfile().ID != "" {
+		s.row, s.col = 1, 0
 	}
 }
 
@@ -305,12 +376,10 @@ func (s *tui) activeRows() []tuiRow {
 func (s *tui) clampFocus(rows []tuiRow) {
 	s.row = min(s.row, len(rows)-1)
 	if len(rows[s.row].cells) == 0 {
-		profile := s.profile
 		s.moveRow(rows, 1)
 		if len(rows[s.row].cells) == 0 {
 			s.moveRow(rows, -1)
 		}
-		s.profile = profile
 	}
 	s.col = min(s.col, max(0, len(rows[s.row].cells)-1))
 }
@@ -320,21 +389,18 @@ func (s *tui) moveRow(rows []tuiRow, direction int) {
 		if len(rows[next].cells) != 0 {
 			s.row = next
 			s.col = min(s.col, len(rows[next].cells)-1)
-			if id := rows[next].cells[s.col].profile; id != "" {
-				s.profile = id
-			}
 			return
 		}
 	}
 }
 
-func (s *tui) activate(cell tuiCell, click bool) {
-	if s.busy && cell.profile == "" {
+func (s *tui) activate(cell tuiCell) {
+	if s.busy {
 		return
 	}
 	if cell.action != nil {
 		cell.action()
-	} else if click && cell.turn != nil {
+	} else if cell.turn != nil {
 		cell.turn(1)
 	}
 }
@@ -381,16 +447,58 @@ func (s *tui) handle(event tuiInput) {
 			}
 			s.quit = true
 			return
-		case "1", "2", "3", "4":
+		case "s", "r":
+			kind := "toggle"
+			if event.text == "r" {
+				kind = "restart"
+			}
+			s.activate(s.serviceButton(kind))
+			return
+		case "1", "2", "3", "4", "5":
 			s.selectTab(int(event.text[0] - '1'))
 			return
 		case " ", "j", "k":
 			event.key = map[string]string{" ": "enter", "j": "down", "k": "up"}[event.text]
 		}
 	}
+	if s.tab == 4 {
+		s.logPage.scrollPage(event, s.width, s.height)
+		return
+	}
 	rows := s.activeRows()
 	s.clampFocus(rows)
 	cells := rows[s.row].cells
+	if s.tab == 1 && len(s.state.profiles) > 0 {
+		if s.row == 2 && (event.key == "escape" || event.key == "left" && s.col == 0 || event.key == "up") {
+			s.focusProfile()
+			return
+		}
+		if s.row == 1 {
+			step := 0
+			switch event.key {
+			case "right":
+				s.row, s.col = 2, 0
+				return
+			case "up", "wheelup":
+				step = -1
+			case "down", "wheeldown":
+				step = 1
+			case "pageup":
+				step = -max(1, s.profilePage)
+			case "pagedown":
+				step = max(1, s.profilePage)
+			}
+			if step != 0 {
+				i := max(0, min(len(s.state.profiles)-1, s.profileIndex+step))
+				if i == s.profileIndex && event.key == "down" {
+					s.row, s.col = 2, 0
+					return
+				}
+				s.profileIndex, s.profile = i, s.state.profiles[i].ID
+				return
+			}
+		}
+	}
 	switch event.key {
 	case "up", "wheelup":
 		s.moveRow(rows, -1)
@@ -421,7 +529,7 @@ func (s *tui) handle(event tuiInput) {
 		}
 	case "enter":
 		if len(cells) != 0 {
-			s.activate(cells[s.col], false)
+			s.activate(cells[s.col])
 		}
 	}
 }

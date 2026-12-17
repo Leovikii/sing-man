@@ -24,6 +24,7 @@ import (
 
 const releaseRepository = "https://github.com/Leovikii/sing-man/releases/download/"
 const releaseAPI = "https://api.github.com/repos/Leovikii/sing-man/releases"
+const NoStableRelease = "No stable release available"
 const releaseMetadata = "https://raw.githubusercontent.com/Leovikii/sing-man/release-metadata/releases/"
 
 var archRE = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
@@ -32,6 +33,7 @@ type Target struct {
 	Arch, BaseAsset, Extension string
 	PublicKey, ExtraCA         []byte
 	Source                     *string
+	Accelerate                 bool
 	Preview                    bool
 }
 
@@ -144,6 +146,9 @@ func releaseRead(ctx context.Context, client *http.Client, address string, limit
 		return err
 	}
 	defer response.Body.Close()
+	if response.StatusCode == http.StatusNotFound && (address == releaseAPI+"/latest" || address == configuration.ReleaseURL(releaseAPI+"/latest", true)) {
+		return errors.New(NoStableRelease)
+	}
 	if response.StatusCode != http.StatusOK {
 		return fmt.Errorf("release download returned HTTP %d", response.StatusCode)
 	}
@@ -203,7 +208,7 @@ func selectRelease(releases []releaseCandidate, preview bool) releaseCandidate {
 	return best
 }
 
-func releaseBase(ctx context.Context, client *http.Client, expected string, source *string, preview bool) (string, string, error) {
+func releaseBase(ctx context.Context, client *http.Client, expected string, source *string, preview, accelerate bool) (string, string, error) {
 	if source != nil {
 		if !validUpdateSource(*source) {
 			return "", "", errors.New("invalid release source")
@@ -220,7 +225,7 @@ func releaseBase(ctx context.Context, client *http.Client, expected string, sour
 	var data strings.Builder
 	lookup, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
-	if err := releaseRead(lookup, client, endpoint, 2<<20, &data); err != nil {
+	if err := releaseRead(lookup, client, configuration.ReleaseURL(endpoint, accelerate), 2<<20, &data); err != nil {
 		return "", "", err
 	}
 	var releases []releaseCandidate
@@ -261,7 +266,8 @@ func Fetch(ctx context.Context, target Target, current, expected, directory stri
 		return Release{}, err
 	}
 	defer client.CloseIdleConnections()
-	base, notes, err := releaseBase(ctx, client, expected, target.Source, target.Preview)
+	accelerate := target.Accelerate && target.Source == nil && len(target.ExtraCA) == 0
+	base, notes, err := releaseBase(ctx, client, expected, target.Source, target.Preview, accelerate)
 	if err != nil {
 		return Release{}, err
 	}
@@ -269,9 +275,11 @@ func Fetch(ctx context.Context, target Target, current, expected, directory stri
 	name := filepath.Join(directory, "release.manifest")
 	metadata := base
 	tag := ""
-	if path, ok := strings.CutPrefix(base, releaseRepository); ok {
+	if target.Source == nil {
+		path := strings.TrimPrefix(base, releaseRepository)
 		tag = strings.TrimSuffix(path, "/")
-		metadata = releaseMetadata + path
+		metadata = configuration.ReleaseURL(releaseMetadata+path, accelerate)
+		base = configuration.ReleaseURL(base, accelerate)
 	}
 	if err := releaseDownload(ctx, client, metadata+asset, name, 4096, nil); err != nil {
 		return Release{}, err

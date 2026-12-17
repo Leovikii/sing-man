@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"unsafe"
 
+	"github.com/Leovikii/sing-man/internal/winservice"
 	"golang.org/x/sys/windows"
 )
 
@@ -23,9 +24,6 @@ func watchSessionEnd(restore, suspend, resume func()) (func(), error) {
 		wmClose           = 0x0010
 		wmDestroy         = 0x0002
 		wmPowerBroadcast  = 0x0218
-		apmSuspend        = 4
-		resumeSuspend     = 7
-		resumeAutomatic   = 18
 	)
 	user := windows.NewLazySystemDLL("user32.dll")
 	setPriority := windows.NewLazySystemDLL("kernel32.dll").NewProc("SetProcessShutdownParameters")
@@ -44,11 +42,11 @@ func watchSessionEnd(restore, suspend, resume func()) (func(), error) {
 			}
 			return 0
 		case wmPowerBroadcast:
-			if suspend != nil && wparam == apmSuspend {
+			if suspend != nil && wparam == winservice.PowerSuspend {
 				suspend()
 				return 1
 			}
-			if resume != nil && (wparam == resumeAutomatic || wparam == resumeSuspend) {
+			if resume != nil && (wparam == winservice.PowerResumeAutomatic || wparam == winservice.PowerResumeSuspend) {
 				resume()
 				return 1
 			}

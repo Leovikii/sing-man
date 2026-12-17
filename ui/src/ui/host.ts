@@ -3,7 +3,18 @@ import type { ConfigurationPreview, Mode, Operation, PreferenceStore, SettingsMo
 import type { UpdateState } from './UpdateAction'
 
 export type HostMessage = { key: UiMessage } | { text: string }
-export interface HostProfile { id: string; name: string; address?: string; local?: boolean }
+export interface HostProfile {
+  id: string
+  name: string
+  source: 'local' | 'subscription' | 'nodes'
+  address?: string
+  updatedAt?: string
+  nodeCount?: number
+  skippedCount?: number
+  used?: number
+  total?: number
+  expire?: number
+}
 export interface HostLog { sequence?: number; time: string; level: 'INFO' | 'WARN' | 'ERROR'; message: HostMessage }
 export interface HostNotice { message: HostMessage; intent: 'success' | 'error' }
 export interface LoopbackApp { sid: string; name: string; packageName: string; exempt: boolean }
@@ -22,7 +33,6 @@ export interface HostUpdate {
   progress?: number
   notes?: string
   error?: string
-  direct?: boolean
   preview?: boolean
 }
 
@@ -39,6 +49,7 @@ export function hostMessage(message: HostMessage, text: UiText) {
 }
 
 export interface HostSnapshot {
+  revision?: number
   status: Status
   mode: Mode | null
   profiles: readonly HostProfile[]
@@ -54,6 +65,7 @@ export interface HostSnapshot {
   canRemoveCore?: boolean
   coreRemovalPending?: boolean
   ipv6Override?: boolean
+  directories?: { data: string; work?: string }
   externalConfigurationEdit?: boolean
   modeControl?: ModeControl
   portOverride?: boolean
@@ -72,13 +84,14 @@ export type HostCommand = Operation
   | { kind: 'setConfigOverrides'; value: 'on' | 'off' }
   | { kind: 'setLogLevel'; value: string }
   | { kind: 'setUpdatePreview'; target: UpdateTarget; corePreview: boolean }
-  | { kind: 'setCoreDirect'; coreDirect: boolean }
+  | { kind: 'setAccelerate'; accelerate: boolean }
+  | { kind: 'cleanDirectory'; target: 'work' }
   | { kind: 'removeCore' }
-  | { kind: 'checkUpdate'; target: UpdateTarget; background?: boolean; coreDirect?: boolean; corePreview?: boolean }
-  | { kind: 'installUpdate'; target: UpdateTarget; expectedVersion?: string; coreDirect?: boolean; corePreview?: boolean }
+  | { kind: 'checkUpdate'; target: UpdateTarget; background?: boolean; corePreview?: boolean }
+  | { kind: 'installUpdate'; target: UpdateTarget; expectedVersion?: string; corePreview?: boolean }
   | ProfileCommand
 
-export type ProfileCommand = { kind: 'saveProfile'; id: string | null; name: string; address: string; requestId?: string; content?: string }
+export type ProfileCommand = { kind: 'saveProfile'; previewDigest?: string; source: HostProfile['source']; id: string | null; name: string; address: string; requestId?: string; expectedRevision?: string; content?: string }
   | { kind: 'removeProfile'; id: string }
 
 export interface FrontendHost {
@@ -86,11 +99,13 @@ export interface FrontendHost {
   modeControl?: ModeControl
   platform: string
   appVersion: string
-  acceptsLocalProfile?: boolean
   read(signal: AbortSignal): Promise<HostSnapshot>
   execute(command: HostCommand, signal: AbortSignal): Promise<HostSnapshot>
-  readConfiguration(profileId: string | null, signal: AbortSignal): Promise<ConfigurationPreview | null>
-  subscribe?(invalidate: () => void): () => void
+  previewDraft(input: { source: HostProfile['source']; address: string; content?: string }, signal: AbortSignal): Promise<{ content?: string; digest?: string; error?: string }>
+  readConfiguration(profileId: string, signal: AbortSignal, preview?: boolean): Promise<ConfigurationPreview | null>
+  subscribe?(invalidate: (revision?: number) => void, schedule: () => void): () => void
+  pollDelay?(): number
+  refreshPreferences?(): void
   acknowledgeTrayNotice?(id: number): Promise<void>
   connectDashboard?(path: string): Promise<string>
   signOut?(): Promise<void>
@@ -103,6 +118,8 @@ export interface FrontendHost {
     minimize(): Promise<void>
     close(): Promise<void>
     onNativeClose?(listener: () => void): () => void
+    onQuitRequest?(listener: () => void): () => void
+    hideEditor?(): Promise<void>
     onCloseRequest?(listener: () => void): () => void
     resolveClose?(quit: boolean): Promise<void>
   }
@@ -116,9 +133,23 @@ export class HostError extends Error {
   }
 }
 
+export function profileFailure(reason: string) {
+  if (['Invalid configuration', 'Enter an HTTPS address', 'Could not download configuration', 'No usable nodes'].includes(reason)) return reason
+  if (reason.includes("preview changed")) return 'Preview changed. Preview again.'
+  if (/install sing-box|sing-box is unavailable/.test(reason)) return 'Install sing-box first'
+  if (/configuration check failed|rejected the configuration|not a supported JSON|not a JSON object|configurationInvalid/.test(reason)) return 'Invalid configuration'
+  if (/configuration file is missing|original configuration unavailable/.test(reason)) return 'Could not read configuration'
+  if (/no usable nodes/.test(reason)) return 'No usable nodes'
+  if (/changed outside|modified outside|changed while/.test(reason)) return 'Configuration changed on the device'
+  if (/profile not found/.test(reason)) return 'Profile no longer exists'
+  if (/download the (configuration|subscription)|did not return a configuration/.test(reason)) return 'Could not download configuration'
+}
+
 export function configAddress(value: string) {
   try {
-    const address = new URL(value.trim())
+    const raw = value.trim()
+    if (!/^https:\/\/[^/?#]/i.test(raw) || /[\\#\r\n\t]/.test(raw) || new Blob([raw]).size > 4096) return null
+    const address = new URL(raw)
     if (address.protocol === 'https:' && !address.username && !address.password) return address
   } catch {
     return null

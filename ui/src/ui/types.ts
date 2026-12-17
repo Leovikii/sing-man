@@ -11,13 +11,14 @@ export interface AppearancePreferences {
 }
 export interface PreferenceStore {
   read(): Promise<AppearancePreferences>
-  save(preferences: AppearancePreferences): Promise<void>
+  save(preferences: AppearancePreferences, change: Partial<AppearancePreferences>): Promise<void | AppearancePreferences>
+  subscribe?(refresh: () => void): () => void
 }
 export const defaultPreferences = preferencesDefaults as AppearancePreferences
 export type ConnectionMode = 'proxy' | 'tun' | 'mixed'
 export type PortMode = 'config' | 'common' | 'all'
 export type Mode = ConnectionMode | PortMode
-export type Status = 'loading' | 'standby' | 'stopped' | 'running' | 'error' | 'unavailable' | 'coreMissing' | 'configMissing' | 'recovering' | 'recoveryFailed' | 'kernelServiceUnavailable' | 'detecting' | 'networkUnverified' | 'networkTimeout'
+export type Status = 'loading' | 'standby' | 'stopped' | 'running' | 'error' | 'coreExited' | 'unavailable' | 'coreMissing' | 'configMissing' | 'recovering' | 'recoveryFailed' | 'kernelServiceUnavailable' | 'detecting' | 'networkUnverified' | 'networkTimeout'
 
 export type Operation =
   | { kind: 'start' | 'stop' | 'restart' | 'retry' | 'dashboard' }
@@ -25,12 +26,12 @@ export type Operation =
   | { kind: 'mode'; value: Mode }
 
 export interface ConfigurationPreview {
-  filename: string
+  revision?: string
   content: string
-  sample?: boolean
 }
 
 export interface SettingsModel {
+  accelerate?: boolean
   autostart?: boolean
   startupDelay?: boolean
   autoConnect?: 'smart' | 'always' | 'off'

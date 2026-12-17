@@ -24,10 +24,7 @@ type connectionProbe struct {
 	body   string
 }
 
-func smartConnection(ctx context.Context) string {
-	if winservice.HasCaptivePortal() {
-		return "networkUnverified"
-	}
+func smartConnection(ctx context.Context, current func() bool) string {
 	// Transport may finish a dial after the originating request is canceled.
 	dialer := &net.Dialer{Timeout: connectBudget}
 	transport := &http.Transport{DialContext: dialer.DialContext, TLSHandshakeTimeout: directBudget}
@@ -39,7 +36,27 @@ func smartConnection(ctx context.Context) string {
 		{"http://www.msftconnecttest.com/connecttest.txt", http.StatusOK, "Microsoft Connect Test"},
 		{"https://www.apple.com/library/test/success.html", http.StatusOK, "<body>success</body>"},
 	}
-	return detectConnection(ctx, client, probes)
+	return retrySmartProbe(ctx, 3*time.Second, current, winservice.HasCaptivePortal, func() string { return detectConnection(ctx, client, probes) })
+}
+
+// DNS and upstream connectivity can settle after the last route notification.
+func retrySmartProbe(ctx context.Context, delay time.Duration, current, portal func() bool, probe func() string) string {
+	if portal() {
+		return "networkUnverified"
+	}
+	decision := probe()
+	if decision != "networkUnverified" && decision != "networkTimeout" || !current() {
+		return decision
+	}
+	select {
+	case <-ctx.Done():
+		return decision
+	case <-time.After(delay):
+	}
+	if !current() || portal() {
+		return "networkUnverified"
+	}
+	return probe()
 }
 
 // GotConn alone is too late for HTTPS: the TLS handshake can still be in progress.

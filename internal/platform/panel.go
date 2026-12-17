@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/Leovikii/sing-man/internal/platform/openwrt"
 )
@@ -72,6 +73,30 @@ func panelProcessState(ctx context.Context, unit string) (string, error) {
 	return "stopped", nil
 }
 
+// procd returns from stop before the terminating instance disappears.
+// Starting immediately can mistake that PID for an already running service.
+func waitPanelStop(ctx context.Context, state func(context.Context, string) (int, bool, error)) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	for _, unit := range []string{panelUnit, workerUnit} {
+		for {
+			pid, _, err := state(ctx, unit)
+			if err != nil {
+				return err
+			}
+			if pid == 0 {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return fmt.Errorf("waiting for %s to stop: %w", unit, ctx.Err())
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
+	}
+	return nil
+}
+
 func PanelAction(ctx context.Context, action string) error {
 	switch action {
 	case "start", "stop", "restart", "enable", "disable":
@@ -87,6 +112,9 @@ func PanelAction(ctx context.Context, action string) error {
 	}
 	if action == "restart" {
 		if err := PanelAction(ctx, "stop"); err != nil {
+			return err
+		}
+		if err := waitPanelStop(ctx, openwrt.ServiceState); err != nil {
 			return err
 		}
 		return PanelAction(ctx, "start")

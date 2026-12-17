@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/Leovikii/sing-man/internal/configuration"
 	"github.com/Leovikii/sing-man/internal/dashboard"
 	"github.com/Leovikii/sing-man/internal/winservice"
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -28,6 +30,65 @@ func TestLatestIgnoresReleaseNotes(t *testing.T) {
 	b.setUpdate("core", "latest", "1.0.0", "release notes", 0)
 	if b.updates["core"]["error"] != nil || b.updates["core"]["notes"] != nil {
 		t.Fatal(b.updates)
+	}
+}
+
+func TestInterruptedCoreAndFailedStart(t *testing.T) {
+	b, err := newBackend(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.cancel()
+	b.serviceUnavailable = false
+	b.coreVersion = "test"
+	b.state.AutoConnect = "off"
+	b.state.Active = newID()
+	b.state.Profiles = []Profile{{ID: b.state.Active}}
+	check := func(want string) {
+		t.Helper()
+		if got := b.Snapshot()["status"]; got != want {
+			t.Fatalf("status = %v, want %s", got, want)
+		}
+	}
+	for _, disconnected := range []bool{false, true} {
+		b.service = new(winservice.Client)
+		b.setCore(&coreProcess{exited: make(chan struct{})})
+		check("running")
+		b.serviceExited(b.service, b.core, disconnected)
+		check("coreExited")
+		if err := b.coreAction(t.Context(), "start"); err == nil {
+			t.Fatal("started with a missing profile file")
+		}
+		check("error")
+	}
+	b.setCore(nil)
+	check("stopped")
+}
+
+func TestTrayUpdatesOnlyForVisibleChanges(t *testing.T) {
+	b, err := newBackend(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.cancel()
+	refreshes := 0
+	b.refreshTray = func() { refreshes++ }
+	for _, mode := range []string{"proxy", "proxy", "tun"} {
+		b.setCore(&coreProcess{mode: mode, exited: make(chan struct{})})
+	}
+	b.setCore(nil)
+	b.setCore(nil)
+	if refreshes != 3 {
+		t.Fatalf("core refreshes = %d", refreshes)
+	}
+	prefs := b.Preferences()
+	prefs.Theme = "dark"
+	if err := b.SetPreferences(prefs); err != nil || refreshes != 3 {
+		t.Fatalf("theme refreshes = %d, err = %v", refreshes, err)
+	}
+	prefs.Language = "en"
+	if err := b.SetPreferences(prefs); err != nil || refreshes != 4 {
+		t.Fatalf("language refreshes = %d, err = %v", refreshes, err)
 	}
 }
 
@@ -73,7 +134,7 @@ func TestManagedDashboardStartupBackoff(t *testing.T) {
 	if delay, expired := startup.next(now.Add(30*time.Second), false, false); delay != 0 || !expired {
 		t.Fatal("ordinary startup did not retain its 30-second deadline")
 	}
-	if delay, expired := startup.next(now, false, true); delay != time.Minute || expired {
+	if delay, expired := startup.next(now, false, true); delay != 3*time.Minute || expired {
 		t.Fatal("ready dashboard did not switch to the steady interval")
 	}
 }
@@ -82,18 +143,17 @@ func TestDownloadProgressNotifiesWindowsHost(t *testing.T) {
 	for _, target := range []string{"core", "app"} {
 		t.Run(target, func(t *testing.T) {
 			b := Backend{updates: make(map[string]map[string]any)}
-			var reported []int
-			b.refreshTray = func() { reported = append(reported, b.updates[target]["progress"].(int)) }
+			b.refreshTray = func() { t.Fatal("download refreshed tray") }
 			progress := b.downloadReporter(target, "1.2.3", 100)
 			progress.Write(make([]byte, 10))
 			progress.Write(make([]byte, 10))
 			progress.Write(make([]byte, 80))
-			if !slices.Equal(reported, []int{10, 99}) {
-				t.Fatalf("download notifications = %v", reported)
+			if b.revision.Load() != 2 || b.updates[target]["progress"] != 99 {
+				t.Fatalf("download notifications = %v", b.revision.Load())
 			}
 			b.setUpdate(target, "updating", "1.2.3", "", 100)
-			if !slices.Equal(reported, []int{10, 99, 100}) {
-				t.Fatalf("notifications with installation stage = %v", reported)
+			if b.revision.Load() != 3 || b.updates[target]["progress"] != 100 {
+				t.Fatalf("notifications with installation stage = %v", b.revision.Load())
 			}
 		})
 	}
@@ -104,7 +164,10 @@ func TestUninstallRecognizesMalformedProxyBackup(t *testing.T) {
 	if err := backend.restoreProxy(); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(backend.dir, "proxy.json"), []byte(`{"owned":`), 0o600); err != nil {
+	if err := os.MkdirAll(filepath.Join(backend.dir, "runtime"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(backend.dir, "runtime/proxy.json"), []byte(`{"owned":`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := backend.restoreProxy(); !errors.Is(err, errSavedProxy) {
@@ -169,7 +232,7 @@ func TestSessionWindowRestoresProxyOnlyOnConfirmedEnd(t *testing.T) {
 	}
 	backend := Backend{dir: t.TempDir(), proxyKey: path}
 	disabled := uint32(0)
-	if err := backend.save("proxy.json", winservice.ProxyBackup{Owned: "127.0.0.1:7890", Enabled: &disabled}); err != nil {
+	if err := backend.save("runtime/proxy.json", winservice.ProxyBackup{Owned: "127.0.0.1:7890", Enabled: &disabled}); err != nil {
 		t.Fatal(err)
 	}
 	ended := make(chan error, 1)
@@ -227,7 +290,7 @@ func TestSessionWindowRestoresProxyOnlyOnConfirmedEnd(t *testing.T) {
 	if _, _, err := key.GetStringValue("ProxyServer"); !errors.Is(err, registry.ErrNotExist) {
 		t.Fatalf("ProxyServer was not removed: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(backend.dir, "proxy.json")); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(backend.dir, "runtime/proxy.json")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("proxy backup was not removed: %v", err)
 	}
 }
@@ -244,6 +307,11 @@ func TestCoreActionPreservesProxyRecoveryFailure(t *testing.T) {
 func TestImportedProfileDefaultsPreserveExistingOverrides(t *testing.T) {
 	backend := Backend{dir: t.TempDir()}
 	backend.state.Overrides = true
+	backend.coreVersion = "fixture"
+	backend.checkConfig = func(context.Context, []byte) error { return nil }
+	if err := os.Mkdir(filepath.Join(backend.dir, "runtime"), 0700); err != nil {
+		t.Fatal(err)
+	}
 	const raw = `{"inbounds":[{"type":"mixed","listen":"127.0.0.1","listen_port":7890}],"outbounds":[{"type":"direct"}]}`
 	if err := backend.configure(context.Background(), Command{Kind: "saveProfile", Name: "Imported", Content: raw}); err != nil {
 		t.Fatal(err)
@@ -252,6 +320,12 @@ func TestImportedProfileDefaultsPreserveExistingOverrides(t *testing.T) {
 	if !profile.Inbound || profile.NoIPv6 || profile.AllPorts {
 		t.Fatalf("unexpected new profile overrides: %+v", *profile)
 	}
+	rejected := errors.New("invalid with current core")
+	backend.checkConfig = func(context.Context, []byte) error { return rejected }
+	if err := backend.configure(t.Context(), Command{Kind: "saveProfile", ID: profile.ID, Name: "Imported", Content: raw}); !errors.Is(err, rejected) {
+		t.Fatal("skipped revalidation", err)
+	}
+	backend.checkConfig = func(context.Context, []byte) error { return nil }
 	profile.Inbound, profile.NoIPv6 = false, true
 	if err := backend.configure(context.Background(), Command{Kind: "saveProfile", ID: profile.ID, Name: "Renamed"}); err != nil {
 		t.Fatal(err)
@@ -329,7 +403,7 @@ func TestWindowIPCShowAndExit(t *testing.T) {
 	for _, event := range []struct {
 		name     string
 		response <-chan struct{}
-	}{{"show", shown}, {"exit", exited}} {
+	}{{"show", shown}, {"exit", exited}, {"show", shown}, {"exit", exited}} {
 		signalWindow(instance, event.name)
 		select {
 		case <-event.response:
@@ -439,6 +513,11 @@ func TestDesktopLocalProfile(t *testing.T) {
 	b.coreVersion = ""
 	raw := "{\n  \"inbounds\": [],\n  \"outbounds\": [{ \"type\": \"direct\" }]\n}\n"
 	input := Command{Kind: "saveProfile", Name: "Local profile", Content: raw, RequestID: "baf0f1d1-5555-4000-8000-000000000001"}
+	if err := b.configure(t.Context(), input); err == nil {
+		t.Fatal("saved without a core")
+	}
+	b.coreVersion = "fixture"
+	b.checkConfig = func(context.Context, []byte) error { return nil }
 	for range 2 {
 		if result, err := b.Execute(input); err != nil || result["notice"] != nil {
 			t.Fatalf("save local profile: %v %v", result, err)
@@ -455,6 +534,208 @@ func TestDesktopLocalProfile(t *testing.T) {
 	candidate, err := prepareProfile(next.state.Profiles[0], false)
 	if err != nil || !bytes.Contains(candidate, []byte("sing-man-dashboard")) {
 		t.Fatalf("desktop panel was not added with optional overrides off: %s %v", candidate, err)
+	}
+}
+
+func TestDesktopInactiveProfileDoesNotReplaceRunningConfiguration(t *testing.T) {
+	b, err := newBackend(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.cancel()
+	b.coreVersion = "fixture"
+	b.checkConfig = func(context.Context, []byte) error { return nil }
+	save := Command{Kind: "saveProfile", Name: "Same", Source: "local", Content: `{"outbounds":[{"type":"direct"}]}`}
+	if err := b.configure(t.Context(), save); err != nil {
+		t.Fatal(err)
+	}
+	id := b.state.Active
+	process := &coreProcess{}
+	b.core = process
+	if err := b.configure(t.Context(), save); err != nil {
+		t.Fatal(err)
+	}
+	other := b.state.Profiles[1]
+	save.ID = other.ID
+	save.Content = `{"outbounds":[{"type":"socks","server":"example.org","server_port":1080,"domain_resolver":"local"}]}`
+	rejected := errors.New("domain resolver not found: local")
+	b.checkConfig = func(context.Context, []byte) error { return rejected }
+	if err := b.configure(t.Context(), save); !errors.Is(err, rejected) {
+		t.Fatal("inactive edit skipped validation", err)
+	}
+	got, err := configuration.ReadProfile(b.dir, other.ID)
+	if err != nil || other.Raw != nil || configuration.ProfileRevision(got) != other.ArchiveRevision || string(got) != `{"outbounds":[{"type":"direct"}]}` || b.state.Profiles[1].UpdatedAt != other.UpdatedAt {
+		t.Fatal("failed edit changed the archive", err)
+	}
+	if err := b.configure(t.Context(), Command{Kind: "removeProfile", ID: other.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if b.core != process || b.state.Active != id || len(b.state.Profiles) != 1 {
+		t.Fatal("inactive operation disrupted running configuration")
+	}
+}
+
+func TestDesktopEditorUsesOpenedFile(t *testing.T) {
+	b, err := newBackend(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(b.shutdown)
+	b.coreVersion = "fixture"
+	b.checkConfig = func(context.Context, []byte) error { return nil }
+	const raw = `{"outbounds":[{"type":"direct"}]}`
+	input := Command{Kind: "saveProfile", Name: "Local", Source: "local", Content: raw}
+	if err := b.configure(t.Context(), input); err != nil {
+		t.Fatal(err)
+	}
+	input.ID = b.state.Active
+	if preview := b.Configuration(input.ID, true); len(preview) != 1 || !strings.Contains(preview["content"], "\n") {
+		t.Fatal(preview)
+	}
+	revision := b.Configuration(input.ID, false)["revision"]
+	input.ExpectedRevision = &revision
+	path := filepath.Join(b.dir, "profiles", input.ID+".json")
+	if err := os.WriteFile(path, []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.configure(t.Context(), input); err == nil || !strings.Contains(err.Error(), "changed outside") {
+		t.Fatal("overwrote concurrent change", err)
+	}
+	opened := b.Configuration(input.ID, false)
+	if opened["content"] != "{" {
+		t.Fatal("lost external edit")
+	}
+	revision = opened["revision"]
+	if err := b.configure(t.Context(), input); err != nil {
+		t.Fatal(err)
+	}
+	if b.Configuration(input.ID, false)["content"] != raw {
+		t.Fatal("repair was not persisted")
+	}
+	const external = `{"inbounds":[{"type":"mixed","listen_port":8080}]}`
+	if err := os.WriteFile(path, []byte(external), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// The editor omits the revision for a name-only change.
+	rename := Command{Kind: "saveProfile", ID: input.ID, Name: "Only name", Source: "local"}
+	b.checkConfig = func(context.Context, []byte) error { return errors.New("unexpected validation on rename") }
+	if err := b.configure(t.Context(), rename); err != nil {
+		t.Fatal(err)
+	}
+	if b.state.Profiles[0].Name != rename.Name || b.Configuration(input.ID, false)["content"] != external {
+		t.Fatal("ordinary rename changed the file")
+	}
+	input.Name, input.Content = "Renamed", ""
+	if err := b.configure(t.Context(), input); err == nil || !strings.Contains(err.Error(), "changed outside") {
+		t.Fatal("accepted stale rename", err)
+	}
+	revision = b.Configuration(input.ID, false)["revision"]
+	process := &coreProcess{}
+	b.core = process
+	if err := b.configure(t.Context(), input); err != nil {
+		t.Fatal(err)
+	}
+	p := b.state.Profiles[0]
+	if b.core != process || p.Name != input.Name || string(p.Raw) != raw || b.Configuration(input.ID, false)["content"] != external {
+		t.Fatal("rename changed the kernel, applied content or disk file")
+	}
+	b.core = nil
+	if err := b.coreAction(t.Context(), "start"); err == nil || !strings.Contains(err.Error(), "unexpected validation") || string(b.state.Profiles[0].Raw) != raw {
+		t.Fatal("failed validation changed the active document", err)
+	}
+	b.checkConfig = func(context.Context, []byte) error { return nil }
+	if err := b.configure(t.Context(), Command{Kind: "selectProfile", ID: input.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if p := b.state.Profiles[0]; string(p.Raw) != external || len(p.Capabilities.Modes) == 0 {
+		t.Fatal("selection did not reload the document and capabilities")
+	}
+}
+
+func TestDesktopRestoreAndInterruptedEdit(t *testing.T) {
+	dir := t.TempDir()
+	const id = "baf0f1d1-5555-4000-8000-000000000001"
+	total := int64(4096)
+	p := Profile{ID: id, Name: "Backup", Source: "subscription", Address: "https://example.org/", LogLevel: "warn", SubscriptionInfo: configuration.SubscriptionInfo{Total: &total}}
+	index := configuration.ProfileIndex{Active: id, Profiles: []Profile{p}}
+	raw := []byte(" { \"outbounds\": [] }\n")
+	if err := index.Save(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := configuration.WriteProfile(dir, id, raw); err != nil {
+		t.Fatal(err)
+	}
+	b, err := newBackend(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(b.shutdown)
+	if got, ok := b.state.active(); !ok || got.LogLevel != "warn" || !bytes.Equal(got.Raw, raw) {
+		t.Fatal("standalone backup was not loaded")
+	}
+	b.state.AppPreview = true
+	if err := b.saveDesktopSettings(b.state); err != nil {
+		t.Fatal(err)
+	}
+	prefs := b.Preferences()
+	prefs.Language = "zh-Hans"
+	if err := b.SetPreferences(prefs); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.save(profilePending, profileUndo{Index: index, ID: id, Raw: raw}); err != nil {
+		t.Fatal(err)
+	}
+	if err := configuration.WriteProfile(dir, id, []byte("{}")); err != nil {
+		t.Fatal(err)
+	}
+	if err := (configuration.ProfileIndex{}).Save(dir); err != nil {
+		t.Fatal(err)
+	}
+	next, err := newBackend(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(next.shutdown)
+	got, ok := next.state.active()
+	if !ok || got.ID != id || got.Total == nil || *got.Total != total || !bytes.Equal(got.Raw, raw) || !next.state.AppPreview || next.Preferences() != prefs {
+		t.Fatal("interrupted write lost profile or settings")
+	}
+	if _, err := os.Stat(filepath.Join(dir, profilePending)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("transaction was not cleared", err)
+	}
+}
+
+func TestDesktopRemoveDamagedProfile(t *testing.T) {
+	b, err := newBackend(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(b.shutdown)
+	b.coreVersion = "fixture"
+	b.checkConfig = func(context.Context, []byte) error { return nil }
+	for _, missing := range []bool{true, false} {
+		if err := b.configure(t.Context(), Command{Kind: "saveProfile", Name: "Local", Content: `{"outbounds":[{"type":"direct"}]}`}); err != nil {
+			t.Fatal(err)
+		}
+		id := b.state.Active
+		raw := []byte("{")
+		if missing {
+			raw = nil
+		}
+		if err := configuration.WriteProfile(b.dir, id, raw); err != nil {
+			t.Fatal(err)
+		}
+		b.coreVersion = ""
+		if err := b.configure(t.Context(), Command{Kind: "removeProfile", ID: id}); err != nil {
+			t.Fatal(err)
+		}
+		if b.state.Active != "" || len(b.state.Profiles) != 0 {
+			t.Fatal("removed profile still selected")
+		}
+		if _, err := configuration.ReadProfile(b.dir, id); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("profile file remains", err)
+		}
+		b.coreVersion = "fixture"
 	}
 }
 
@@ -661,5 +942,145 @@ func TestCorePortConflictReportsOwner(t *testing.T) {
 	err = backend.startCore(t.Context(), coreCandidate{data: data})
 	if err == nil || !strings.Contains(err.Error(), listener.Addr().String()) || !strings.Contains(err.Error(), fmt.Sprintf("PID %d", os.Getpid())) {
 		t.Fatalf("unexpected listener diagnostic: %v", err)
+	}
+}
+
+func TestPreviewDraft(t *testing.T) {
+	b := &Backend{dir: t.TempDir()}
+	if view := b.PreviewDraft(Command{Source: "local", Content: "{}"}); view["content"] != "{}" {
+		t.Fatal(view)
+	}
+	if entries, err := os.ReadDir(b.dir); err != nil || len(entries) > 0 {
+		t.Fatalf("preview wrote %v: %v", entries, err)
+	}
+}
+
+func TestStartupSettings(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{"windows":{}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	b, err := newBackend(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.cancel()
+	if b.autostart.Load() != autostartEnabled() || b.state.CloseAction != "tray" || b.state.AutoConnect != "smart" {
+		t.Fatal("startup settings")
+	}
+}
+
+func TestIdleDisconnect(t *testing.T) {
+	for _, err := range []error{io.ErrUnexpectedEOF, windows.ERROR_PIPE_NOT_CONNECTED, windows.ERROR_NO_DATA, fmt.Errorf("write: %w", windows.ERROR_BROKEN_PIPE)} {
+		if !idleDisconnect(err) {
+			t.Fatal(err)
+		}
+	}
+	for _, err := range []error{context.Canceled, context.DeadlineExceeded, windows.ERROR_ACCESS_DENIED, errors.New("unexpected EOF")} {
+		if idleDisconnect(err) {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestInactiveArchiveRevision(t *testing.T) {
+	dir := t.TempDir()
+	b, err := newBackend(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(b.shutdown)
+	b.coreVersion = "fixture"
+	b.checkConfig = func(context.Context, []byte) error { return nil }
+	save := Command{Kind: "saveProfile", Name: "Local", Source: "local", Content: `{"inbounds":[{"type":"mixed","listen_port":1080}],"outbounds":[]}`}
+	if err = b.configure(t.Context(), save); err != nil {
+		t.Fatal(err)
+	}
+	save.RequestID = "baf0f1d1-5555-4000-8000-000000000002"
+	for range 2 {
+		if err = b.configure(t.Context(), save); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = b.loadDesktop(); err != nil {
+		t.Fatal(err)
+	}
+	if len(b.state.Profiles) != 2 || b.state.Profiles[1].Raw != nil || b.state.Profiles[1].ArchiveRevision == "" {
+		t.Fatal("inactive document retained or duplicated")
+	}
+	selectOther := Command{Kind: "selectProfile", ID: save.RequestID}
+	if err = configuration.WriteProfile(dir, save.RequestID, []byte("{}")); err != nil {
+		t.Fatal(err)
+	}
+	save.ID = save.RequestID
+	if err = b.configure(t.Context(), save); err == nil || !strings.Contains(err.Error(), "changed outside") {
+		t.Fatal("overwrote external change", err)
+	}
+	if err = b.configure(t.Context(), selectOther); err == nil || b.state.Active == selectOther.ID {
+		t.Fatal("selection applied an archive incompatible with the inbound override", err)
+	}
+	external := strings.Replace(save.Content, "1080", "2080", 1)
+	if err = configuration.WriteProfile(dir, save.RequestID, []byte(external)); err != nil {
+		t.Fatal(err)
+	}
+	if err = b.configure(t.Context(), selectOther); err != nil {
+		t.Fatal(err)
+	}
+	p, ok := b.state.active()
+	if !ok || b.state.Profiles[0].Raw != nil || p.ID != save.RequestID || string(p.Raw) != external || !slices.Contains(p.Capabilities.Modes, "proxy") {
+		t.Fatal("active document was not restored")
+	}
+}
+
+func TestFirstLoginStartup(t *testing.T) {
+	b, err := newBackend(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.cancel()
+	calls := 0
+	set := func(on bool) error {
+		if !on {
+			t.Fatal("disabled")
+		}
+		calls++
+		return nil
+	}
+	if err := b.initializeStartup(set); err != nil || !b.autostart.Load() || b.state.AutoConnect != "smart" {
+		t.Fatal(err)
+	}
+	b.autostart.Store(false)
+	if err := b.initializeStartup(set); err != nil || calls != 1 || b.autostart.Load() {
+		t.Fatal("overrode user choice", err)
+	}
+}
+
+func TestDirectoryAndAccelerationCommands(t *testing.T) {
+	b, err := newBackend(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.cancel()
+	for _, target := range []string{"data", b.dir, ""} {
+		if _, err := b.Execute(Command{Kind: "cleanDirectory", Target: target}); err == nil {
+			t.Fatal("accepted", target)
+		}
+	}
+	if !b.state.Accelerate {
+		t.Fatal("disabled by default")
+	}
+	on, off := true, false
+	for _, input := range []Command{{Kind: "setAccelerate", Accelerate: &off}, {Kind: "setUpdatePreview", Target: "app", CorePreview: &on}} {
+		if _, err := b.Execute(input); err != nil {
+			t.Fatal(err)
+		}
+	}
+	next, err := newBackend(b.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.cancel()
+	if next.state.Accelerate || !next.state.AppPreview || next.state.Preview {
+		t.Fatal(next.state)
 	}
 }

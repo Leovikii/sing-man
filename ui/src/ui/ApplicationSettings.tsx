@@ -7,6 +7,8 @@ import { SettingsLayout, SettingsSwitch } from './SettingsLayout'
 import type { VersionInfo } from './UpdateAction'
 
 export function ApplicationSettings({ appearance, ...settings }: {
+  lockVersions: boolean
+  lockGeneral: boolean
   platform: string
   appVersion: VersionInfo
   coreVersion: VersionInfo

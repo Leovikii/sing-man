@@ -8,32 +8,24 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/Leovikii/sing-man/cmd/cli/packaging"
 	"github.com/Leovikii/sing-man/internal/apprelease"
 	"github.com/Leovikii/sing-man/internal/platform"
-	"github.com/Leovikii/sing-man/internal/store"
 )
 
-const trustedReleaseKey = ConfigDir + "/release.pub"
+var trustedReleaseKey = ConfigDir + "/release.pub"
 
-// A Beta installation already verified the transition package with its old key.
-// Only migrate the exact shipped pin, never a locally supplied unrelated key.
 func releaseKey(path string) ([]byte, error) {
 	saved, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	if bytes.Equal(bytes.TrimSpace(saved), bytes.TrimSpace([]byte(packaging.ReleasePublicKey))) {
-		if err := store.Replace(path, apprelease.PublicKey); err != nil {
-			return nil, err
-		}
-	} else if !bytes.Equal(bytes.TrimSpace(saved), bytes.TrimSpace(apprelease.PublicKey)) {
+	if !bytes.Equal(bytes.TrimSpace(saved), bytes.TrimSpace(apprelease.PublicKey)) {
 		return nil, errors.New("installed release key differs from the application key")
 	}
 	return apprelease.PublicKey, nil
 }
 
-func fetchRelease(ctx context.Context, current, expected, directory string) (apprelease.Release, error) {
+func fetchRelease(ctx context.Context, current, expected, directory string, options updateState) (apprelease.Release, error) {
 	arch, err := platform.Arch(ctx)
 	if err != nil {
 		return apprelease.Release{}, errors.New("unknown package architecture")
@@ -47,8 +39,8 @@ func fetchRelease(ctx context.Context, current, expected, directory string) (app
 		return apprelease.Release{}, err
 	}
 	// The installed version may be a prerelease even after switching to stable.
-	preview := readUpdate("app").Preview || (expected != "" && expected == current)
-	target := apprelease.Target{Arch: arch, BaseAsset: platform.Asset(arch), Extension: platform.Extension(), PublicKey: key, ExtraCA: roots, Preview: preview}
+	preview := options.Preview || (expected != "" && expected == current)
+	target := apprelease.Target{Arch: arch, BaseAsset: platform.Asset(arch), Extension: platform.Extension(), PublicKey: key, ExtraCA: roots, Preview: preview, Accelerate: options.Accelerate}
 	if source, err := os.ReadFile(filepath.Join(ConfigDir, "release-source")); err == nil {
 		value := strings.TrimSpace(string(source))
 		if expected != "" && expected == current && apprelease.ValidVersion(current) {

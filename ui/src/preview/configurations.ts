@@ -1,22 +1,22 @@
 import type { ConfigurationPreview } from '../ui/types'
 import type { ConfigurationFixture } from './model'
 
-function sample(filename: string, inbound: object): ConfigurationPreview {
+function sample(inbound: object): ConfigurationPreview {
   const config = {
     log: { level: 'info', timestamp: true },
     inbounds: [inbound],
     outbounds: [{ type: 'direct', tag: 'direct' }],
     route: { auto_detect_interface: true, final: 'direct' },
   }
-  return { filename, content: JSON.stringify(config, null, 2), sample: true }
+  return { content: JSON.stringify(config, null, 2) }
 }
 
-const router = sample('router.json', {
+const router = sample({
   type: 'tun', tag: 'tun-in', address: ['172.19.0.1/30'], auto_route: true,
 })
 const samples = {
-  Home: sample('home.json', { type: 'mixed', tag: 'mixed-in', listen: '127.0.0.1', listen_port: 2080 }),
-  Travel: sample('travel.json', { type: 'mixed', tag: 'travel-in', listen: '127.0.0.1', listen_port: 2081 }),
+  Home: sample({ type: 'mixed', tag: 'mixed-in', listen: '127.0.0.1', listen_port: 2080 }),
+  Travel: sample({ type: 'mixed', tag: 'travel-in', listen: '127.0.0.1', listen_port: 2081 }),
 }
 
 export const profiles = Object.keys(samples)

@@ -8,6 +8,10 @@ import (
 )
 
 func isolatedMaintenance(t *testing.T) {
+	settings, configDir := SettingsPath, ConfigDir
+	t.Cleanup(func() { SettingsPath, ConfigDir = settings, configDir })
+	ConfigDir = t.TempDir()
+	SettingsPath = filepath.Join(ConfigDir, "settings.json")
 	oldLock, dir, app, core, config, dispatch := lockPath, StateDir, appPending, corePending, configTransaction, dispatchAppRecovery
 	t.Cleanup(func() {
 		lockPath, StateDir, appPending, corePending, configTransaction, dispatchAppRecovery = oldLock, dir, app, core, config, dispatch

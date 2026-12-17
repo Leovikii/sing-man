@@ -2,9 +2,7 @@
 
 `ui/` 维护共享界面及契约。`cmd/gui` 承载 Windows GUI，`cmd/cli` 承载 Debian 和 OpenWrt 的 CLI、TUI 与 WebUI。宿主共用根 Go 模块中的业务规则，平台适配器负责差异。[前端设计](UI_DESIGN.md)
 
-**当前计划**　[0.1.0 正式版开发方案](V0_1_0_PLAN.md) · [0.1.0 正式版验收台账](V0_1_0_PROGRESS.md)
-
-**版本记录**　[变更日志](CHANGELOG.md) · [RC 1 结项台账](https://github.com/Leovikii/sing-man/blob/4355e2dc413a6c73b31136bf1e2a7ff913509c6d/docs/RC_1_PROGRESS.md) · [Beta 2 结项台账](https://github.com/Leovikii/sing-man/blob/302e8aaf84b01cf2c09117377c5fa7a2036d52f4/docs/BETA_2_PROGRESS.md)
+**0.1.0-rc.2**　[验收状态](RC_2_PROGRESS.md) | [剩余验收](RC_2_PROGRESS.md#剩余验收) | [开发方案](RC_2_PLAN.md) | [变更日志](CHANGELOG.md)
 
 ## 前端宿主接入
 
@@ -38,16 +36,22 @@ Go 按档案原文判定可用项，剔除逻辑规则中针对 `direct` / Windo
 
 `main` 的 PR 由 `Main branch gate` 汇总检查，共享 UI、根锁文件或发布流程变更跑完整矩阵。PR 使用未签名 Windows 评审件和临时签名密钥。[CI](../.github/workflows/ci.yml)
 
+两端统一使用 Go 1.27.5、Node.js 26.15.0 LTS、pnpm 12.29.0 和 TypeScript 7.0.2。CI 从 go.mod 和 package.json 读取 Go 与 pnpm 版本。更新依赖后同步锁文件，在 Windows 和 Linux 验证冻结安装。
+
+发行脚本在 Vite 构建后用 [compress.mjs](../ui/compress.mjs) 压缩内嵌 JS 和 CSS。[共享资源处理](../ui/assets.go) 对支持 gzip 的请求直接返回压缩内容，其他请求按需解压。单独运行前端构建仍生成常规静态文件。[性能与体积记录](RC_2_PROGRESS.md#依赖与性能复核清单)
+
 ### Windows
 
-Windows 使用 [Wails v3.1.0 正式版](https://github.com/wailsapp/wails/releases/tag/v3.1.0)，Go 最低版本为 1.26。真实内核测试需在隔离安装中先经 GUI 下载官方内核，关闭 GUI 后设置 `SING_MAN_TEST_INSTALLED_SERVICE=1` 运行。涉及服务生命周期的改动须在物理机验证系统代理恢复与睡眠唤醒；稳态服务私有工作集目标 ≤ 10 MB、空闲 CPU 接近 0%、无周期性定时器唤醒。
+Windows 使用 [Wails v3.1.0 正式版](https://github.com/wailsapp/wails/releases/tag/v3.1.0)。真实内核测试需在隔离安装中先经 GUI 下载官方内核，关闭 GUI 后设置 `SING_MAN_TEST_INSTALLED_SERVICE=1` 运行。涉及服务生命周期的改动须在物理机验证系统代理恢复与睡眠唤醒；稳态服务私有工作集目标 ≤ 10 MB、空闲 CPU 接近 0%、无周期性定时器唤醒。
 
-GUI 日志页记录 Sing Man 事件，sing-box 日志由 Dashboard 提供。启用自动连接时，服务在内核运行期间按需监听物理默认路由与电源事件。停核后由 GUI 监听恢复条件，`smart` 还监听连通性变化，智能待机保留事件监听，换网或唤醒时重新检测。启动成功、手动停止或关闭自动连接后释放 GUI 监听。手动停止取消本次恢复，直到下一次手动启动或重启成功后才重新启用策略。
+GUI 与 WebUI 由 [useHost](../ui/src/ui/useHost.ts) 统一处理快照读取、事件合并、可见性和空闲计时。宿主仅接入 Wails 或 SSE 等通知来源和平台所需的时限。后台变化需通知前端，GUI 与 WebUI 用快照序号去重，日志和进度不刷新托盘。Linux 写入完成后调用 `change.Notify(change.State)`，在组权限受限的运行目录更新 8 字节计数。生成快照前采样，SSE 发送 `state:<序号>`。锁冲突时不等待，通知所有订阅者校准。缺少可信序号时保留补读。
+
+GUI 日志页记录 Sing Man 事件，sing-box 日志由 Dashboard 提供。启用自动连接时，服务在内核运行期间按需监听物理默认路由与电源事件。停核后由 GUI 监听恢复条件，`smart` 还监听连通性变化，智能待机保留事件监听，换网或唤醒时重新检测。启动成功、手动停止或关闭自动连接后释放 GUI 监听。服务收到 GUI 的代理交接和策略确认后才执行暂停。智能和始终互切保留已有的恢复等待。手动停止取消本次恢复，直到下一次手动启动或重启成功后才重新启用策略。
 
 ```powershell
 pnpm install --frozen-lockfile
 ./cmd/gui/build.ps1
-go test ./cmd/gui ./cmd/winservice ./internal/apprelease ./internal/configuration ./internal/corefetch ./internal/dashboard ./internal/downloadprogress ./internal/winservice
+go test ./ui ./cmd/gui ./cmd/winservice ./internal/apprelease ./internal/configuration ./internal/corefetch ./internal/dashboard ./internal/downloadprogress ./internal/winservice
 pnpm test
 $version = (Get-Content -Raw VERSION).Trim()
 ./.github/scripts/check-windows-install.ps1 "output/windows/sing-man-windows-x64-$version-setup.exe"
@@ -57,7 +61,7 @@ $version = (Get-Content -Raw VERSION).Trim()
 
 - 安装包以管理员权限运行（`RequestExecutionLevel admin`），固定安装至 `%ProgramFiles%\Sing Man`，通过原生 Win32 API 注册按需服务 `sing-man-service` 并初始化受保护目录 `%ProgramData%\Sing Man\`（严禁经 `powershell.exe`/`cmd.exe`/`sc.exe` 注册服务）。[NSIS 安装流程](../cmd/gui/installer.nsi)
 - 交互安装与 `/UPDATE` 原位升级校验完成后，以当前桌面用户身份启动 GUI 并自动关闭窗口。普通 UAC 桌面使用 Explorer 的中完整性令牌。已提权桌面仅允许同一用户的高完整性令牌回退启动。启动失败提供重试，普通静默安装不拉起 GUI。`/UPDATE` 保留设置与内核数据并同步服务版本。
-- 不得捆绑 WebView2 运行库或引导程序；缺失时从 Microsoft 下载、验签并安装，失败允许重试。缺失路径仅做代码核查，安装验收在已装 WebView2 的环境进行（覆盖断网安装）。
+- 不得捆绑 WebView2 运行库或引导程序；缺失时从 Microsoft 下载、验签并安装，失败允许重试。引导程序在受保护的 `%ProgramData%\Sing Man\webview-*` 临时目录中运行，正常完成后清除。缺失路径仅做代码核查，安装验收在已装 WebView2 的环境进行（覆盖断网安装）。
 - 快捷方式、卸载键和卸载程序均纳入安装事务。注册完成后替换暂存的卸载程序，成功时检查无 `.old` 和 `.new`。桌面清理助手超时 30 秒后终止。内核更新提交后的备份清理遇占用重试，仍失败则记录并在后续启动重试。
 - 卸载前先退出程序清理内核与代理，再注销服务并清除程序、服务及用户数据。安装器、卸载器、服务及主程序共用品牌 ICO 与 PE 版本元数据；更新上游 NSIS 模板须保留 MIT / Apache-2.0 许可头。[上游](https://github.com/tauri-apps/tauri/blob/tauri-bundler-v2.9.4/crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi)
 
@@ -82,16 +86,22 @@ OpenWrt 经 procd、UCI、ubus 适配，Debian 经 systemd、journalctl 适配�
 
 CLI 安装脚本仅负责 Sing Man 的安装与卸载，内核运维、WebUI 与密码管理全部由 Go 后端承担。[脚本开发](#脚本开发)
 
+RC 2 按 `app`、`core`、`webui`、`config`、`override` 整理公开命令，同步调整安装器对 Go 后端的调用。现行命令见[服务端指南](SERVER.md)。[命令分组](RC_2_PLAN.md#rc2-d3-cli-命令体系重构) · [安装脚本方案](RC_2_PLAN.md#rc2-d4-安装脚本与职责收束) · [验收清单](RC_2_PROGRESS.md#cli-验收清单)
+
 ### 权限与访问
 
 - 无特权 `serve` 经受限 Unix socket 调用特权 `worker`，校验对端身份与固定消息类型；SSH 与 WebUI 写入共用操作及设备锁。
-- 登录限速并限制请求体；UI/API 校验 Host，会话 Cookie 使用 `HttpOnly`、`SameSite` 及主机专属范围，写入校验来源与 CSRF。会话存于有界内存表（重启失效），登出同时撤销 Dashboard 链接、Cookie 及活动代理连接。[HTTP 路由](../internal/server)
-- 订阅仅接受无内嵌凭据的 HTTPS，使用 `User-Agent: sing-box`，逐跳校验重定向、地址与大小，默认拒绝私网/回环地址（私有订阅须管理员逐主机授权），日志与错误不得泄露凭据。[用户指南](SERVER.md)
+- 登录限速并限制请求体。UI/API 校验 Host，写入校验来源与 CSRF。主机专属 Cookie 使用 `HttpOnly` 和 `SameSite=Strict`，以持久密钥验签，有效期 90 天。剩余不足 30 天时，打开 WebUI 或成功的前台写操作续期。退出清除本地 Cookie 并撤销关联事件流和面板授权，改密或重置使所有副本失效。[HTTP 路由](../internal/server)
+- 远程配置和远程节点共用普通 URL 字段。后端管理接口返回完整 `address`，包括路径和查询参数。GUI、WebUI、TUI 直接展示，CLI 交互输入正常回显。日志和错误信息仍不输出完整链接。
+- 订阅仅接受无内嵌凭据的 HTTPS，使用 `User-Agent: sing-box`，逐跳校验重定向、地址与大小，拒绝私网和回环地址，日志与错误不得泄露凭据。[用户指南](SERVER.md)
+- [RC 2 计划](RC_2_PLAN.md#rc2-n2-共享节点转换器)移除 Linux 订阅主机白名单和额外 CA 文件支持，三端统一使用公网 HTTPS 和系统信任库。
 
 ### 配置与设备状态
 
+- [RC 2 目录方案](RC_2_PLAN.md#rc2-d1-配置原文与应用数据)统一三端的 `settings.json` 和 `profiles/`，宿主状态与内核工作目录分开管理。[目录验收清单](RC_2_PROGRESS.md#目录验收清单) [目录操作](RC_2_PLAN.md#rc2-d6-目录查看与清理)与[开机启动默认值](RC_2_PLAN.md#rc2-d7-开机启动默认值)按 RC 2 方案实施，验收状态见[台账](RC_2_PROGRESS.md#目录与开机启动)。
+- [RC 2 共享后端重构](RC_2_PLAN.md#rc2-d2-共享后端重构)将配置管理和订阅处理收束到共享 Go 实现，平台适配器负责权限、服务控制和配置交付。[共享后端验收清单](RC_2_PROGRESS.md#共享后端验收清单)
 - `/etc/sing-man/` 存配置与档案原文，事务及回退包存于 OpenWrt `/usr/lib/sing-man/state/` 或 Debian `/var/lib/sing-man/`；写入校验归属并用临时文件 + `fsync` + 原子改名。
-- 首次初始化 OpenWrt 默认启用 WebUI、Debian 默认禁用，默认监听 `[::]:9091`；改密或重置会失效旧会话，修改监听经健康检查提交，失败恢复。[SSH 用法](SERVER.md#webui-management)
+- 首次进入 TUI 自动初始化并打开内核页，WebUI 页只保留一个功能开关。OpenWrt 默认启用 WebUI、Debian 默认禁用，默认监听 `[::]:9091`；改密或重置会失效旧会话，修改监听经健康检查提交，失败恢复。[SSH 用法](SERVER.md#webui-management)
 - 自动识别既有 sing-box 包、二进制与原生服务；自启与运行状态分离，原生自启链接与延迟任务互斥，卸载时恢复原生自启。配置变更经 `sing-box check`、持锁复核摘要与运行就绪确认后提交，失败回退；删除当前生效档案前须停机。
 
 ### 安装、更新与卸载
@@ -108,9 +118,13 @@ CLI 安装脚本仅负责 Sing Man 的安装与卸载，内核运维、WebUI 与
 
 ### Alpha 8 下载加速
 
-内核首装和更新默认通过固定 gh-proxy 端点下载，关闭加速时直连 GitHub。CLI 安装脚本默认直连，可在交互提示开启同一端点，或在命令中指定 `--accelerate`。同一次操作内的查询、下载与摘要复验使用同一路径。安装脚本仅在加速请求遇到非 404 错误时提示改用直连。
+[RC 2 全局下载加速](RC_2_PLAN.md#rc2-d8-全局下载加速)统一 Sing Man 公开更新和 sing-box 官方发行下载。三平台共用 Go 端的加速地址处理与 `updates.accelerate`，默认开启。查询、清单、签名和安装包按同一任务策略请求，保留各自的校验流程。私有源不转发，加速失败不自动改用直连。
+
+CLI 安装脚本独立于应用设置，默认直连，可在交互提示开启同一端点或传入 `--accelerate`。仅在加速请求遇到非 404 错误时提示改用直连。
 
 ## 脚本开发
+
+安装脚本自身输出的菜单、帮助、确认、进度、结果、错误和重试提示统一使用简洁英文。菜单用动词短语，确认提示标明默认选项，错误先说明原因，有恢复办法时给出下一步。保留必要的版本、路径、错误码和数据清除范围。此要求不改变 TUI 和 WebUI 的语言设置。
 
 在线安装和本地包安装共用验签及版本检查。包校验通过后取得设备锁，在调用包管理器前读取已装版本，允许同版重装，拒绝降级。发布流程按元数据提交 SHA 回读并逐字节核验。
 
@@ -142,7 +156,6 @@ go test ./cmd/sign ./internal/apprelease
 
 - Windows、Debian、OpenWrt 共用 [Ed25519 公钥](../internal/apprelease/release-public.pem)（SPKI PEM）。[Go 签名工具](../cmd/sign/main.go) 读取 PKCS#8 PEM 私钥，核对公钥后对清单原始字节签名并回验。`.manifest.ed25519` 为 64 字节二进制文件。保留原始换行，不做 Base64 转换。[验签](../internal/apprelease/manifest.go)
 - GitHub 仓库 Settings → Environments → `release` → Environment secrets 中设置 `RELEASE_SIGNING_PRIVATE_KEY`，完整粘贴包含首尾标记的多行私钥，仅允许 `main`。不要配置为普通 Variable，不把私钥存入仓库、日志或附件。PR 使用独立临时密钥。私钥缺失、解析失败或公私钥不匹配会终止签名。
-- 仅 `0.1.0-rc.1` 额外读取 `SERVER_USIGN_PRIVATE_KEY`，对同一清单生成 Beta 2 使用的 `.manifest.sig`。保留旧密钥直到无需重发 RC 1。后续版本只生成新签名。跳过过渡版的 Beta 用户可先手动安装 RC 1。[迁移与验证](https://github.com/Leovikii/sing-man/blob/4355e2dc413a6c73b31136bf1e2a7ff913509c6d/docs/RC_1_PLAN.md#rc1-s1-发布签名)
 - Debian 与 OpenWrt 首装分别使用 `openssl` 和 `openssl-util` 提供的 OpenSSL 3 命令验签。Windows 当前无证书，若以后配置 Authenticode，先签安装包再计算清单摘要。独立清单不替代 APK 原生签名。
 
 ## 无限期暂缓

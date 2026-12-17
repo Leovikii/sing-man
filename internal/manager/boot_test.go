@@ -6,6 +6,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/Leovikii/sing-man/internal/configuration"
 )
 
 func TestBootLockRecovery(t *testing.T) {
@@ -78,8 +80,10 @@ func TestOverrideCache(t *testing.T) {
 	c := &overrideCache{}
 	for _, item := range []struct{ id, raw string }{{"a", "{}"}, {"a", "{}"}, {"b", "{}"}, {"b", "invalid"}, {"b", "{}"}} {
 		raw := []byte(item.raw)
-		p, l := c.available(item.id, raw)
-		wp, wl := overrideAvailability(raw)
+		p, l := c.available(item.id, configDigest(raw), raw)
+		_, portErr := configuration.WithoutPortLimits(raw, false)
+		_, logErr := configuration.ApplyLogLevel(raw, "info")
+		wp, wl := portErr == nil, logErr == nil
 		if p != wp || l != wl || c.profile != item.id || c.digest != configDigest(raw) {
 			t.Fatal(item)
 		}
@@ -89,7 +93,7 @@ func TestOverrideCache(t *testing.T) {
 func TestRejectChangedRelease(t *testing.T) {
 	isolatedMaintenance(t)
 	for _, target := range []string{"app", "core"} {
-		if err := setUpdate(target, updateState{State: "available", Version: "2.0.0"}); err != nil {
+		if err := setUpdate(target, updateState{State: "available", Accelerate: true, Version: "2.0.0"}); err != nil {
 			t.Fatal(err)
 		}
 		err := (Manager{}).mutate(t.Context(), command{Kind: "installUpdate", Target: target, ExpectedVersion: "1.0.0"})
@@ -102,6 +106,16 @@ func TestRejectChangedRelease(t *testing.T) {
 			if err == nil || readUpdate(target).State != "available" {
 				t.Fatal("changed channel was accepted")
 			}
+		}
+	}
+}
+
+func TestStartupBeforeConfiguration(t *testing.T) {
+	state := State{ProfileRequired: true}
+	for _, enabled := range []bool{true, false, true} {
+		err := changeBoot(t.Context(), state, enabled, true, nil, nil, func(next State) error { state = next; return nil }, nil)
+		if err != nil || state.Boot == nil || *state.Boot != enabled || !state.Delayed {
+			t.Fatal(state, err)
 		}
 	}
 }

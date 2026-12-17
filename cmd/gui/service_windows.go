@@ -16,6 +16,8 @@ func (b *Backend) watchService(client *winservice.Client) {
 			process := b.core
 			b.mu.Unlock()
 			b.checkServiceCore(b.context, client, process)
+		case "suspend":
+			b.suspendAutomaticConnection()
 		case "resume":
 			b.resumeAutomaticConnection()
 		}
@@ -46,7 +48,7 @@ func (b *Backend) serviceExitedLocked(client *winservice.Client, expected *coreP
 	restore := b.restoreProxy()
 	b.mu.Lock()
 	if pausedAt == 0 {
-		b.status = "error"
+		b.status = "coreExited"
 	}
 	if restore != nil {
 		b.status = "recoveryFailed"
@@ -69,7 +71,7 @@ func (b *Backend) serviceExitedLocked(client *winservice.Client, expected *coreP
 	if restore != nil {
 		b.recordAppLog("ERROR", "Sing Man could not restore the system proxy.")
 	}
-	b.notify()
+	b.notifyFrontend()
 	b.startAutomaticConnection(false)
 }
 
@@ -89,6 +91,7 @@ func (b *Backend) updateDashboardDownload(client *winservice.Client, status wins
 	}
 }
 
+// The enclosing command returns a snapshot or notifies after all state changes.
 func (b *Backend) recordAppLog(level, message string) {
 	b.mu.Lock()
 	if len(b.logs) == 300 {
@@ -102,5 +105,4 @@ func (b *Backend) recordAppLog(level, message string) {
 		"level": level, "message": map[string]string{"text": message},
 	})
 	b.mu.Unlock()
-	b.notifyFrontend()
 }

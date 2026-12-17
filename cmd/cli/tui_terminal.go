@@ -16,6 +16,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/Leovikii/sing-man/internal/change"
 	"golang.org/x/sys/unix"
 )
 
@@ -39,6 +40,11 @@ func interactiveTerminal(in, out *os.File, term string) bool {
 func interactive() error {
 	if os.Geteuid() != 0 {
 		return errors.New("run 'sing-man' as root, or use 'sing-man -h' to view commands")
+	}
+	if !initialized() {
+		if err := initialize(nil); err != nil {
+			return err
+		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -186,6 +192,9 @@ func (d *tuiDecoder) next(escapeExpired bool) (tuiInput, bool) {
 			return tuiInput{key: "escape"}, true
 		}
 		switch d.buffer[1] {
+		case 3:
+			d.buffer = d.buffer[2:]
+			return tuiInput{key: "interrupt"}, true
 		case ']', 'P', '_', '^', 'X':
 			d.buffer, d.controlString = d.buffer[2:], true
 			d.controlBytes = 0
@@ -281,6 +290,9 @@ func tuiMouse(data string) (tuiInput, bool) {
 func runTUI(ctx context.Context, fd int, out *os.File, resize <-chan os.Signal) error {
 	screen := newTUI(ctx)
 	defer screen.cancel()
+	if os.MkdirAll(change.Dir, 0750) == nil {
+		screen.events, _ = change.Watch(screen.ctx, change.Dir)
+	}
 	previousLogs := log.Writer()
 	log.SetOutput(screen.logs)
 	defer log.SetOutput(previousLogs)
@@ -298,6 +310,7 @@ func runTUI(ctx context.Context, fd int, out *os.File, resize <-chan os.Signal) 
 		}
 		select {
 		case <-resize:
+			screen.lastFrame = ""
 			screen.dirty = true
 		default:
 		}

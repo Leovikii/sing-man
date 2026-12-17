@@ -11,14 +11,15 @@ import (
 )
 
 const sessionCookie = "sing-man-dashboard"
-const sessionLimit = 128
+const grantLimit = 128
 
 type grant struct {
-	scope   string
-	owner   string
-	expires time.Time
-	ctx     context.Context
-	cancel  context.CancelFunc
+	scope      string
+	ownerUntil time.Time
+	owner      string
+	expires    time.Time
+	ctx        context.Context
+	cancel     context.CancelFunc
 }
 
 // Sessions binds one-time links and panel cookies to a specific host or core session.
@@ -26,23 +27,22 @@ type Sessions struct {
 	mu      sync.Mutex
 	links   map[string]grant
 	cookies map[string]grant
-	active  map[string]time.Time
 }
 
 func (s *Sessions) Link(scope string) string {
-	return s.LinkFor(scope, "")
+	return s.LinkFor(scope, "", time.Time{})
 }
 
-func (s *Sessions) LinkFor(scope, owner string) string {
+func (s *Sessions) LinkFor(scope, owner string, until time.Time) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if owner != "" && !time.Now().Before(s.active[owner]) {
+	if owner != "" && !time.Now().Before(until) {
 		return ""
 	}
 	if s.links == nil {
 		s.links = make(map[string]grant)
 	}
-	return "/connect/" + issue(s.links, grant{scope: scope, owner: owner}, time.Minute)
+	return "/connect/" + issue(s.links, grant{scope: scope, owner: owner, ownerUntil: until}, time.Minute)
 }
 
 func removeGrant(grants map[string]grant, token string, entry grant) {
@@ -59,7 +59,7 @@ func issue(grants map[string]grant, entry grant, lifetime time.Duration) string 
 			removeGrant(grants, token, entry)
 		}
 	}
-	if len(grants) >= 128 {
+	if len(grants) >= grantLimit {
 		var oldest string
 		for token, entry := range grants {
 			if oldest == "" || entry.expires.Before(grants[oldest].expires) {
@@ -72,6 +72,9 @@ func issue(grants map[string]grant, entry grant, lifetime time.Duration) string 
 	rand.Read(token[:])
 	key := hex.EncodeToString(token[:])
 	entry.expires = now.Add(lifetime)
+	if entry.owner != "" && entry.ownerUntil.Before(entry.expires) {
+		entry.expires = entry.ownerUntil
+	}
 	grants[key] = entry
 	return key
 }
@@ -81,12 +84,11 @@ func (s *Sessions) Connect(w http.ResponseWriter, r *http.Request, scope, destin
 	if r.Method != http.MethodGet || !ok {
 		return false
 	}
-	lifetime := 12 * time.Hour
+	var expires time.Time
 	s.mu.Lock()
 	entry, found := s.links[key]
 	now := time.Now()
-	valid := found && entry.scope == scope && now.Before(entry.expires) &&
-		(entry.owner == "" || now.Before(s.active[entry.owner]))
+	valid := found && entry.scope == scope && now.Before(entry.expires)
 	var token string
 	if valid {
 		delete(s.links, key)
@@ -96,7 +98,8 @@ func (s *Sessions) Connect(w http.ResponseWriter, r *http.Request, scope, destin
 		if entry.owner != "" {
 			entry.ctx, entry.cancel = context.WithCancel(context.Background())
 		}
-		token = issue(s.cookies, entry, lifetime)
+		token = issue(s.cookies, entry, 12*time.Hour)
+		expires = s.cookies[token].expires
 	}
 	s.mu.Unlock()
 	if !valid {
@@ -104,7 +107,7 @@ func (s *Sessions) Connect(w http.ResponseWriter, r *http.Request, scope, destin
 		return true
 	}
 	cookie := &http.Cookie{Name: sessionCookie, Value: token, Path: "/", HttpOnly: true,
-		SameSite: http.SameSiteStrictMode, Expires: time.Now().Add(lifetime)}
+		SameSite: http.SameSiteStrictMode, Expires: expires}
 	if partitioned {
 		cookie.SameSite, cookie.Secure, cookie.Partitioned = http.SameSiteNoneMode, true, true
 	}
@@ -127,9 +130,6 @@ func (s *Sessions) authorizedGrant(r *http.Request, scope string) (grant, bool) 
 	defer s.mu.Unlock()
 	entry, ok := s.cookies[cookie.Value]
 	now := time.Now()
-	if expiry := s.active[entry.owner]; entry.owner != "" && expiry.Before(entry.expires) {
-		entry.expires = expiry
-	}
 	return entry, ok && entry.scope == scope && now.Before(entry.expires)
 }
 
@@ -146,59 +146,16 @@ func (s *Sessions) PanelRequest(r *http.Request, scope string) (*http.Request, f
 	return r.WithContext(ctx), func() { stop(); cancel() }, true
 }
 
-func (s *Sessions) Active(owner string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return time.Now().Before(s.active[owner])
-}
-
-func (s *Sessions) Register(owner string, until time.Time) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	now := time.Now()
-	for id, expiry := range s.active {
-		if !now.Before(expiry) {
-			s.removeLogin(id)
-		}
-	}
-	if owner == "" || !now.Before(until) || len(s.active) >= sessionLimit || !s.active[owner].IsZero() {
-		return false
-	}
-	if s.active == nil {
-		s.active = make(map[string]time.Time)
-	}
-	s.active[owner] = until
-	return true
-}
-
-func (s *Sessions) Renew(owner string, until time.Time) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	expiry := s.active[owner]
-	if !time.Now().Before(expiry) {
-		return false
-	}
-	if until.After(expiry) {
-		s.active[owner] = until
-	}
-	return true
-}
-
-func (s *Sessions) removeLogin(owner string) {
-	delete(s.active, owner)
-	for _, grants := range []map[string]grant{s.links, s.cookies} {
-		for token, entry := range grants {
-			if entry.owner == owner {
-				removeGrant(grants, token, entry)
-			}
-		}
-	}
-}
-
 func (s *Sessions) Revoke(w http.ResponseWriter, owner string) {
 	if owner != "" {
 		s.mu.Lock()
-		s.removeLogin(owner)
+		for _, grants := range []map[string]grant{s.links, s.cookies} {
+			for token, entry := range grants {
+				if entry.owner == owner {
+					removeGrant(grants, token, entry)
+				}
+			}
+		}
 		s.mu.Unlock()
 	}
 	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: -1})

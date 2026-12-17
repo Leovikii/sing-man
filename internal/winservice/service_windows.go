@@ -14,6 +14,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Leovikii/sing-man/internal/configuration"
+
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
 )
@@ -94,6 +96,8 @@ func (s *controlSession) waitForStop(done <-chan struct{}, changes <-chan svc.Ch
 		select {
 		case <-done:
 			return
+		case <-policy.retry:
+			policy.retry = nil
 		case <-policy.routes:
 			policy.refresh = true
 		case <-policy.deadline:
@@ -139,11 +143,11 @@ func (s *controlSession) waitForStop(done <-chan struct{}, changes <-chan svc.Ch
 				status <- running
 			case svc.PowerEvent:
 				switch request.EventType {
-				case 4:
+				case PowerSuspend:
 					policy.sleep = UptimeMillis()
 					s.powerEvent("suspend")
-				case 18:
-					policy.refresh = true
+				case PowerResumeAutomatic, PowerResumeSuspend:
+					policy.resume()
 					s.powerEvent("resume")
 				}
 			}
@@ -458,6 +462,12 @@ func (s *controlSession) servePeer(ctx context.Context, conn net.Conn, root stri
 		var result Response
 		var err error
 		s.operation.Lock()
+		before := e.pause
+		var began int64
+		switch request.Operation {
+		case Start, Restart, InstallCore:
+			began = UptimeMillis()
+		}
 		if request.Operation == InstallCore {
 			err = e.installCore(peerContext, request, func(size int64, destination io.Writer) error {
 				if err := s.write(conn, Response{UploadSize: size}); err != nil {
@@ -477,6 +487,10 @@ func (s *controlSession) servePeer(ctx context.Context, conn net.Conn, root stri
 		if err != nil {
 			result.Error = err.Error()
 			e.rememberError(err)
+		}
+		if began != 0 && before != e.pause && e.awaitingPolicy {
+			// Include the validation and replacement phase of the same start operation.
+			e.pauseBegan = began
 		}
 		result.Status = e.snapshot()
 		writeErr := s.write(conn, result)
@@ -511,6 +525,14 @@ func watchPeer(process windows.Handle, exited func()) (func(), error) {
 
 func (e *engine) execute(ctx context.Context, request Request) (Response, error) {
 	switch request.Operation {
+	case ResetWorkDir:
+		if e.isRunning() {
+			return Response{}, errors.New("stop sing-box before cleaning")
+		}
+		if err := checkNoReparse(e.work); err != nil {
+			return Response{}, err
+		}
+		return Response{}, configuration.EmptyDirectory(e.work)
 	case Status:
 		return Response{}, nil
 	case VerifyListener:
@@ -525,6 +547,7 @@ func (e *engine) execute(ctx context.Context, request Request) (Response, error)
 		e.mu.Unlock()
 		return Response{}, nil
 	case SetAutoPause:
+		e.awaitingPolicy = false
 		e.autoPause = request.AutoPause
 		return Response{}, nil
 	case Check, Start, Restart:

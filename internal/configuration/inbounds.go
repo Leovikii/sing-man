@@ -16,35 +16,30 @@ func jsonString(raw json.RawMessage) string {
 	return value
 }
 
-func desktopInboundTypes(raw []byte) (map[string]json.RawMessage, []inbound, int, int, error) {
-	var top map[string]json.RawMessage
+func desktopInboundTypes(top map[string]json.RawMessage) ([]inbound, int, int, error) {
 	var inbounds []inbound
-	if json.Unmarshal(raw, &top) != nil || json.Unmarshal(top["inbounds"], &inbounds) != nil {
-		return nil, nil, -1, -1, errors.New("configuration has no editable inbounds")
+	if json.Unmarshal(top["inbounds"], &inbounds) != nil {
+		return nil, -1, -1, errors.New("configuration has no editable inbounds")
 	}
 	proxy, tun := -1, -1
 	for i, in := range inbounds {
 		switch jsonString(in["type"]) {
 		case "mixed", "http":
 			if proxy >= 0 {
-				return nil, nil, -1, -1, errors.New("configuration has multiple proxy inbounds")
+				return nil, -1, -1, errors.New("configuration has multiple proxy inbounds")
 			}
 			proxy = i
 		case "tun":
 			if tun >= 0 {
-				return nil, nil, -1, -1, errors.New("configuration has multiple TUN inbounds")
+				return nil, -1, -1, errors.New("configuration has multiple TUN inbounds")
 			}
 			tun = i
 		}
 	}
-	return top, inbounds, proxy, tun, nil
+	return inbounds, proxy, tun, nil
 }
 
-func DesktopModes(raw []byte) []string {
-	_, _, proxy, tun, err := desktopInboundTypes(raw)
-	if err != nil {
-		return nil
-	}
+func desktopModes(proxy, tun int) []string {
 	var modes []string
 	if proxy >= 0 {
 		modes = append(modes, "proxy")
@@ -60,9 +55,8 @@ func DesktopModes(raw []byte) []string {
 
 const desktopIPv6 = "fdfe:dcba:9876::1/126"
 
-func DesktopIPv6Available(raw []byte) bool {
-	_, original, _, tun, err := desktopInboundTypes(raw)
-	if err != nil || tun < 0 {
+func desktopIPv6Available(original []inbound, tun int) bool {
+	if tun < 0 {
 		return false
 	}
 	var addresses []string
@@ -78,7 +72,11 @@ func DesktopIPv6Available(raw []byte) bool {
 }
 
 func DesktopInbounds(raw []byte, mode string, disableIPv6 bool) ([]byte, error) {
-	top, original, proxy, tun, err := desktopInboundTypes(raw)
+	var top map[string]json.RawMessage
+	if json.Unmarshal(raw, &top) != nil {
+		return nil, errors.New("configuration has no editable inbounds")
+	}
+	original, proxy, tun, err := desktopInboundTypes(top)
 	if err != nil {
 		return nil, err
 	}

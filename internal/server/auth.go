@@ -14,6 +14,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -25,14 +26,13 @@ import (
 
 const cookieName = "sing-man-session"
 const DefaultBind = "[::]:9091"
-const sessionDuration = 12 * time.Hour
-const rememberedSession = 30 * 24 * time.Hour
+const sessionDuration = 90 * 24 * time.Hour
+const renewalWindow = 30 * 24 * time.Hour
 const MaxRequestBody = 32 << 10
 
 type Credentials struct {
 	Username string `json:"username"`
 	Password string `json:"password"`
-	Remember bool   `json:"remember"`
 }
 
 type Site struct {
@@ -154,6 +154,22 @@ func CheckListener(bind string) error {
 	return listener.Close()
 }
 
+// Prefer a LAN bridge on routers and leave container addresses as fallbacks.
+func managementPriority(iface net.Interface) int {
+	if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+		return -1
+	}
+	if iface.Name == "br-lan" {
+		return 0
+	}
+	for _, prefix := range []string{"docker", "veth", "br-", "virbr", "cni", "podman"} {
+		if strings.HasPrefix(iface.Name, prefix) {
+			return 2
+		}
+	}
+	return 1
+}
+
 func managementNames(host string, names []string, discover bool) []string {
 	address, _ := netip.ParseAddr(host)
 	var result []string
@@ -171,15 +187,22 @@ func managementNames(host string, names []string, discover bool) []string {
 		return result
 	}
 	if discover {
-		interfaces, _ := net.InterfaceAddrs()
-		for _, addr := range interfaces {
-			prefix, err := netip.ParsePrefix(addr.String())
-			if err != nil || !prefix.Addr().IsGlobalUnicast() || (address.Is4() && !prefix.Addr().Is4()) {
+		interfaces, _ := net.Interfaces()
+		slices.SortStableFunc(interfaces, func(a, b net.Interface) int { return managementPriority(a) - managementPriority(b) })
+		for _, iface := range interfaces {
+			if managementPriority(iface) < 0 {
 				continue
 			}
-			name := prefix.Addr().String()
-			if !slicesEqualFold(result, name) {
-				result = append(result, name)
+			addrs, _ := iface.Addrs()
+			for _, addr := range addrs {
+				prefix, err := netip.ParsePrefix(addr.String())
+				if err != nil || !prefix.Addr().IsGlobalUnicast() || address.Is4() && !prefix.Addr().Is4() {
+					continue
+				}
+				name := prefix.Addr().String()
+				if !slicesEqualFold(result, name) {
+					result = append(result, name)
+				}
 			}
 		}
 	}
@@ -255,7 +278,7 @@ func ValidateCredentials(credentials Credentials) error {
 	if !utf8.ValidString(password) || utf8.RuneCountInString(password) < 4 {
 		return errors.New("password must contain at least 4 characters")
 	}
-	body, err := json.Marshal(Credentials{Username: username, Password: password, Remember: true})
+	body, err := json.Marshal(Credentials{Username: username, Password: password})
 	if err != nil || len(body) > MaxRequestBody {
 		return errors.New("password cannot fit in the WebUI sign-in request")
 	}
@@ -296,7 +319,7 @@ func (site Site) acceptsHost(host string) bool {
 
 func (site Site) Validate() error {
 	if len(site.SessionKey) < 32 || (!site.NeedsSetup() && (!validUsername(site.Username) || len(site.Salt) != 32 || len(site.PasswordHash) != sha256.Size)) {
-		return errors.New("invalid WebUI credentials; run 'sing-man passwd' over SSH to reset them")
+		return errors.New("invalid WebUI credentials; run 'sing-man webui passwd' over SSH to reset them")
 	}
 	return nil
 }
@@ -330,49 +353,36 @@ func slicesEqualFold(names []string, host string) bool {
 	return false
 }
 
-func (site Site) token(expires time.Time) string {
-	return site.sessionToken(expires, false)
-}
-
-func (site Site) sessionToken(expires time.Time, remember bool) string {
-	return site.signSession(expires, remember, newSessionID())
-}
-
 func newSessionID() string {
 	var nonce [16]byte
 	rand.Read(nonce[:])
 	return base64.RawURLEncoding.EncodeToString(nonce[:])
 }
 
-func (site Site) signSession(expires time.Time, remember bool, id string) string {
-	payload := strconv.FormatInt(expires.Unix(), 10) + "." + strconv.FormatBool(remember) + "." + id
+func (site Site) signSession(expires time.Time, id string) string {
+	payload := strconv.FormatInt(expires.Unix(), 10) + "." + id
 	mac := hmac.New(sha256.New, site.SessionKey)
 	mac.Write([]byte(payload))
 	return payload + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
-func (site Site) authorized(r *http.Request) bool {
-	expires, _, _ := site.session(r)
-	return !expires.IsZero()
-}
-
-func (site Site) session(r *http.Request) (time.Time, bool, string) {
+func (site Site) session(r *http.Request) (time.Time, string) {
 	if len(site.SessionKey) < 32 || site.Username == "" {
-		return time.Time{}, false, ""
+		return time.Time{}, ""
 	}
 	cookie, err := r.Cookie(cookieName)
 	if err != nil {
-		return time.Time{}, false, ""
+		return time.Time{}, ""
 	}
-	parts := strings.Split(cookie.Value, ".")
-	if len(parts) != 4 || len(parts[2]) != 22 || (parts[1] != "true" && parts[1] != "false") {
-		return time.Time{}, false, ""
+	stamp, rest, _ := strings.Cut(cookie.Value, ".")
+	id, signature, _ := strings.Cut(rest, ".")
+	if len(id) != 22 || len(signature) != 43 {
+		return time.Time{}, ""
 	}
-	seconds, err := strconv.ParseInt(parts[0], 10, 64)
+	seconds, err := strconv.ParseInt(stamp, 10, 64)
 	expires := time.Unix(seconds, 0)
-	remember, id := parts[1] == "true", parts[2]
-	if err != nil || !time.Now().Before(expires) || !hmac.Equal([]byte(cookie.Value), []byte(site.signSession(expires, remember, id))) {
-		return time.Time{}, false, ""
+	if err != nil || !time.Now().Before(expires) || !hmac.Equal([]byte(cookie.Value), []byte(site.signSession(expires, id))) {
+		return time.Time{}, ""
 	}
-	return expires, remember, id
+	return expires, id
 }

@@ -22,6 +22,7 @@ type Operation string
 
 const (
 	Handshake       Operation = "handshake"
+	ResetWorkDir    Operation = "resetWorkDir"
 	Status          Operation = "status"
 	Check           Operation = "check"
 	Start           Operation = "start"
@@ -42,16 +43,16 @@ type ProxyBackup struct {
 }
 
 type Request struct {
-	Operation Operation       `json:"operation"`
-	Protocol  int             `json:"protocol,omitempty"`
-	Config    json.RawMessage `json:"config,omitempty"`
-	Listener  string          `json:"listener,omitempty"`
-	Proxy     *ProxyBackup    `json:"proxy,omitempty"`
-	Version   string          `json:"version,omitempty"`
-	Direct    bool            `json:"direct,omitempty"`
-	Preview   bool            `json:"preview,omitempty"`
-	Mode      string          `json:"mode,omitempty"`
-	AutoPause bool            `json:"autoPause,omitempty"`
+	Operation  Operation       `json:"operation"`
+	Protocol   int             `json:"protocol,omitempty"`
+	Config     json.RawMessage `json:"config,omitempty"`
+	Listener   string          `json:"listener,omitempty"`
+	Proxy      *ProxyBackup    `json:"proxy,omitempty"`
+	Version    string          `json:"version,omitempty"`
+	Accelerate bool            `json:"accelerate,omitempty"`
+	Preview    bool            `json:"preview,omitempty"`
+	Mode       string          `json:"mode,omitempty"`
+	AutoPause  bool            `json:"autoPause,omitempty"`
 }
 
 type Snapshot struct {

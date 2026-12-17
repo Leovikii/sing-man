@@ -16,7 +16,7 @@ func TestDesktopDashboardRespectsProfileSettings(t *testing.T) {
 		` { "experimental":{"clash_api":{"external_ui":"dashboard"}} } `,
 	} {
 		raw := []byte(fixture)
-		got, address, secret, err := PrepareDesktopDashboard(raw)
+		got, address, secret, err := PrepareDashboard(raw)
 		if err != nil || address != "" || secret != "" || !bytes.Equal(got, raw) {
 			t.Fatalf("changed existing dashboard settings: %s, %v", got, err)
 		}
@@ -25,7 +25,7 @@ func TestDesktopDashboardRespectsProfileSettings(t *testing.T) {
 
 func TestDesktopDashboardAddsAuthenticatedLoopbackService(t *testing.T) {
 	raw := []byte(`{"services":[{"type":"api","tls":{"enabled":true}}],"unknown":true}`)
-	got, address, secret, err := PrepareDesktopDashboard(raw)
+	got, address, secret, err := PrepareDashboard(raw)
 	if err != nil || !strings.HasPrefix(address, "127.0.0.1:") || len(secret) < 20 {
 		t.Fatalf("dashboard address=%q, secret length=%d, error=%v", address, len(secret), err)
 	}

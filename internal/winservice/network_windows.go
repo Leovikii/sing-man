@@ -3,10 +3,21 @@ package winservice
 import (
 	"errors"
 	"sync/atomic"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
+
+const watchRetries = 4
+
+// WatchRetry schedules only failed registrations. No timer remains in steady state.
+func WatchRetry(attempt int) <-chan time.Time {
+	if attempt >= watchRetries {
+		return nil
+	}
+	return time.After(time.Second << attempt)
+}
 
 type DefaultRoute struct {
 	LUID    uint64

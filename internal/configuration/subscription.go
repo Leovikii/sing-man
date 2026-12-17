@@ -3,7 +3,6 @@ package configuration
 import (
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"io"
@@ -11,7 +10,8 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
-	"slices"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -53,6 +53,30 @@ func PublicSubscriptionAddress(address netip.Addr) bool {
 	return true
 }
 
+func interleaveAddresses(addresses []netip.Addr) []netip.Addr {
+	if len(addresses) < 2 {
+		return addresses
+	}
+	var first, second []netip.Addr
+	for _, a := range addresses {
+		if a.Unmap().Is4() == addresses[0].Unmap().Is4() {
+			first = append(first, a)
+		} else {
+			second = append(second, a)
+		}
+	}
+	result := addresses[:0]
+	for i := range max(len(first), len(second)) {
+		if i < len(first) {
+			result = append(result, first[i])
+		}
+		if i < len(second) {
+			result = append(result, second[i])
+		}
+	}
+	return result
+}
+
 // PublicDialer resolves and connects to the same validated address. Exceptions
 // belong to the caller, which can restrict them to an explicitly trusted origin.
 func PublicDialer(allowPrivate func(host, port string) bool) func(context.Context, string, string) (net.Conn, error) {
@@ -68,7 +92,7 @@ func PublicDialer(allowPrivate func(host, port string) bool) func(context.Contex
 			return nil, err
 		}
 		dialer := net.Dialer{Timeout: 2 * time.Second}
-		for _, address := range addresses {
+		for _, address := range interleaveAddresses(addresses) {
 			if !PublicSubscriptionAddress(address) && (allowPrivate == nil || !allowPrivate(host, port)) {
 				continue
 			}
@@ -80,42 +104,95 @@ func PublicDialer(allowPrivate func(host, port string) bool) func(context.Contex
 	}
 }
 
-func DownloadSubscription(ctx context.Context, source string, roots *x509.CertPool, allowedHosts []string) ([]byte, error) {
+type SubscriptionInfo struct {
+	NodeCount    int    `json:"nodeCount,omitempty"`
+	SkippedCount int    `json:"skippedCount,omitempty"`
+	Used         *int64 `json:"used,omitempty"`
+	Total        *int64 `json:"total,omitempty"`
+	Expire       *int64 `json:"expire,omitempty"`
+}
+
+func userInfo(header string) SubscriptionInfo {
+	values := map[string]*int64{}
+	for part := range strings.SplitSeq(header, ";") {
+		key, value, _ := strings.Cut(part, "=")
+		n, err := strconv.ParseInt(strings.TrimSpace(value), 10, 64)
+		if err == nil && n >= 0 && n <= 1<<53-1 {
+			values[strings.TrimSpace(key)] = &n
+		}
+	}
+	info := SubscriptionInfo{Total: values["total"], Expire: values["expire"]}
+	if up, down := values["upload"], values["download"]; up != nil && down != nil && *up+*down <= 1<<53-1 {
+		used := *up + *down
+		info.Used = &used
+	}
+	if info.Total != nil && *info.Total == 0 {
+		info.Total = nil
+	}
+	if info.Expire != nil && (*info.Expire == 0 || *info.Expire > 253402300799) {
+		info.Expire = nil
+	}
+	return info
+}
+
+func DownloadSubscription(ctx context.Context, source, kind string, desktop bool) ([]byte, SubscriptionInfo, error) {
+	transport := &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}, DialContext: PublicDialer(nil)}
+	defer transport.CloseIdleConnections()
+	return downloadSubscription(ctx, source, kind, desktop, transport)
+}
+
+func downloadSubscription(ctx context.Context, source, kind string, desktop bool, transport http.RoundTripper) ([]byte, SubscriptionInfo, error) {
+	var info SubscriptionInfo
 	address, err := SubscriptionURL(source)
 	if err != nil {
-		return nil, err
+		return nil, info, err
 	}
-	transport := &http.Transport{
-		TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
-		DialContext:     PublicDialer(func(host, _ string) bool { return slices.Contains(allowedHosts, host) }),
+	if kind != "subscription" && kind != "nodes" {
+		return nil, info, errors.New("invalid subscription type")
 	}
-	defer transport.CloseIdleConnections()
 	client := http.Client{Transport: transport, Timeout: 25 * time.Second,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 5 {
 				return errors.New("too many redirects")
 			}
 			_, err := SubscriptionURL(req.URL.String())
+			req.Header.Del("Referer")
 			req.Header.Set("User-Agent", "sing-box")
 			return err
 		},
 	}
 	request, err := http.NewRequestWithContext(ctx, "GET", address.String(), nil)
 	if err != nil {
-		return nil, errors.New("invalid subscription request")
+		return nil, info, errors.New("invalid subscription request")
 	}
 	request.Header.Set("User-Agent", "sing-box")
 	response, err := client.Do(request)
 	if err != nil {
-		return nil, errors.New("could not download the subscription")
+		return nil, info, errors.New("could not download the subscription")
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return nil, errors.New("subscription server did not return a configuration")
+		return nil, info, errors.New("subscription server did not return a configuration")
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, MaxSize+1))
-	if err != nil || len(data) > MaxSize || !json.Valid(data) {
-		return nil, errors.New("subscription response is not a supported JSON configuration")
+	if err != nil || len(data) > MaxSize {
+		return nil, info, errors.New("could not read subscription within size limit")
 	}
-	return data, nil
+	info = userInfo(response.Header.Get("Subscription-Userinfo"))
+	if kind == "nodes" {
+		data, info.NodeCount, info.SkippedCount, err = composeNodes(data, desktop)
+	} else if !ValidProfileContent(data) {
+		err = errors.New("subscription response is not a supported JSON configuration")
+	}
+	if err != nil {
+		return nil, SubscriptionInfo{}, err
+	}
+	return data, info, nil
+}
+
+func ValidProfileContent(raw []byte) bool {
+	if len(raw) > MaxSize || !json.Valid(raw) {
+		return false
+	}
+	return strings.HasPrefix(strings.TrimSpace(string(raw)), "{")
 }

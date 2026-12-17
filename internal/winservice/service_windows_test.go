@@ -200,7 +200,7 @@ func TestControlSessionForwardsPowerNotifications(t *testing.T) {
 	for _, event := range []struct {
 		kind uint32
 		name string
-	}{{4, "suspend"}, {18, "resume"}} {
+	}{{4, "suspend"}, {18, "resume"}, {4, "suspend"}, {7, "resume"}} {
 		controls <- svc.ChangeRequest{Cmd: svc.PowerEvent, EventType: event.kind}
 		var response Response
 		if err := ReadFrame(controller, &response); err != nil || response.Event != event.name {
@@ -345,6 +345,7 @@ func TestClientKeepsLifecycleEventsAndNewestDashboard(t *testing.T) {
 		client.queueEvent(Response{Event: "dashboard", Status: Snapshot{DashboardRevision: uint64(i)}})
 	}
 	client.queueEvent(Response{Event: "coreExited"})
+	client.queueEvent(Response{Event: "suspend"})
 	client.queueEvent(Response{Event: "resume"})
 	go client.deliverEvents()
 	for _, want := range []string{"dashboard", "coreExited", "resume"} {

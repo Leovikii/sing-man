@@ -1,8 +1,22 @@
 import type { Status } from './types'
+import type { HostCommand } from './host'
 import type { UpdateState } from './UpdateAction'
 
+// Only the submitting section needs per-control feedback. Lock other writers as a group.
+export function settingsActivity(command: HostCommand | null) {
+  switch (command?.kind) {
+    case undefined: return undefined
+    case 'selectProfile': case 'update': return 'profile'
+    case 'setConfigOverrides': case 'setInboundOverride': case 'setIPv6Override': case 'setLogLevel': return 'overrides'
+    case 'mode': return command.value === 'config' || command.value === 'all' ? 'ports' : 'service'
+    case 'saveSettings': case 'setAccelerate': return 'general'
+    case 'setUpdatePreview': case 'checkUpdate': case 'installUpdate': return 'versions'
+    default: return 'service'
+  }
+}
+
 export function powerActionState(status: Status, busy: boolean, changingMode: boolean) {
-  const canStart = status === 'stopped' || status === 'standby' || status === 'error' ||
+  const canStart = status === 'stopped' || status === 'standby' || status === 'error' || status === 'coreExited' ||
     status === 'networkTimeout' || status === 'detecting' || status === 'networkUnverified'
   return { canStart, powerBusy: (!canStart && status !== 'running') || (busy && !(changingMode && canStart)) }
 }

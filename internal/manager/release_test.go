@@ -6,13 +6,12 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/Leovikii/sing-man/cmd/cli/packaging"
 	"github.com/Leovikii/sing-man/internal/apprelease"
 )
 
-func TestReleasePinTransition(t *testing.T) {
+func TestReleasePin(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "release.pub")
-	for _, saved := range []string{packaging.ReleasePublicKey, string(apprelease.PublicKey), "unrelated"} {
+	for _, saved := range []string{string(apprelease.PublicKey), "unrelated"} {
 		if err := os.WriteFile(path, []byte(saved), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -26,7 +25,7 @@ func TestReleasePinTransition(t *testing.T) {
 				t.Fatal("replaced or trusted an unknown pin")
 			}
 		} else if err != nil || !bytes.Equal(got, apprelease.PublicKey) || !bytes.Equal(key, got) {
-			t.Fatalf("failed to migrate release key: %v", err)
+			t.Fatalf("failed to verify release key: %v", err)
 		}
 	}
 }

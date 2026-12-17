@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Leovikii/sing-man/ui"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 	"golang.org/x/sys/windows"
@@ -129,6 +130,14 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	if exe, err := os.Executable(); err == nil && browserTestArg == "" {
+		base, err := windows.KnownFolderPath(windows.FOLDERID_ProgramFilesX64, 0)
+		if err == nil && strings.EqualFold(exe, filepath.Join(base, "Sing Man", "sing-man.exe")) {
+			if err := backend.initializeStartup(setAutostart); err != nil {
+				log.Printf("initialize startup: %v", err)
+			}
+		}
+	}
 	if len(os.Args) == 2 && os.Args[1] == "--update-failed" {
 		backend.updates["app"] = map[string]any{"state": "installError", "error": "Update failed"}
 	}
@@ -171,7 +180,7 @@ func main() {
 	app := application.New(application.Options{
 		Name:       "Sing Man",
 		Icon:       trayIcon,
-		Assets:     application.AssetOptions{Handler: application.BundledAssetFileServer(assets)},
+		Assets:     application.AssetOptions{Handler: ui.CompressedAssets(assets, application.BundledAssetFileServer(assets))},
 		Services:   []application.Service{application.NewService(backend)},
 		OnShutdown: backend.shutdown,
 		Windows:    windowOptions,
@@ -276,14 +285,22 @@ func main() {
 					backend.mu.Unlock()
 					show()
 				}
-				backend.notify()
+				backend.notifyFrontend()
 			}()
 		}
 	}
 	start := menu.Add("Start").OnClick(trayAction("start"))
 	stop := menu.Add("Stop").OnClick(trayAction("stop"))
 	restart := menu.Add("Restart").OnClick(trayAction("restart"))
-	exit := menu.Add("Exit").OnClick(func(*application.Context) { backend.quit() })
+	requestExit := func() {
+		if backend.window.Load() == nil || backend.windowClosing.Load() {
+			backend.quit()
+			return
+		}
+		show()
+		app.Event.Emit("sing-man:quit-request")
+	}
+	exit := menu.Add("Exit").OnClick(func(*application.Context) { requestExit() })
 	tray.SetMenu(menu)
 	var menuLanguage string
 	var trayMode string
@@ -320,17 +337,9 @@ func main() {
 			menu.Update()
 			menuLanguage = language
 		}
-		label := "Sing Man · " + translate("Stopped", "已停止")
+		label := "Sing Man - " + translate("Stopped", "已停止")
 		if running {
-			label = "Sing Man · " + translate("Running", "运行中")
-			switch mode {
-			case "proxy":
-				label += " · " + translate("System proxy", "系统代理")
-			case "tun":
-				label += " · " + translate("TUN", "虚拟网卡")
-			case "mixed":
-				label += " · " + translate("Dual", "组合模式")
-			}
+			label = "Sing Man - " + translate("Running", "运行中")
 		}
 		if mode != trayMode {
 			tray.SetIcon(trayModeIcon(mode))
@@ -343,7 +352,7 @@ func main() {
 	}
 	updateTray()
 	backend.refreshTray = func() { application.InvokeAsync(updateTray) }
-	stopMonitor, err := monitorWindow(instance, attributes, show, backend.quit)
+	stopMonitor, err := monitorWindow(instance, attributes, show, requestExit)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -416,9 +425,13 @@ func removeUserData(dir string) error {
 			return err
 		}
 	}
+	return retryRemoval(func() error { return os.RemoveAll(dir) })
+}
+
+func retryRemoval(remove func() error) error {
 	var err error
 	for range 20 {
-		if err = os.RemoveAll(dir); err == nil {
+		if err = remove(); err == nil {
 			return nil
 		}
 		time.Sleep(250 * time.Millisecond)

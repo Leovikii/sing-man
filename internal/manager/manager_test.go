@@ -46,6 +46,53 @@ func TestCleanUpdateFiles(t *testing.T) {
 	}
 }
 
+func TestPreferencePatch(t *testing.T) {
+	isolatedMaintenance(t)
+	for _, test := range []struct {
+		body   string
+		status int
+	}{
+		{`{"language":"en"}`, 200}, {`{"themeMode":"dark"}`, 200}, {`{"themeMode":null}`, 400}, {`{"colorScheme":"unknown"}`, 400}, {`{"invalid":"system"}`, 400}, {`{}`, 400}, {`{"colorScheme":"pink"}`, 200},
+	} {
+		res := httptest.NewRecorder()
+		Manager{}.savePreferences(res, httptest.NewRequest("PUT", "/preferences", strings.NewReader(test.body)))
+		if res.Code != test.status {
+			t.Fatal(test.body, res.Code)
+		}
+	}
+	cfg, err := configuration.ReadSettings(SettingsPath)
+	if err != nil || cfg.Appearance != (Preferences{Theme: "dark", Language: "en", Color: "pink"}) {
+		t.Fatal(cfg, err)
+	}
+}
+
+func TestRenameDoesNotRequireReadableArchive(t *testing.T) {
+	isolatedMaintenance(t)
+	const id = "baf0f1d1-5555-4000-8000-000000000002"
+	state := State{Schema: 1, Overrides: true, Profiles: []profile{{ID: id, Source: "local", Name: "local"}}}
+	if err := commitProfileCache(id, profileCache{Raw: []byte("{}")}, state); err != nil {
+		t.Fatal(err)
+	}
+	stale := "stale"
+	rename := Command{Kind: "saveProfile", ID: id, Source: "local", Name: "renamed", ExpectedRevision: &stale}
+	if err := rename.prepareSubscription(t.Context()); err == nil || !strings.Contains(err.Error(), "changed outside") {
+		t.Fatal("accepted stale rename", err)
+	}
+	if err := os.Chmod(filepath.Join(ConfigDir, "profiles", id+".json"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ProfileContent(id); err == nil {
+		t.Fatal("read unsafe archive")
+	}
+	cmd := Command{Kind: "saveProfile", ID: id, Source: "local", Name: "renamed"}
+	if err := cmd.prepareSubscription(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if cmd.prepared.Validate || cmd.prepared.Target.Name != "renamed" {
+		t.Fatal("rename touched content")
+	}
+}
+
 func TestPanelTargetCacheRevalidatesExpiredAndReplacedProcesses(t *testing.T) {
 	var cache panelTargetCache
 	defer cache.invalidate(nil)
@@ -128,6 +175,27 @@ func TestRestoreCoreConfigurationAfterPackageRemoval(t *testing.T) {
 }
 
 func TestReinstallRestoresRetainedCoreBoot(t *testing.T) {
+	fresh := State{}
+	if boot := reinstalledCoreBoot(&fresh, false); boot != nil || fresh.Boot == nil || !*fresh.Boot || !fresh.Delayed {
+		t.Fatal(fresh)
+	}
+	if enabled, delayed := fresh.Startup(false, false); !enabled || !delayed {
+		t.Fatal("pending preference", fresh)
+	}
+	if boot := reinstalledCoreBoot(&fresh, true); boot != nil {
+		t.Fatal("placeholder enabled boot", boot)
+	}
+	fresh.Delayed = false
+	if fresh.startupDelayForChange(false, false, true, nil) {
+		t.Fatal("lost immediate startup preference")
+	}
+	if boot := reinstalledCoreBoot(&State{}, true); boot == nil || !boot.Enabled || !boot.Delayed {
+		t.Fatal(boot)
+	}
+	off := false
+	if boot := reinstalledCoreBoot(&State{Boot: &off}, true); boot == nil || boot.Enabled {
+		t.Fatal(boot)
+	}
 	enabled := true
 	state := State{Boot: &enabled, Delayed: true}
 	if boot := reinstalledCoreBoot(&state, true); boot == nil || !boot.Enabled || !boot.Delayed || state.ProfileRequired {
@@ -148,7 +216,7 @@ func TestStartupDelayUsesObservedBootMode(t *testing.T) {
 		{"active delay overrides saved immediate startup", false, false, true, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if got := (State{Delayed: test.stored}).StartupDelay(test.nativeBoot, test.helper); got != test.want {
+			if _, got := (State{Delayed: test.stored}).Startup(test.nativeBoot, test.helper); got != test.want {
 				t.Fatalf("StartupDelay = %v, want %v", got, test.want)
 			}
 		})
@@ -181,26 +249,52 @@ func TestStartupDelayDefaultsOnlyWhenEnabling(t *testing.T) {
 	}
 }
 
-func TestCoreDownloadAccelerationPersistence(t *testing.T) {
-	previousDir := StateDir
-	StateDir = t.TempDir()
-	t.Cleanup(func() { StateDir = previousDir })
-	if readUpdate("core").Direct {
+func TestGlobalDownloadAccelerationPersistence(t *testing.T) {
+	isolatedMaintenance(t)
+	if !readUpdate("core").Accelerate || !readUpdate("app").Accelerate {
 		t.Fatal("acceleration was disabled by default")
 	}
-	if err := setUpdate("core", updateState{State: "available", Version: "1.14.7", Preview: true}); err != nil {
+	if err := setUpdateOption("core", true); err != nil {
 		t.Fatal(err)
 	}
-	if err := setCoreDirect(true); err != nil {
+	off := false
+	if err := (Manager{}).mutate(t.Context(), command{Kind: "setAccelerate", Accelerate: &off}); err != nil {
 		t.Fatal(err)
 	}
-	if job := readUpdate("core"); !job.Direct || !job.Preview || job.State != "idle" || job.Version != "" {
+	if err := setUpdate("core", updateState{State: "checkError"}); err != nil {
+		t.Fatal(err)
+	}
+	if job := readUpdate("core"); job.Accelerate || readUpdate("app").Accelerate || !job.Preview || job.State != "idle" || job.Version != "" {
 		t.Fatalf("unexpected persisted download options: %+v", job)
 	}
-	if err := setCoreDirect(false); err != nil {
+	if err := SaveCLIMode(CLIMode{WebUI: true}); err != nil {
 		t.Fatal(err)
 	}
-	if readUpdate("core").Direct {
+	if err := SavePreferences(Preferences{Theme: "dark", Language: "zh-Hans", Color: "blue"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(updatePath("core")); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, err := configuration.ReadSettings(SettingsPath); err != nil || cfg.Updates.Accelerate || !cfg.Updates.CorePreview || cfg.Appearance.Language != "zh-Hans" || !cfg.Linux.WebUI {
+		t.Fatal("lost preferences", err)
+	}
+	if job := readUpdate("core"); job.Accelerate || readUpdate("app").Accelerate || !job.Preview {
+		t.Fatal("preferences depend on temporary job data")
+	}
+	if err := setUpdate("app", updateState{State: "updating", ID: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := setUpdateOption("accelerate", true); err != nil {
+		t.Fatal(err)
+	}
+	if readUpdate("app").Accelerate {
+		t.Fatal("in-flight job changed connection")
+	}
+	if err := setUpdate("app", updateState{State: "installError"}); err != nil {
+		t.Fatal(err)
+	}
+	if !readUpdate("core").Accelerate || !readUpdate("app").Accelerate || readUpdate("app").State != "installError" {
 		t.Fatal("acceleration did not persist when re-enabled")
 	}
 }
@@ -254,7 +348,7 @@ func TestPortTemplate(t *testing.T) {
 
 func TestDashboard(t *testing.T) {
 	const input = `{"inbounds":[{"type":"mixed","listen_port":1080}]}`
-	config, _, _, err := configuration.PrepareDesktopDashboard([]byte(input))
+	config, _, _, err := configuration.PrepareDashboard([]byte(input))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -438,7 +532,7 @@ func TestClashDashboardDownloadsBeforeListening(t *testing.T) {
 	}
 }
 func TestOverrideDefaultAndExplicitPreference(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "manager.json")
+	path := filepath.Join(t.TempDir(), "device.json")
 	state, err := readStateFile(path)
 	if err != nil || !state.Overrides {
 		t.Fatalf("expected an enabled default: %+v, %v", state, err)
@@ -455,6 +549,170 @@ func TestOverrideDefaultAndExplicitPreference(t *testing.T) {
 		loaded, err := readStateFile(path)
 		if err != nil || loaded.Overrides != enabled {
 			t.Fatalf("preference changed after reload: %+v, %v", loaded, err)
+		}
+	}
+}
+
+func TestOfflineRenameWritesOnlyIndex(t *testing.T) {
+	isolatedMaintenance(t)
+	const id = "baf0f1d1-5555-4000-8000-000000000001"
+	p := profile{ID: id, Source: "nodes", Name: "Travel", Address: "https://example.org/", UpdatedAt: "2026-12-16T00:00:00Z"}
+	if err := (configuration.ProfileIndex{Active: id, Profiles: []profile{p}}).Save(ConfigDir); err != nil {
+		t.Fatal(err)
+	}
+	input := Command{Kind: "saveProfile", ID: id, Source: p.Source, Name: "Home", Address: p.Address}
+	if err := (Manager{}).run(t.Context(), input); err != nil {
+		t.Fatal(err)
+	}
+	state, err := readState()
+	if err != nil || state.ActiveProfileID != id || len(state.Profiles) != 1 || state.Profiles[0].Name != "Home" || state.Profiles[0].UpdatedAt != p.UpdatedAt {
+		t.Fatal("unexpected rename result", err)
+	}
+	if fileExists(SettingsPath) || fileExists(filepath.Join(StateDir, "device.json")) {
+		t.Fatal("rename wrote unrelated state")
+	}
+}
+
+func TestProfileConflictAndRemovalRecovery(t *testing.T) {
+	isolatedMaintenance(t)
+	const id = "baf0f1d1-5555-4000-8000-000000000001"
+	state := State{Schema: 1, Overrides: true, Profiles: []profile{{ID: id, Source: "local", Name: "local"}}}
+	cache := profileCache{Raw: []byte("{}")}
+	if err := commitProfileCache(id, cache, state); err != nil {
+		t.Fatal(err)
+	}
+	input := Command{prepared: &configuration.ProfileChange{}, baseDigest: configDigest(cache.Raw)}
+	if _, err := input.targetCache(id); err != nil {
+		t.Fatal(err)
+	}
+	if err := configuration.WriteProfile(ConfigDir, id, []byte("edited")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := input.targetCache(id); err == nil {
+		t.Fatal("download accepted concurrent edit")
+	}
+	edit := Command{Kind: "saveProfile", ID: id, Source: "local", Content: "{}", Name: "local", ExpectedRevision: &input.baseDigest}
+	if err := edit.prepareSubscription(t.Context()); err == nil || !strings.Contains(err.Error(), "changed outside") {
+		t.Fatal("stale editor accepted", err)
+	}
+	if err := replaceProfileCache(t.Context(), state, State{}, id, cache, nil); err == nil {
+		t.Fatal("removed concurrent edit")
+	}
+	// Simulate interruption after removing the archive, before updating the index.
+	undo, err := json.Marshal(configurationUndo{State: state, ProfileID: id, Old: cache})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(configTransaction, undo, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := configuration.WriteProfile(ConfigDir, id, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := recoverConfiguration(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := ProfileContent(id); err != nil || !bytes.Equal(raw, cache.Raw) {
+		t.Fatal("archive not restored", err)
+	}
+	if err := (Manager{}).manageProfile(t.Context(), state, platform.Core{}, Command{Kind: "removeProfile", ID: id}); err != nil {
+		t.Fatal(err)
+	}
+	if next, err := readState(); err != nil || len(next.Profiles) != 0 {
+		t.Fatal("index not cleared", err)
+	}
+	if raw, err := ProfileContent(id); err != nil || raw != nil {
+		t.Fatal("archive not removed", err)
+	}
+}
+
+func TestRefuseSharedWorkDir(t *testing.T) {
+	for _, target := range []string{"data", "", t.TempDir()} {
+		if err := resetDirectory(t.Context(), target); err == nil || err.Error() != "unknown directory" {
+			t.Fatal(target, err)
+		}
+	}
+	if err := checkResetPath("/proc"); err == nil {
+		t.Fatal("accepted mount point")
+	}
+	if err := resetWork(platform.Core{WorkDir: "/var/lib/sing-box", Config: "/var/lib/sing-box/config.json"}); err == nil {
+		t.Fatal("accepted configuration inside work directory")
+	}
+	dir := t.TempDir()
+	if err := resetWork(platform.Core{WorkDir: dir}); err == nil {
+		t.Fatal("accepted shared path")
+	}
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(t.TempDir(), link); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkResetPath(link); err == nil {
+		t.Fatal("accepted linked path")
+	}
+}
+
+func TestDraftPreviewDoesNotWrite(t *testing.T) {
+	isolatedMaintenance(t)
+	request := httptest.NewRequest("POST", "/configuration", strings.NewReader(`{"source":"local","content":"{}"}`))
+	response := httptest.NewRecorder()
+	Manager{}.Handler().ServeHTTP(response, request)
+	if response.Code != 200 || response.Header().Get("Cache-Control") != "no-store" || !strings.Contains(response.Body.String(), `"content":"{}"`) {
+		t.Fatalf("%d %s", response.Code, response.Body.String())
+	}
+	for _, dir := range []string{ConfigDir, StateDir} {
+		if entries, err := os.ReadDir(dir); err != nil || len(entries) > 0 {
+			t.Fatalf("preview wrote %v: %v", entries, err)
+		}
+	}
+}
+
+func TestMissingLinuxSettings(t *testing.T) {
+	isolatedMaintenance(t)
+	if err := saveState(State{Schema: 1, Delayed: true, Overrides: true}); err != nil {
+		t.Fatal(err)
+	}
+	s, err := readState()
+	if err != nil || !s.Delayed {
+		t.Fatal(s, err)
+	}
+}
+func TestPanelInvalidationDuringResolution(t *testing.T) {
+	var cache panelTargetCache
+	start := processStart(os.Getpid())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if target := cache.get(t.Context(), func(context.Context) (int, string, dashboard.Endpoint) {
+			cache.invalidate(nil)
+			return os.Getpid(), start, dashboard.Endpoint{}
+		}); target != nil {
+			t.Error("stale target")
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("resolution held mutex")
+	}
+	target := cache.get(t.Context(), func(context.Context) (int, string, dashboard.Endpoint) {
+		return os.Getpid(), start, dashboard.Endpoint{}
+	})
+	target.proxy.ErrorHandler(httptest.NewRecorder(), nil, context.Canceled)
+	if cache.target != target {
+		t.Fatal("cancellation invalidated proxy")
+	}
+}
+
+func TestSnapshotLogs(t *testing.T) {
+	for _, tc := range []struct {
+		lines []string
+		want  string
+	}{
+		{nil, "[]"},
+		{[]string{"WARN one", "", "ERROR two"}, `[{"time":"","level":"WARN","message":{"text":"WARN one"}},{"time":"","level":"ERROR","message":{"text":"ERROR two"}}]`},
+	} {
+		if got, err := json.Marshal(snapshotLogs(tc.lines)); err != nil || string(got) != tc.want {
+			t.Fatalf("%s: %v", got, err)
 		}
 	}
 }

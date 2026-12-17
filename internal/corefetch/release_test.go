@@ -77,27 +77,14 @@ func TestRejectUnverifiedMetadata(t *testing.T) {
 	}
 }
 
-func TestDownloadAccelerationDefaults(t *testing.T) {
-	for _, direct := range []bool{false, true} {
-		client, err := New(Options{Platform: "debian", Arch: "amd64", Direct: direct})
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer client.Close()
-		want := AccelerationEndpoint
-		if direct {
-			want = ""
-		}
-		if client.relay != want {
-			t.Fatalf("direct=%v selected %q, want %q", direct, client.relay, want)
-		}
-	}
-}
+type testTransport func(*http.Request) (*http.Response, error)
+
+func (f testTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
 func TestRelayUsesSameConnectionAndRejectsTamperedDownload(t *testing.T) {
 	for _, body := range []string{"package", "tamper!", "too small or large"} {
 		t.Run(body, func(t *testing.T) {
-			options := Options{Platform: "debian", Arch: "amd64"}
+			options := Options{Platform: "debian", Arch: "amd64", Accelerate: true}
 			release := fixture(t, "1.14.7", options.Platform, options.Arch, "package")
 			relay := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
@@ -116,8 +103,15 @@ func TestRelayUsesSameConnectionAndRejectsTamperedDownload(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			client.relay = relay.URL
 			client.http = relay.Client()
+			transport := client.http.Transport
+			client.http.Transport = testTransport(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Host != "gh-proxy.org" {
+					t.Fatalf("unexpected host %s", req.URL.Host)
+				}
+				req.URL.Host = relay.Listener.Addr().String()
+				return transport.RoundTrip(req)
+			})
 			asset, err := client.Resolve(context.Background())
 			if err != nil {
 				t.Fatal(err)
@@ -133,5 +127,24 @@ func TestRelayUsesSameConnectionAndRejectsTamperedDownload(t *testing.T) {
 				t.Fatalf("tampered download left on disk: %v, %v", err, statErr)
 			}
 		})
+	}
+}
+
+func TestRelayFailureDoesNotRetryDirect(t *testing.T) {
+	client, err := New(Options{Platform: "windows", Arch: "amd64", Accelerate: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	attempts := 0
+	client.http.Transport = testTransport(func(req *http.Request) (*http.Response, error) {
+		attempts++
+		if req.URL.Host != "gh-proxy.org" {
+			t.Fatalf("unexpected fallback: %s", req.URL)
+		}
+		return &http.Response{StatusCode: http.StatusBadGateway, Body: http.NoBody}, nil
+	})
+	if _, err := client.Resolve(t.Context()); err == nil || attempts != 1 {
+		t.Fatal(attempts, err)
 	}
 }

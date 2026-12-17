@@ -11,6 +11,12 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+const (
+	PowerSuspend         = 4
+	PowerResumeSuspend   = 7
+	PowerResumeAutomatic = 18
+)
+
 const routeLossDelay = 4 * time.Second
 
 var openFileMapping = kernel.NewProc("OpenFileMappingW")
@@ -119,6 +125,8 @@ type pausePolicy struct {
 	loss     routeLoss
 	sleep    int64
 	refresh  bool
+	retry    <-chan time.Time
+	retries  int
 }
 
 func newPausePolicy(session *controlSession) *pausePolicy {
@@ -134,7 +142,13 @@ func (p *pausePolicy) close() {
 		p.timer.Stop()
 		p.deadline = nil
 	}
+	p.retry, p.retries = nil, 0
 	p.observed, p.loss = PauseState{}, routeLoss{}
+}
+
+func (p *pausePolicy) resume() {
+	p.sleep = 0
+	p.refresh = true
 }
 
 func (p *pausePolicy) update() {
@@ -144,6 +158,11 @@ func (p *pausePolicy) update() {
 	}
 	defer s.operation.Unlock()
 	e := s.current.Load()
+	// The controller arms the policy only after it has handed over the proxy backup.
+	if e != nil && e.awaitingPolicy && e.isRunning() {
+		p.close()
+		return
+	}
 	if e == nil || !e.autoPause || !e.isRunning() {
 		p.sleep = 0
 		p.close()
@@ -157,13 +176,18 @@ func (p *pausePolicy) update() {
 	if pausedAt == 0 && p.observed != e.pause {
 		p.close()
 		p.observed = e.pause
+		p.refresh = true
+	}
+	if pausedAt == 0 && p.unwatch == nil && p.retry == nil && p.retries <= watchRetries {
 		unwatch, err := WatchDefaultRoutes(p.wake)
 		if err != nil {
 			log.Printf("watch physical default routes: %v", err)
+			p.retry = WatchRetry(p.retries)
+			p.retries++
 		} else {
 			p.unwatch, p.routes = unwatch, p.wake
+			p.refresh = true
 		}
-		p.refresh = true
 	}
 	if pausedAt == 0 && p.refresh {
 		p.refresh = false

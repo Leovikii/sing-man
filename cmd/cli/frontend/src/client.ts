@@ -19,8 +19,8 @@ export async function request<T>(path: string, options?: RequestInit): Promise<T
 
 export const getIdentity = (signal?: AbortSignal) => request<Identity>('identity', { signal })
 
-export function authenticate(path: 'login' | 'setup', username: string, password: string, remember: boolean) {
-  return request<Identity>(path, { method: 'POST', body: JSON.stringify({ username, password, remember }) })
+export function authenticate(path: 'login' | 'setup', username: string, password: string) {
+  return request<Identity>(path, { method: 'POST', body: JSON.stringify({ username, password }) })
 }
 
 async function connectDashboard(path: string) {
@@ -49,16 +49,17 @@ export function makeHost(identity: Identity): FrontendHost {
   let checkedOnLoad = false
   let backgroundCheck: AbortController | undefined
   let invalidateSnapshot: (() => void) | undefined
-  let schedulePoll: (() => void) | undefined
+  let handshake: Promise<void> | undefined
+  let connected = false
+  let refreshPreferences: (() => void) | undefined
+  let preferenceTimer: number | undefined
   const pollDelay = () => awaitingUpdate ? 1500 :
-    dashboardWaitSince !== undefined && Date.now() - dashboardWaitSince < 30000 ? 3000 : 60000
+    dashboardWaitSince !== undefined && Date.now() - dashboardWaitSince < 30000 ? 3000 : connected ? 180000 : 60000
   const track = (snapshot: HostSnapshot) => {
-    const previousDelay = pollDelay()
     awaitingUpdate = Boolean(snapshot.coreRemovalPending) || Object.values(snapshot.updates ?? {}).some(update => update.state === 'updating')
     const awaitingDashboard = snapshot.status === 'running' &&
       (snapshot.dashboard.state === 'loading' || snapshot.dashboard.state === 'downloading')
     dashboardWaitSince = awaitingDashboard ? dashboardWaitSince ?? Date.now() : undefined
-    if (previousDelay !== pollDelay()) schedulePoll?.()
     return snapshot
   }
   return {
@@ -76,10 +77,19 @@ export function makeHost(identity: Identity): FrontendHost {
       void connectDashboard(path).then(url => tab.location.replace(url), () => tab.close())
     },
     preferences: {
-      read: () => request<AppearancePreferences>('preferences'),
-      save: async value => { await request('preferences', { method: 'PUT', body: JSON.stringify(value) }) },
+      read: async () => {
+        await handshake
+        return request<AppearancePreferences>('preferences')
+      },
+      save: (_, change) => request<AppearancePreferences>('preferences', { method: 'PUT', body: JSON.stringify(change) }),
+      subscribe: refresh => {
+        refreshPreferences = refresh
+        return () => { refreshPreferences = undefined }
+      },
     },
     read: async signal => {
+      await handshake
+      signal.throwIfAborted()
       const snapshot = await request<HostSnapshot>('snapshot', { signal })
       if (signal.aborted) return snapshot
       track(snapshot)
@@ -121,31 +131,75 @@ export function makeHost(identity: Identity): FrontendHost {
         throw error
       }
     },
-    subscribe: invalidate => {
+    pollDelay,
+    refreshPreferences: () => refreshPreferences?.(),
+    subscribe: (invalidate, schedule) => {
       invalidateSnapshot = invalidate
-      let timer: number | undefined
-      const schedule = () => {
-        window.clearTimeout(timer)
-        if (!document.hidden) timer = window.setTimeout(() => {
-          invalidate()
+      let reconnect: number | undefined
+      let stream: EventSource | undefined
+      let release: (() => void) | undefined
+      const connect = () => {
+        if (document.hidden || !window.EventSource) return
+        const source = stream = new EventSource('/api/v1/events')
+        source.onopen = () => {
+          connected = true
           schedule()
-        }, pollDelay())
+          if (release) release()
+          else {
+            invalidate()
+            refreshPreferences?.()
+          }
+        }
+        source.onmessage = ({ data }) => {
+          if (data === 'preferences' || data === 'all') {
+            window.clearTimeout(preferenceTimer)
+            preferenceTimer = window.setTimeout(() => refreshPreferences?.(), 60)
+          }
+          if (data === 'all' || data === 'state') invalidate()
+          if (data.startsWith('state:')) {
+            const revision = Number(data.slice(6))
+            invalidate(Number.isSafeInteger(revision) && revision > 0 ? revision : undefined)
+          }
+        }
+        source.onerror = () => {
+          release?.()
+          if (connected) {
+            connected = false
+            schedule()
+          }
+          if (source.readyState === EventSource.CLOSED) {
+            reconnect = window.setTimeout(connect, 30000)
+          }
+        }
       }
-      schedulePoll = schedule
-      schedule()
-      document.addEventListener('visibilitychange', schedule)
+      if (window.EventSource) {
+        // Subscribe before the initial reads so a concurrent commit cannot fall in the gap.
+        handshake = new Promise<void>(resolve => {
+          const timeout = window.setTimeout(() => release?.(), 250)
+          release = () => {
+            window.clearTimeout(timeout)
+            release = undefined
+            handshake = undefined
+            resolve()
+          }
+        })
+        connect()
+      }
       return () => {
-        window.clearTimeout(timer)
-        document.removeEventListener('visibilitychange', schedule)
+        stream?.close()
+        connected = false
+        release?.()
+        window.clearTimeout(reconnect)
+        window.clearTimeout(preferenceTimer)
         if (backgroundCheck) {
           backgroundCheck.abort()
           backgroundCheck = undefined
           checkedOnLoad = false
         }
-        schedulePoll = undefined
         invalidateSnapshot = undefined
       }
     },
-    readConfiguration: (id, signal) => request(id ? `configuration?profileId=${encodeURIComponent(id)}` : 'configuration', { signal }),
+    previewDraft: (input, signal) => request('configuration', { method: 'POST', body: JSON.stringify(input), signal }),
+    readConfiguration: (id, signal, preview) => request(`configuration?profileId=${encodeURIComponent(id)}${preview ? '&preview=1' : ''}`, { signal }),
   }
 }

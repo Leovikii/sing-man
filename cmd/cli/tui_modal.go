@@ -3,15 +3,17 @@ package main
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/rivo/uniseg"
 )
 
 type tuiField struct {
-	label, value string
-	cursor       int
-	password     bool
+	label, value, initial string
+	choices               []string
+	cursor                int
+	password, optional    bool
 }
 
 type tuiModal struct {
@@ -22,6 +24,7 @@ type tuiModal struct {
 	submit                 func(context.Context, []string) tuiResult
 	confirm                func()
 	pending                bool
+	inputs                 [3]tuiField
 	err                    error
 	pager                  bool
 	danger                 bool
@@ -32,14 +35,16 @@ type tuiModal struct {
 
 func (s *tui) form(title, activity string, fields []tuiField, submit func(context.Context, []string) tuiResult) {
 	for i := range fields {
+		fields[i].initial = fields[i].value
 		fields[i].cursor = len(fields[i].value)
 	}
 	s.modal = &tuiModal{title: title, accept: "Save", activity: activity, fields: fields, submit: submit}
 }
 
 func (s *tui) confirm(title, target string, action func()) {
+	verb, _, _ := strings.Cut(title, " ")
 	s.modal = &tuiModal{
-		title: title, message: target, accept: "Confirm", confirm: action,
+		title: title, message: target, accept: verb, confirm: action,
 	}
 }
 
@@ -53,6 +58,9 @@ func (s *tui) modalButton(index int) {
 		return
 	}
 	if s.busy {
+		return
+	}
+	if !modal.canSubmit() {
 		return
 	}
 	if modal.confirm != nil {
@@ -72,9 +80,59 @@ func (s *tui) modalButton(index int) {
 	})
 }
 
+func (m *tuiModal) canSubmit() bool {
+	if m.pending {
+		return false
+	}
+	if m.confirm != nil {
+		return true
+	}
+	for _, field := range m.fields {
+		if !field.optional && (field.value == "" || !field.password && strings.TrimSpace(field.value) == "") {
+			return false
+		}
+	}
+	return m.dirty()
+}
+
+func (m *tuiModal) dirty() bool {
+	for _, f := range m.fields {
+		if len(f.choices) == 0 && f.value != f.initial {
+			return true
+		}
+	}
+	for _, f := range m.inputs {
+		if f.value != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *tuiModal) turnSource(step int) {
+	f := &m.fields[0]
+	old := slices.Index(f.choices, f.value)
+	next := (old + step + len(f.choices)) % len(f.choices)
+	m.inputs[old] = m.fields[2]
+	f.value = f.choices[next]
+	m.fields[1].optional = f.value == "local"
+	input := m.inputs[next]
+	input.label = "Configuration file"
+	if f.value != "local" {
+		input.label = "Subscription URL"
+	}
+	m.inputs[next] = tuiField{}
+	m.fields[2] = input
+	m.err = nil
+}
+
 func (s *tui) handleModal(event tuiInput) {
 	modal := s.modal
 	if modal.pending {
+		return
+	}
+	if event.key == "escape" && modal.dirty() {
+		modal.focus = len(modal.fields)
 		return
 	}
 	if event.key == "escape" || modal.pager && event.key == "text" && event.text == "q" {
@@ -82,28 +140,27 @@ func (s *tui) handleModal(event tuiInput) {
 		return
 	}
 	if modal.pager {
-		switch event.key {
-		case "up", "wheelup":
-			modal.scroll--
-		case "down", "wheeldown":
-			modal.scroll++
-		case "pageup":
-			modal.scroll -= max(1, s.height-2)
-		case "pagedown":
-			modal.scroll += max(1, s.height-2)
-		case "home":
-			modal.scroll, modal.horizontal = 0, 0
-		case "end":
-			modal.scroll = len(modal.lines)
-		case "left":
-			modal.horizontal = max(0, modal.horizontal-8)
-		case "right":
-			modal.horizontal = min(modal.horizontal+8, max(0, modal.maxLineWidth-(s.width-5)))
-		}
-		modal.scroll = max(0, min(modal.scroll, max(0, len(modal.lines)-max(1, s.height-2))))
+		modal.scrollPage(event, s.width, s.height)
 		return
 	}
-
+	if modal.focus == 0 && len(modal.fields) > 0 && len(modal.fields[0].choices) > 0 {
+		switch event.key {
+		case "left":
+			modal.turnSource(-1)
+			return
+		case "right", "enter":
+			modal.turnSource(1)
+			return
+		case "text":
+			if event.text == " " {
+				modal.turnSource(1)
+			}
+			return
+		case "up", "down", "tab", "backtab":
+		default:
+			return
+		}
+	}
 	fields := len(modal.fields)
 	switch event.key {
 	case "up", "backtab":
@@ -217,11 +274,15 @@ func skipTerminal(value string, offset int) string {
 	return ""
 }
 
-func (s *tui) drawModal(frame *strings.Builder, left, top, cardWidth, height int) {
-	modal := s.modal
+func (s *tui) drawModal(frame *strings.Builder, left, top, cardWidth, height int, modal *tuiModal) {
 	width, x, y := cardWidth-5, left+3, top
 	fmt.Fprintf(frame, "\x1b[%d;%dH", y, left)
-	s.cardEdge(frame, s.text(modal.title), cardWidth, false)
+	title, cancel := s.text(modal.title), "Cancel"
+	if modal.dirty() {
+		cancel = "Discard"
+		title += "  " + s.text("Unsaved changes")
+	}
+	s.cardEdge(frame, title, cardWidth, false)
 	line := func(focused bool) {
 		y++
 		fmt.Fprintf(frame, "\x1b[%d;%dH", y, left)
@@ -262,6 +323,19 @@ func (s *tui) drawModal(frame *strings.Builder, left, top, cardWidth, height int
 		line(modal.focus == position)
 		prefix := min(24, width/3) + 1
 		label := tuiPad(s.text(field.label), prefix-1)
+		if len(field.choices) > 0 {
+			value := "‹ " + s.text(sourceLabels[slices.Index(field.choices, field.value)]) + " ›"
+			if uniseg.StringWidth(value)+prefix > width {
+				prefix = 0
+			} else {
+				frame.WriteString(label + " ")
+			}
+			frame.WriteString(s.color(tuiAccent) + clipTerminal(value, width-prefix) + tuiReset)
+			if !modal.pending {
+				s.hit(y, x, x+width-1, func() { modal.focus = position; modal.turnSource(1) })
+			}
+			continue
+		}
 		value, caret := field.window(width - prefix)
 		fmt.Fprintf(frame, "%s %s", label, value)
 		if !modal.pending && modal.focus == position {
@@ -280,10 +354,36 @@ func (s *tui) drawModal(frame *strings.Builder, left, top, cardWidth, height int
 		}
 	}
 	line(modal.focus >= len(modal.fields))
-	cells := []tuiCell{s.button("Cancel", func() { s.modal = nil }), s.button(modal.accept, func() { s.modalButton(1) })}
+	cells := []tuiCell{s.button(cancel, func() { s.modal = nil }), s.button(modal.accept, func() { s.modalButton(1) })}
 	cells[1].tone = tuiAccent
+	if !modal.canSubmit() {
+		cells[1].action = nil
+	}
 	if modal.danger {
 		cells[1].tone = tuiDanger
 	}
 	s.layoutCells(frame, x, y, tuiButtonWidth(cells, (width-2)/2), 0, modal.focus-len(modal.fields), cells, s.modalButton)
+}
+
+func (modal *tuiModal) scrollPage(event tuiInput, width, height int) {
+	switch event.key {
+	case "up", "wheelup":
+		modal.scroll--
+	case "down", "wheeldown":
+		modal.scroll++
+	case "pageup":
+		modal.scroll -= max(1, height-2)
+	case "pagedown":
+		modal.scroll += max(1, height-2)
+	case "home":
+		modal.scroll, modal.horizontal = 0, 0
+	case "end":
+		modal.scroll = len(modal.lines)
+	case "left":
+		modal.horizontal = max(0, modal.horizontal-8)
+	case "right":
+		modal.horizontal = min(modal.horizontal+8, max(0, modal.maxLineWidth-(width-5)))
+	}
+	modal.scroll = max(0, min(modal.scroll, max(0, len(modal.lines)-max(1, height-2))))
+	return
 }

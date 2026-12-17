@@ -43,7 +43,7 @@ func installApp(ctx context.Context, current string, job updateState) (_ string,
 			result = errors.Join(result, os.RemoveAll(work))
 		}
 	}()
-	record, err := fetchRelease(ctx, current, job.Version, work)
+	record, err := fetchRelease(ctx, current, job.Version, work, job)
 	if err != nil {
 		return "", err
 	}
@@ -63,7 +63,7 @@ func installApp(ctx context.Context, current string, job updateState) (_ string,
 	}
 	// Stage the exact installed release before modifying the package database.
 	undo := appUndo{Version: current, Directory: work}
-	previous, err := fetchRelease(ctx, current, current, work)
+	previous, err := fetchRelease(ctx, current, current, work, job)
 	if err != nil {
 		return record.Version, err
 	}

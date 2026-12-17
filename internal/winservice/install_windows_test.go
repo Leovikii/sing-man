@@ -85,7 +85,7 @@ func TestInstalledServiceAcceptsOfficialKernel(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
-	source, err := corefetch.New(corefetch.Options{Platform: "windows", Arch: "amd64", Direct: true})
+	source, err := corefetch.New(corefetch.Options{Platform: "windows", Arch: "amd64", Accelerate: false})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +193,7 @@ func TestInstalledServiceTUNAndDisconnect(t *testing.T) {
 	tun := fmt.Sprintf(`{"type":"tun","interface_name":%q,"address":["172.29.232.1/30"],"auto_route":false}`, name)
 	mixed := fmt.Sprintf(`{"type":"mixed","listen":"127.0.0.1","listen_port":%d}`, port)
 	config := func(inbounds string) []byte {
-		return fmt.Appendf(nil, `{"inbounds":[%s],"outbounds":[{"type":"direct","tag":"direct"}]}`, inbounds)
+		return fmt.Appendf(nil, `{"inbounds":[%s],"outbounds":[{"type":"direct","tag":"accelerate"}]}`, inbounds)
 	}
 	result, err := client.Call(ctx, Request{Operation: Start, Mode: "tun", Config: config(tun)})
 	if err != nil || result.Status.PID == 0 || result.Status.Mode != "tun" {
@@ -260,7 +260,7 @@ func TestOfficialWindowsCoreLifecycle(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
-	client, err := corefetch.New(corefetch.Options{Platform: "windows", Arch: "amd64", Direct: true})
+	client, err := corefetch.New(corefetch.Options{Platform: "windows", Arch: "amd64", Accelerate: false})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -303,7 +303,7 @@ func TestOfficialWindowsCoreLifecycle(t *testing.T) {
 	if err := listener.Close(); err != nil {
 		t.Fatal(err)
 	}
-	raw := fmt.Appendf(nil, `{"inbounds":[{"type":"mixed","listen":"127.0.0.1","listen_port":%d}],"outbounds":[{"type":"direct","tag":"direct"}]}`, port)
+	raw := fmt.Appendf(nil, `{"inbounds":[{"type":"mixed","listen":"127.0.0.1","listen_port":%d}],"outbounds":[{"type":"direct","tag":"accelerate"}]}`, port)
 	checked, err := e.check(ctx, e.executable(), raw)
 	if err != nil {
 		t.Fatal(err)
@@ -378,6 +378,17 @@ func TestRecoverInterruptedKernelReplacement(t *testing.T) {
 				if err := createCoreJournal(root, true); err != nil {
 					t.Fatal(err)
 				}
+			}
+			if state.journal && state.candidate {
+				name, err := windows.UTF16PtrFromString(filepath.Join(root, "core", "version"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				handle, err := windows.CreateFile(name, windows.GENERIC_READ, 0, nil, windows.OPEN_EXISTING, 0, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				time.AfterFunc(125*time.Millisecond, func() { windows.CloseHandle(handle) })
 			}
 			if err := recoverCore(root); err != nil {
 				t.Fatal(err)

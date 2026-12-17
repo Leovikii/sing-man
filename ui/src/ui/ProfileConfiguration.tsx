@@ -1,178 +1,96 @@
-import { useCallback, useEffect, useId, useImperativeHandle, useMemo, useRef, useState, type ComponentProps, type CSSProperties, type FormEvent, type MouseEventHandler, type ReactNode, type Ref } from 'react'
-import {
-  Field, Input, Menu, MenuItem, MenuList, MenuPopover, MenuTrigger, MessageBar, MessageBarBody,
-  Overflow, OverflowItem, Spinner, useEventCallback, useOverflowMenu, useOverflowVisibility,
-} from '@fluentui/react-components'
+import { memo, useLayoutEffect, useCallback, useEffect, useId, useRef, useState, type ComponentProps, type FormEvent, type MouseEventHandler, type ReactNode } from 'react'
+import { Menu, MenuItem, MenuTrigger, MenuPopover, MenuList, Tab, TabList, Field, Input, Textarea, MessageBar, MessageBarBody, Spinner } from '@fluentui/react-components'
 import { Button, IconButton } from './Button'
-import { Add16Regular, ArrowClockwise16Regular, Checkmark16Regular, Code16Regular, Delete16Regular, DocumentSettings16Regular, Edit16Regular, MoreHorizontal16Regular } from '@fluentui/react-icons'
-import { ConfigurationContent } from './ConfigurationContent'
-import { configAddress, type FrontendHost, type HostProfile, type ProfileCommand } from './host'
+import { Clock16Regular, Cloud16Regular, CloudLink16Regular, Folder16Regular, MoreHorizontal16Regular, Add16Regular, ArrowClockwise16Regular, Code16Regular, Delete16Regular, DocumentSettings16Regular, Edit16Regular } from '@fluentui/react-icons'
+import { configAddress, profileFailure, type FrontendHost, type HostProfile, type HostSnapshot, type ProfileCommand } from './host'
 import { useLanguage } from './LanguageProvider'
 import { ProductDialog } from './ProductDialog'
 import { DropdownOption, Select } from './Select'
+import { SettingsSelect } from './AppearanceSettings'
 import { SettingsCard } from './SettingsLayout'
-import { uiText } from './text'
 import './profile-configuration.css'
 
 export type ConfigurationAction = 'add' | 'preview' | 'edit' | 'delete'
-export type ProfileAction = Exclude<ConfigurationAction, 'add'>
-type OpenConfiguration = (action: ConfigurationAction, trigger: HTMLElement | null) => void
+type OpenConfiguration = (action: ConfigurationAction, trigger: HTMLElement | null, target?: HostProfile) => void
 
-const profileActions = {
-  preview: { label: 'Preview', accessibleLabel: 'Preview configuration', icon: Code16Regular, priority: 1 },
-  edit: { label: 'Edit', accessibleLabel: 'Edit profile', icon: Edit16Regular, priority: 2 },
-  delete: { label: 'Delete', accessibleLabel: 'Delete profile', icon: Delete16Regular, priority: 0 },
-} as const
-
-function configurationTimestamp(updated: string) {
-  const date = updated.trim().replace(/^(\d{4}-\d{2}-\d{2}) /, '$1T')
-  const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(date)
-  const time = /^\d{10}$/.test(date) ? Number(date) * 1000 : /^\d{13}$/.test(date) ? Number(date) : Date.parse(dateOnly ? `${date}T00:00:00` : date)
-  return { time, dateOnly }
+export interface ProfileUpdate {
+  inactive?: boolean
+  activeName?: string
+  pending: boolean
+  failed: boolean
+  onUpdate(): void
 }
 
-function formatRecentUpdate(locale: string, time: number, dateOnly: boolean, now: number, justNow: string) {
-  if (!Number.isFinite(time)) return ''
-  const minutes = Math.max(0, Math.floor((now - time) / 60_000))
-  if (!dateOnly && minutes < 1440) {
-    if (minutes < 1) return justNow
-    const relative = new Intl.RelativeTimeFormat(locale, { style: 'short' })
-    return minutes < 60 ? relative.format(-minutes, 'minute') : relative.format(-Math.floor(minutes / 60), 'hour')
-  }
-  const year = new Date(time).getFullYear() === new Date(now).getFullYear() ? undefined : '2-digit'
-  return new Intl.DateTimeFormat(locale, { year, month: 'numeric', day: 'numeric' }).format(time)
+function PreviewButton({ disabled, onClick }: { disabled: boolean; onClick: MouseEventHandler<HTMLButtonElement> }) {
+  const { t } = useLanguage()
+  return <IconButton icon={<Code16Regular />} label={t('Preview configuration')} disabled={disabled} onClick={onClick} />
 }
 
-export type ProfileUpdate = { state: 'idle' | 'updating' | 'success' | 'failed'; date: number; dateOnly: boolean; updated: string; available?: boolean; error?: string; onUpdate(): Promise<void> }
-
-export function useProfileUpdate(profile: string, updatedAt: string | null | undefined, update: () => Promise<boolean>): ProfileUpdate {
-  const { locale } = useLanguage()
-  const [feedback, setFeedback] = useState<{ profile: string; state: 'updating' | 'success' | 'failed' }>()
-  const inFlight = useRef(false)
-  const { time, dateOnly } = configurationTimestamp(updatedAt ?? '')
-  const updated = useMemo(() => Number.isFinite(time)
-      ? new Intl.DateTimeFormat(locale, { dateStyle: 'short', timeStyle: dateOnly ? undefined : 'short' }).format(time)
-      : updatedAt ?? '', [locale, time, dateOnly, updatedAt])
-
-  useEffect(() => {
-    if (feedback?.state !== 'success') return
-    const timer = window.setTimeout(() => setFeedback(undefined), 2000)
-    return () => window.clearTimeout(timer)
-  }, [feedback])
-
-  const onUpdate = useEventCallback(async () => {
-    if (!profile || inFlight.current) return
-    inFlight.current = true
-    setFeedback({ profile, state: 'updating' })
-    let success = false
-    try { success = await update() }
-    finally {
-      inFlight.current = false
-      setFeedback({ profile, state: success ? 'success' : 'failed' })
-    }
-  })
-
-  return {
-    state: feedback?.profile === profile ? feedback.state : 'idle',
-    available: Boolean(profile),
-    date: time, dateOnly, updated,
-    onUpdate,
-  }
-}
-
-export function ProfileAddButton({ disabled, onClick }: { disabled: boolean; onClick: MouseEventHandler<HTMLButtonElement> }) {
+function ProfileAddButton({ disabled, onClick }: { disabled: boolean; onClick: MouseEventHandler<HTMLButtonElement> }) {
   const { t } = useLanguage()
   return <Button size="small" className="profile-action-button" icon={<Add16Regular aria-hidden="true" />}
     disabled={disabled} data-add-profile onClick={onClick}><span className="profile-action-label">{t('Add profile')}</span></Button>
 }
 
-function ProfileUpdateButton({ update, busy, available }: {
-  update: ProfileUpdate
-  busy: boolean
-  available: boolean
-}) {
-  const { t, locale } = useLanguage()
-  const [now, setNow] = useState(Date.now)
-  const { date, dateOnly } = update
-  useEffect(() => {
-    if (!Number.isFinite(date) || dateOnly) return
-    let timer: number | undefined
-    const schedule = () => {
-      window.clearInterval(timer)
-      if (!document.hidden) {
-        setNow(Date.now())
-        timer = window.setInterval(() => setNow(Date.now()), 30_000)
-      }
-    }
-    schedule()
-    document.addEventListener('visibilitychange', schedule)
-    return () => { window.clearInterval(timer); document.removeEventListener('visibilitychange', schedule) }
-  }, [date, dateOnly])
-  const timeLabel = formatRecentUpdate(locale, date, dateOnly, now, t('Just now'))
-  const label = t(update.state === 'failed' ? 'Retry configuration update' : 'Update profile')
-  const updating = update.state === 'updating'
-  const success = update.state === 'success'
-  const icon = updating ? <Spinner size="tiny" aria-hidden="true" />
-    : success ? <Checkmark16Regular aria-hidden="true" /> : <ArrowClockwise16Regular aria-hidden="true" />
-  available = available && (update.available ?? true)
-  return <Button size="small" className="profile-action-button profile-update-button" icon={icon}
-    aria-label={label} aria-description={update.updated ? `${t('Last updated')} ${update.updated}` : undefined}
-    aria-busy={updating || undefined} disabled={!available || (busy && !updating)} disabledFocusable={updating}
-    onClick={() => { if (available && !busy && !updating) void update.onUpdate() }}>
-    <span className="profile-action-label">{updating ? t('Updating...') : success ? t('Just now') : update.state === 'failed' ? label : timeLabel || label}</span>
-  </Button>
-}
-
-interface ProfileActionsProps extends ComponentProps<typeof ProfileUpdateButton> {
-  actions: readonly ProfileAction[]
-  canOpen: boolean
+function ProfileActions({ profile, running, busy, update, onOpen }: {
+  profile: HostProfile
   running: boolean
-  onOpen: OpenConfiguration
-}
-
-function ProfileOverflowMenu({ actions, disabled, deleteReason, onOpen }: {
-  actions: readonly ProfileAction[]
-  disabled(action: ProfileAction): boolean
-  deleteReason?: string
+  busy: boolean
+  update: ProfileUpdate
   onOpen: OpenConfiguration
 }) {
   const { t } = useLanguage()
-  const { itemVisibility } = useOverflowVisibility()
-  const { ref, isOverflowing } = useOverflowMenu<HTMLDivElement>()
-  const trigger = useRef<HTMLButtonElement>(null)
-  if (!isOverflowing) return null
-  const more = t('More configuration actions')
-  return <div ref={ref} className="profile-command">
-    <Menu hasIcons>
+  const group = useRef<HTMLDivElement>(null)
+  const more = useRef<HTMLButtonElement>(null)
+  const menu = useRef<HTMLDivElement>(null)
+  const restore = useRef(false)
+  const [overflow, setOverflow] = useState(false)
+  const remote = profile.source !== 'local'
+  const reason = running ? t('Stop sing-box to delete the selected profile') : undefined
+  useLayoutEffect(() => {
+    const element = group.current!
+    if (restore.current) {
+      restore.current = false
+      ;(more.current ?? element.querySelector<HTMLButtonElement>('button:not(:disabled)'))?.focus({ preventScroll: true })
+    }
+    const container = element.parentElement!
+    const measure = () => {
+      const size = element.querySelector('button')!.getBoundingClientRect().width
+      const gap = parseFloat(getComputedStyle(element).columnGap)
+      const next = container.clientWidth < (remote ? 3 : 2) * (size + gap) - gap
+      if (next === overflow) return
+      restore.current = element.contains(document.activeElement) || !!menu.current?.contains(document.activeElement)
+      setOverflow(next)
+    }
+    const observer = new ResizeObserver(measure)
+    observer.observe(container)
+    observer.observe(element)
+    measure()
+    return () => observer.disconnect()
+  }, [remote, overflow])
+  return <div ref={group} className="profile-actions">
+    {profile.source !== 'local' && <IconButton
+      label={t(update.failed ? 'Retry configuration update' : 'Update profile')}
+      icon={update.pending ? <Spinner size="tiny" /> : <ArrowClockwise16Regular />}
+      disabled={busy && !update.pending} disabledFocusable={update.pending} aria-busy={update.pending}
+      onClick={() => { if (!busy && !update.pending) update.onUpdate() }} />}
+    {overflow ? <Menu>
       <MenuTrigger disableButtonEnhancement>
-        <IconButton ref={trigger} icon={<MoreHorizontal16Regular aria-hidden="true" />} label={more} />
+        <IconButton ref={more} label={t('More profile actions')} icon={<MoreHorizontal16Regular />} disabled={busy} />
       </MenuTrigger>
-      <MenuPopover><MenuList>{actions.filter(action => itemVisibility[action] === false).map(action => {
-        const { label, icon: Icon } = profileActions[action]
-        return <MenuItem key={action} icon={<Icon aria-hidden="true" />} disabledFocusable={disabled(action)}
-          aria-description={action === 'delete' ? deleteReason : undefined}
-          onClick={() => { if (!disabled(action)) onOpen(action, trigger.current) }}>{t(label)}</MenuItem>
-      })}</MenuList></MenuPopover>
-    </Menu>
+      <MenuPopover><MenuList ref={menu}>
+        <MenuItem icon={<Edit16Regular />} disabled={busy} onClick={() => onOpen('edit', more.current, profile)}>{t('Edit profile')}</MenuItem>
+        <MenuItem icon={<Delete16Regular />} disabled={busy || running} title={reason} aria-description={reason}
+          onClick={() => { if (!busy && !running) onOpen('delete', more.current, profile) }}>{t('Delete profile')}</MenuItem>
+      </MenuList></MenuPopover>
+    </Menu> : <>
+    <IconButton label={t('Edit profile')} icon={<Edit16Regular />} disabled={busy}
+      onClick={event => onOpen('edit', event.currentTarget, profile)} />
+    <IconButton label={t('Delete profile')} icon={<Delete16Regular />} disabled={busy} disabledFocusable={running}
+      description={reason}
+      onClick={event => { if (!running) onOpen('delete', event.currentTarget, profile) }} />
+    </>}
   </div>
-}
-
-export function ProfileActions({ actions, canOpen, running, onOpen, ...buttonProps }: ProfileActionsProps) {
-  const { t } = useLanguage()
-  const disabled = (action: ProfileAction) => buttonProps.busy || !canOpen || (action === 'delete' && running)
-  const deleteReason = running && canOpen ? t('Stop sing-box to delete the selected profile') : undefined
-  return <Overflow padding={0}><div className="profile-actions" style={{ '--profile-command-count': actions.length } as CSSProperties}>
-    {actions.map(action => {
-      const { accessibleLabel, icon: Icon, priority } = profileActions[action]
-      return <OverflowItem key={action} id={action} priority={priority}><div className="profile-command">
-        <IconButton icon={<Icon aria-hidden="true" />} label={t(accessibleLabel)} description={action === 'delete' ? deleteReason : undefined}
-          disabled={action !== 'delete' && disabled(action)} disabledFocusable={action === 'delete' && disabled(action)}
-          onClick={event => { if (!disabled(action)) onOpen(action, event.currentTarget) }} />
-      </div></OverflowItem>
-    })}
-    <ProfileOverflowMenu actions={actions} disabled={disabled} deleteReason={deleteReason} onOpen={onOpen} />
-    <OverflowItem id="update" pinned><div className="profile-update"><ProfileUpdateButton {...buttonProps} /></div></OverflowItem>
-  </div></Overflow>
 }
 
 interface ProfilePickerProps {
@@ -182,7 +100,7 @@ interface ProfilePickerProps {
   onProfile(id: string): void
 }
 
-export function ProfilePicker({ profiles, profileId, disabled, onProfile }: ProfilePickerProps) {
+function ProfilePicker({ profiles, profileId, disabled, onProfile }: ProfilePickerProps) {
   const { t } = useLanguage()
   const [open, setOpen] = useState(false)
   useEffect(() => { if (disabled) setOpen(false) }, [disabled])
@@ -190,64 +108,120 @@ export function ProfilePicker({ profiles, profileId, disabled, onProfile }: Prof
   return <Select className="service-profile-select" aria-label={t('Profile')}
     value={name ?? t('Choose a profile')} selectedOptions={name ? [profileId] : []} disabled={!profiles.length} aria-disabled={disabled || undefined}
     open={!disabled && open} onOpenChange={(_, data) => setOpen(!disabled && data.open)}
-    onOptionSelect={(_, data) => { if (!disabled && data.optionValue && data.optionValue !== profileId) onProfile(data.optionValue) }}>
+    onOptionSelect={(_, data) => { if (!disabled && data.optionValue) onProfile(data.optionValue) }}>
     {profiles.map(profile => <DropdownOption key={profile.id} value={profile.id} text={profile.name}>{profile.name}</DropdownOption>)}
   </Select>
 }
 
-export function ConfigurationCard({ profiles, profileId, profileUpdate, showUpdateError = true, running, busy, canManage = true, onSelect, onOpen }: {
+const sources = {
+  local: { label: 'Local configuration', Icon: Folder16Regular },
+  subscription: { label: 'Remote configuration', Icon: Cloud16Regular },
+  nodes: { label: 'Remote nodes', Icon: CloudLink16Regular },
+} as const
+
+const ProfileTime = memo(function ProfileTime({ updatedAt }: { updatedAt: string }) {
+  const { t, locale } = useLanguage()
+  const element = useRef<HTMLTimeElement>(null)
+  const time = Date.parse(updatedAt)
+  const [now, setNow] = useState(Date.now)
+
+  useEffect(() => {
+    if (!element.current) return
+    let visible = false
+    let timer: number | undefined
+    const refresh = () => {
+      window.clearTimeout(timer)
+      if (!visible || document.hidden) return
+      const current = Date.now()
+      setNow(current)
+      const age = current - time
+      const unit = age < 3_600_000 ? 60_000 : 3_600_000
+      if (age >= 0 && age < 86_400_000) timer = window.setTimeout(refresh, unit - age % unit)
+      else if (age < 0 && age > -86_400_000) timer = window.setTimeout(refresh, -age)
+    }
+    const observer = new IntersectionObserver(([entry]) => {
+      visible = entry.isIntersecting
+      refresh()
+    })
+    observer.observe(element.current)
+    document.addEventListener('visibilitychange', refresh)
+    return () => {
+      observer.disconnect()
+      document.removeEventListener('visibilitychange', refresh)
+      window.clearTimeout(timer)
+    }
+  }, [time])
+
+  if (!Number.isFinite(time)) return null
+  const date = new Date(time)
+  const full = t('Last updated') + ' ' + date.toLocaleString(locale, { dateStyle: 'medium', timeStyle: 'short' })
+  const pad = (n: number) => String(n).padStart(2, '0')
+  const day = pad(date.getMonth() + 1) + '/' + pad(date.getDate())
+  const age = now - time
+  let text: string
+  if (age < 0 || age >= 86_400_000) {
+    text = date.getFullYear() === new Date(now).getFullYear()
+      ? day + ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes())
+      : date.getFullYear() + '/' + day
+  } else if (age < 60_000) {
+    text = t('Just now')
+  } else {
+    const minutes = age < 3_600_000
+    text = new Intl.RelativeTimeFormat(locale, { style: 'narrow' }).format(-Math.floor(age / (minutes ? 60_000 : 3_600_000)), minutes ? 'minute' : 'hour')
+  }
+  return <time ref={element} dateTime={updatedAt} title={full} aria-description={full}><Clock16Regular aria-hidden="true" />{text}</time>
+})
+
+export function ConfigurationCard({ inert, profiles, profileId, running, busy, canManageProfiles, onProfile, profileUpdate, onOpen, compact = false, problem }: {
   profiles: readonly HostProfile[]
   profileId: string
-  profileUpdate: ProfileUpdate
-  showUpdateError?: boolean
   running: boolean
   busy: boolean
-  canManage?: boolean
-  onSelect(id: string): Promise<void>
+  canManageProfiles?: boolean
+  onProfile(id: string): void
+  profileUpdate: ProfileUpdate
   onOpen: OpenConfiguration
+  inert?: boolean
+  compact?: boolean
+  problem?: string
 }) {
   const { t } = useLanguage()
-  const switching = useRef(false)
-  const [pending, setPending] = useState(false)
-  const [error, setError] = useState('')
-  const selected = profiles.some(profile => profile.id === profileId)
-  const actions: ProfileAction[] = ['preview']
-  if (canManage) actions.push('edit', 'delete')
-  const locked = busy || pending
-  const select = async (id: string) => {
-    if (locked || switching.current) return
-    switching.current = true
-    setError('')
-    setPending(true)
-    try { await onSelect(id) }
-    catch (error) { setError(error instanceof Error ? error.message : 'Could not switch profile') }
-    finally { switching.current = false; setPending(false) }
-  }
-  return <SettingsCard title={t('Profiles')} icon={<DocumentSettings16Regular aria-hidden="true" />}
-    action={canManage && <ProfileAddButton disabled={locked} onClick={event => onOpen('add', event.currentTarget)} />}>
-    <div className="configuration-selector">
-      <ProfilePicker profiles={profiles} profileId={profileId} disabled={locked} onProfile={id => void select(id)} />
-      <ProfileActions actions={actions} update={profileUpdate} busy={locked} available={selected}
-        canOpen={selected} running={running} onOpen={onOpen} />
+  const selected = profiles.find(profile => profile.id === profileId)
+  const source = selected && sources[selected.source]
+  return <section inert={inert} className={compact ? 'service-card' : 'settings-card profile-card'} aria-label={t('Profile')}>
+    <div className="service-card-heading">
+      <div className="profile-heading">
+        <h3><DocumentSettings16Regular aria-hidden="true" />{t('Profile')}</h3>
+        {source && <span><source.Icon aria-hidden="true" />{t(source.label)}</span>}
+        {selected?.updatedAt && <ProfileTime key={selected.updatedAt} updatedAt={selected.updatedAt} />}
+      </div>
+      {canManageProfiles && <ProfileAddButton disabled={busy} onClick={event => onOpen('add', event.currentTarget)} />}
     </div>
-    {pending && <div className="configuration-meta" role="status"><Spinner size="tiny" />{t('Switching profile…')}</div>}
-    {showUpdateError && profileUpdate.state === 'failed' && <MessageBar intent="error"><MessageBarBody>{profileUpdate.error ?? t('Configuration update failed.')}</MessageBarBody></MessageBar>}
-    {profileUpdate.state === 'success' && !running && <div className="configuration-meta">{t('Saved. Applies on next start.')}</div>}
-    {error && <MessageBar intent="error"><MessageBarBody>{t(error)}</MessageBarBody></MessageBar>}
-  </SettingsCard>
+    <div className="configuration-selector">
+      <div className="profile-picker">
+        <ProfilePicker profiles={profiles} profileId={profileId} disabled={busy} onProfile={onProfile} />
+        {selected && <PreviewButton disabled={busy} onClick={event => onOpen('preview', event.currentTarget, selected)} />}
+      </div>
+      {canManageProfiles && selected && <ProfileActions profile={selected} update={profileUpdate} busy={busy}
+        running={running} onOpen={onOpen} />}
+    </div>
+    {profileUpdate.inactive && <span className="configuration-meta">{profileUpdate.activeName ? <>{t('Current profile')} <bdi>{profileUpdate.activeName}</bdi></> : t('Could not switch profile')}</span>}
+    {problem && <MessageBar intent="error"><MessageBarBody>{problem}</MessageBarBody></MessageBar>}
+  </section>
 }
 
-export function ConfigurationPage({ overrideSwitch, overrides, notice, inert, ...card }: ComponentProps<typeof ConfigurationCard> & {
+export function ConfigurationPage({ overrideSwitch, overrides, notice, lockOverrides, ...card }: ComponentProps<typeof ConfigurationCard> & {
   overrideSwitch?: ReactNode
   overrides?: ReactNode
   notice?: ReactNode
-  inert?: boolean
+  lockOverrides: boolean
 }) {
   const { t } = useLanguage()
-  return <div className="service-settings-page" inert={inert}>
+  return <div className="service-settings-page">
     <ConfigurationCard {...card} />
     {notice}
-    {(overrideSwitch || overrides) && <SettingsCard title={t('Config override')} icon={<Code16Regular aria-hidden="true" />} action={overrideSwitch}>{overrides}</SettingsCard>}
+    {(overrideSwitch || overrides) && <SettingsCard inert={lockOverrides} title={t('Config override')} icon={<Code16Regular aria-hidden="true" />} action={overrideSwitch}>
+      {overrides}</SettingsCard>}
   </div>
 }
 
@@ -257,90 +231,146 @@ interface ConfigurationRequest {
   trigger: HTMLElement | null
   id: number
   open: boolean
-  updated: string
 }
 
-export function useConfigurationDialog(profile: HostProfile | undefined, updated: string) {
+export function useConfigurationDialog(profile: HostProfile | undefined) {
   const [request, setRequest] = useState<ConfigurationRequest>()
-  const open: OpenConfiguration = (action, trigger) => setRequest(current => ({ action, profile, updated, trigger, id: (current?.id ?? 0) + 1, open: true }))
-  const close = () => setRequest(current => current && { ...current, open: false })
+  const open: OpenConfiguration = (action, trigger, target = profile) => {
+    setRequest(current => ({ action, profile: action === 'add' ? undefined : target, trigger, id: (current?.id ?? 0) + 1, open: true }))
+  }
+  const close = () => setRequest(current => current && current.id === request?.id ? { ...current, open: false } : current)
   return { request, open, close }
 }
 
-export function ConfigurationDialog({ request, profileId, running, read, onCommand, onClose, acceptsLocal, onWindowClose, ref }: {
+export function ConfigurationDialog({ request, profileId, running, read, previewDraft, onCommand, onClose, profiles, desktop }: {
   request: ConfigurationRequest
   profileId: string
   running: boolean
   read: FrontendHost['readConfiguration']
-  onCommand?: (command: ProfileCommand) => Promise<void>
+  previewDraft: FrontendHost['previewDraft']
+  onCommand?: (command: ProfileCommand) => Promise<HostSnapshot>
   onClose(): void
-  acceptsLocal?: boolean
-  onWindowClose?(): void
-  ref?: Ref<{ closeWindow(): void }>
+  profiles: readonly HostProfile[]
+  desktop: boolean
 }) {
   const { t, locale } = useLanguage()
-  const { action, profile, open, trigger } = request
+  const { profile, open, trigger } = request
+  const action = request.action === 'preview' ? 'edit' : request.action
   const editing = action === 'edit' || action === 'add'
   const initialName = action === 'edit' ? profile?.name ?? '' : ''
   const initialAddress = action === 'edit' ? profile?.address ?? '' : ''
   const [name, setName] = useState(initialName)
-  const [address, setAddress] = useState(initialAddress)
-  const [local, setLocal] = useState<{ filename: string; content: string }>()
+  const initialSource = profile?.source ?? 'subscription'
+  const [source, setSource] = useState<HostProfile['source']>(initialSource)
+  const [addresses, setAddresses] = useState({ subscription: initialSource === 'subscription' ? initialAddress : '', nodes: initialSource === 'nodes' ? initialAddress : '' })
+  const address = source === 'local' ? '' : addresses[source]
+  const [original, setOriginal] = useState('')
+  const revision = useRef<string>(undefined)
+  const [local, setLocal] = useState<string>()
+  const editor = useRef<HTMLTextAreaElement>(null)
+  const [reading, setReading] = useState(action === 'edit' && initialSource === 'local')
   const file = useRef<HTMLInputElement>(null)
   const nameInput = useRef<HTMLInputElement>(null)
   const addressInput = useRef<HTMLInputElement>(null)
   const [error, setError] = useState('')
   const [fieldError, setFieldError] = useState<{ field: 'name' | 'address'; message: string }>()
-  const [confirmDiscard, setConfirmDiscard] = useState(false)
-  const closingWindow = useRef(false)
+  const [preview, setPreview] = useState(request.action === 'preview')
+  const [draft, setDraft] = useState<{ content?: string; digest?: string; error?: string }>()
   const [busy, setBusy] = useState(false)
   const writing = useRef(false)
-  const keepEditing = useRef<HTMLButtonElement>(null)
-  const focusedField = useRef<HTMLElement>(null)
   const requestId = useRef<string>(undefined)
   const form = useId()
-  const dirty = name !== initialName || address !== initialAddress || Boolean(local)
-  const deleteTarget = !running && profile?.id === profileId ? profile : undefined
-  useEffect(() => { if (confirmDiscard) keepEditing.current?.focus() }, [confirmDiscard])
-  const resume = () => { closingWindow.current = false; setConfirmDiscard(false); focusedField.current?.focus({ preventScroll: true }) }
-  const load = useCallback((signal: AbortSignal) => read(profile?.id ?? null, signal), [read, profile?.id])
-  const close = () => {
-    if (writing.current) return
-    if (editing && dirty) setConfirmDiscard(true)
-    else onClose()
-  }
-  const discard = () => {
-    onClose()
-    if (closingWindow.current) onWindowClose?.()
-  }
-  useImperativeHandle(ref, () => ({ closeWindow: () => {
-    if (writing.current) return
-    closingWindow.current = true
-    if (editing && dirty) setConfirmDiscard(true)
-    else discard()
-  } }))
-  const perform = async (work: () => Promise<void>) => {
+  const content = source === 'local' && local !== original ? local : undefined
+  const replaced = source !== initialSource || address !== initialAddress || content !== undefined
+  const changed = name !== initialName || replaced
+  const dirty = (action === 'edit' && source !== initialSource) || name !== initialName || (local !== undefined && local !== original) ||
+    addresses.nodes !== (initialSource === 'nodes' ? initialAddress : '') ||
+    addresses.subscription !== (initialSource === 'subscription' ? initialAddress : '')
+  const current = profiles.find(item => item.id === profile?.id)
+  const unchanged = current && current.source === profile?.source && current.address === profile.address && current.updatedAt === profile.updatedAt && current.name === profile.name
+  const deleteTarget = unchanged && (!running || current.id !== profileId) ? current : undefined
+  const canSave = changed && name.trim() !== '' && (source === 'local'
+    ? (local ?? original).trim() !== '' || (initialSource === 'local' && content === undefined)
+    : address.trim() !== '') && !busy && !reading && !!onCommand
+  useEffect(() => {
+    if (!open || !editing || !dirty || desktop) return
+    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = true }
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [open, editing, dirty, desktop])
+  const load = useCallback((signal: AbortSignal) => read(profile?.id ?? '', signal), [read, profile?.id])
+  useEffect(() => {
+    if (!open || action !== 'edit' || initialSource !== 'local') return
+    const controller = new AbortController()
+    void load(controller.signal).then(file => {
+      if (controller.signal.aborted) return
+      revision.current = file ? file.revision : ''
+      if (file) setOriginal(file.content)
+      else setError('Could not read configuration')
+    }).catch(() => { if (!controller.signal.aborted) setError('Could not read configuration') })
+      .finally(() => { if (!controller.signal.aborted) setReading(false) })
+    return () => controller.abort()
+  }, [open, action, initialSource, load])
+  useEffect(() => {
+    if (!open || !preview || reading || draft) return
+    const controller = new AbortController()
+    const { signal } = controller
+    const run = async () => {
+      if (source !== 'local' && !configAddress(address.trim())) return { error: 'Enter an HTTPS address' }
+      if (profile && source !== 'local' && source === initialSource && address.trim() === initialAddress) {
+        return await read(profile.id, signal, true) ?? { error: 'Could not read configuration' }
+      }
+      return previewDraft({ source, address: address.trim(), content: source === 'local' ? local ?? original : undefined }, signal)
+    }
+    void run().then(value => { if (!signal.aborted) setDraft('error' in value && value.error ? { error: profileFailure(value.error) ?? 'Could not read configuration' } : value) })
+      .catch(() => { if (!signal.aborted) setDraft({ error: 'Could not read configuration' }) })
+    return () => controller.abort()
+  }, [open, preview, reading, draft, initialSource, initialAddress, source, address, local, original, profile, previewDraft, read])
+  const perform = async (work: () => Promise<HostSnapshot>) => {
     if (writing.current) return
     writing.current = true
     setBusy(true)
     setError('')
     try { await work(); onClose() }
-    catch (error) { setError(error instanceof Error ? error.message : 'Operation failed') }
+    catch (error) {
+      const message = error instanceof Error ? error.message : 'Operation failed'
+      setPreview(false)
+      if (message === 'Preview changed. Preview again.') setDraft(undefined)
+      setError(editing && message === 'Configuration changed on the device' ? 'Configuration changed. Reopen it.' : message)
+      requestAnimationFrame(() => (source === 'local' ? editor : addressInput).current?.focus())
+    }
     finally { writing.current = false; setBusy(false) }
   }
   const save = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-    if (confirmDiscard || writing.current) return
+    if (writing.current || !canSave) return
+    if (profile && !unchanged) {
+      setError('Configuration changed. Reopen it.')
+      return
+    }
     const nextName = name.trim()
     const nextAddress = address.trim()
     if (!nextName || [...nextName].length > 128) {
+      setPreview(false)
       setFieldError({ field: 'name', message: nextName ? 'Profile name must be at most 128 characters' : 'Enter a profile name' })
-      nameInput.current?.focus()
+      requestAnimationFrame(() => nameInput.current?.focus())
       return
     }
-    if (!configAddress(nextAddress) && !(acceptsLocal && !nextAddress && (local || profile?.local))) {
+    if (source === 'local' && (initialSource !== 'local' || content !== undefined)) {
+      try {
+        const parsed: unknown = JSON.parse(content ?? '')
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || new Blob([content ?? '']).size > 4 * 1024 * 1024) throw new Error()
+      } catch {
+        setError('Choose a valid JSON configuration up to 4 MiB')
+        setPreview(false)
+        requestAnimationFrame(() => editor.current?.focus())
+        return
+      }
+    }
+    if (source !== 'local' && !configAddress(nextAddress)) {
       setFieldError({ field: 'address', message: 'Enter an HTTPS address' })
-      addressInput.current?.focus()
+      setPreview(false)
+      requestAnimationFrame(() => addressInput.current?.focus())
       return
     }
     setFieldError(undefined)
@@ -352,65 +382,79 @@ export function ConfigurationDialog({ request, profileId, running, read, onComma
         const hex = Array.from(bytes, value => value.toString(16).padStart(2, '0')).join('')
         requestId.current = [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-')
       }
-      void perform(() => onCommand({ kind: 'saveProfile', id: action === 'add' ? null : profile?.id ?? null, name: nextName, address: nextAddress, requestId: requestId.current, content: local?.content }))
+      void perform(() => onCommand({ kind: 'saveProfile', previewDigest: draft?.digest, id: action === 'add' ? null : profile?.id ?? null, name: nextName, address: nextAddress, requestId: requestId.current, expectedRevision: replaced ? revision.current : undefined, source, content }))
     }
   }
-  const title = action === 'preview' ? t('Preview') : action === 'add' ? t('Add profile') : action === 'delete' ? t('Delete profile?')
-    : t(acceptsLocal ? 'Edit profile' : 'Edit subscription')
+  const title = action === 'add' ? t('Add profile') : action === 'delete' ? t('Delete profile?')
+    : t(onCommand ? 'Edit profile' : 'Preview configuration')
 
-  return <ProductDialog open={open} onOpenChange={next => {
-    if (next) return
-    if (confirmDiscard) resume()
-    else close()
-  }} busy={busy} returnFocusTo={trigger}
-    width={action === 'preview' ? 'lg' : 'md'} className={`configuration-dialog configuration-dialog-${action}`} closeLabel={t('Close')} lang={locale}
-    title={(action === 'preview' || action === 'edit') && profile ? `${profile.name} · ${title}` : title}
-    footer={action === 'preview' ? undefined : confirmDiscard ? <>
-      <Button ref={keepEditing} onClick={resume}>{t('Keep editing')}</Button>
-      <Button appearance="primary" onClick={discard}>{t('Discard changes')}</Button>
-    </> : <>
-      <Button data-initial-focus={action === 'delete' ? true : undefined} disabled={busy} onClick={close}>{t('Cancel')}</Button>
+  return <ProductDialog open={open} onOpenChange={next => { if (!next) onClose() }}
+    dirty={editing && onCommand ? dirty : undefined} busy={busy} returnFocusTo={trigger} width={editing ? 'lg' : 'md'}
+    className={`configuration-dialog configuration-dialog-${action}`} closeLabel={t('Close')} lang={locale}
+    title={title}
+    footer={onCommand && <>
+      {action === 'delete' && <Button data-initial-focus disabled={busy} onClick={onClose}>{t('Cancel')}</Button>}
       {action === 'delete'
-        ? <Button appearance="primary" className="ui-destructive-button" disabled={busy || !deleteTarget || !onCommand} icon={busy ? <Spinner size="tiny" /> : undefined}
-          onClick={() => { if (deleteTarget && onCommand) void perform(() => onCommand({ kind: 'removeProfile', id: deleteTarget.id })) }}>{t('Delete')}</Button>
-        : <Button type="submit" form={form} appearance="primary" disabled={busy || !dirty} icon={busy ? <Spinner size="tiny" /> : undefined}>{t('Save')}</Button>}
+        ? <Button appearance="primary" className="ui-destructive-button" disabled={busy || !deleteTarget} icon={busy ? <Spinner size="tiny" /> : undefined}
+          onClick={() => { if (deleteTarget) void perform(() => onCommand({ kind: 'removeProfile', id: deleteTarget.id })) }}>{t('Delete')}</Button>
+        : <Button type="submit" form={form} appearance="primary" disabled={!canSave || (preview && !draft?.content)} icon={busy ? <Spinner size="tiny" /> : undefined}>{t('Save')}</Button>}
     </>}>
     {error && <MessageBar intent="error"><MessageBarBody>{t(error)}</MessageBarBody></MessageBar>}
-    {confirmDiscard && <MessageBar intent="warning"><MessageBarBody>{t('Unsaved changes')}</MessageBarBody></MessageBar>}
-    {action === 'preview' && <ConfigurationContent open={open} loadConfiguration={load} profileName={profile?.name} updated={request.updated} text={uiText[locale]} />}
-    {editing && <form id={form} className="configuration-form" onFocus={event => { focusedField.current = event.target }} onSubmit={save} noValidate>
+    {editing && onCommand && <TabList aria-label={title} selectedValue={preview ? 'preview' : 'edit'} onTabSelect={(_, data) => {
+      if (data.value === 'preview') setError('')
+      setPreview(data.value === 'preview')
+      if (draft?.error) setDraft(undefined)
+    }}>
+      <Tab value="edit">{t('Edit')}</Tab>
+      <Tab value="preview">{t('Preview')}</Tab>
+    </TabList>}
+    {preview && (!draft ? <Spinner label={t('Loading…')} /> : draft.error
+      ? <MessageBar intent="error"><MessageBarBody>{t(draft.error)}</MessageBarBody></MessageBar>
+      : <textarea className="config-code" readOnly spellCheck={false} dir="ltr" aria-label="JSON" value={draft.content} />)}
+    {editing && onCommand && <form id={form} hidden={preview} className="configuration-form" onSubmit={save} noValidate>
+      <Field label={t('Source')}>
+        <SettingsSelect label={t('Source')} value={source} disabled={busy || reading}
+          values={Object.entries(sources).map(([key, { label }]) => [key as HostProfile['source'], t(label)] as const)}
+          onChange={value => { setSource(value); setDraft(undefined); setError(''); setFieldError(undefined) }} />
+      </Field>
+      {source !== 'local' && <div className="configuration-meta">{t(source === 'nodes' ? 'Import nodes only' : 'Download full configuration')}</div>}
+      {profile && source !== initialSource && <MessageBar intent="warning"><MessageBarBody>{t('Saving replaces the configuration.')}</MessageBarBody></MessageBar>}
       <Field label={t('Name')} required validationMessage={fieldError?.field === 'name' ? t(fieldError.message) : undefined}>
-        <Input ref={nameInput} disabled={busy} readOnly={confirmDiscard} value={name}
+        <Input ref={nameInput} disabled={busy} value={name}
           onChange={(_, data) => { setName(data.value); setFieldError(undefined); setError('') }} />
       </Field>
-      <Field label={t('Subscription URL')} required={!acceptsLocal} validationMessage={fieldError?.field === 'address' ? t(fieldError.message) : undefined}>
-        <Input ref={addressInput} type="url" disabled={busy} readOnly={confirmDiscard}
-          value={address} onChange={(_, data) => { setAddress(data.value); setLocal(undefined); setFieldError(undefined); setError('') }} />
-      </Field>
-      {acceptsLocal && <>
+      {source !== 'local' ? <Field label={t('Subscription URL')} required validationMessage={fieldError?.field === 'address' ? t(fieldError.message) : undefined}>
+        <Input ref={addressInput} type="url" disabled={busy}
+          value={address} onChange={(_, data) => { setDraft(undefined); setAddresses({ ...addresses, [source]: data.value }); setFieldError(undefined); setError('') }} />
+      </Field> : <>
         <input ref={file} type="file" accept=".json,application/json" hidden onChange={async event => {
           const chosen = event.target.files?.[0]
           event.target.value = ''
           if (!chosen) return
+          setReading(true)
           try {
             if (chosen.size > 4 * 1024 * 1024) throw new Error()
             const content = await chosen.text()
             const parsed: unknown = JSON.parse(content)
             if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error()
-            setLocal({ filename: chosen.name, content })
+            setDraft(undefined)
+            setLocal(content)
             setFieldError(undefined)
             setName(current => current || chosen.name.replace(/\.json$/i, ''))
-            setAddress('')
             setError('')
           } catch { setError('Choose a valid JSON configuration up to 4 MiB') }
+          finally { setReading(false) }
         }} />
-        <Button appearance="secondary" disabled={busy || confirmDiscard} onClick={() => file.current?.click()}>{t('Choose JSON file')}</Button>
-        {local && <span role="status">{local.filename}</span>}
+        <Button type="button" disabled={busy || reading} onClick={() => file.current?.click()}>{t('Choose JSON file')}</Button>
+        <Field label="JSON" required>
+          <Textarea ref={editor} rows={8} resize="vertical" spellCheck={false} disabled={busy || reading}
+            value={local ?? original} onChange={(_, data) => { setDraft(undefined); setLocal(data.value); setError('') }} />
+        </Field>
       </>}
     </form>}
     {action === 'delete' && <>
       {profile && <p className="configuration-delete-name"><bdi>{profile.name}</bdi></p>}
-      {open && !busy && !deleteTarget && <p role="status">{t(running ? 'Stop sing-box to delete the selected profile' : 'The active profile changed. Try again.')}</p>}
+      {open && !busy && !deleteTarget && <p role="status">{t(!current ? 'Profile no longer exists' : !unchanged ? 'Configuration changed. Reopen it.' : 'Stop sing-box to delete the selected profile')}</p>}
     </>}
   </ProductDialog>
 }

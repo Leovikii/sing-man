@@ -114,3 +114,28 @@ func TestPortScopeAcceptsSinglePortNumber(t *testing.T) {
 		t.Fatalf("single-port gate was not removed: %s, %v", result, err)
 	}
 }
+
+func TestProfileCapabilitiesMatchOverrides(t *testing.T) {
+	const gate = `{"outbounds":[{"type":"direct","tag":"D"}],"route":{"rules":[{"type":"logi\u0063al","outbound":"D","mode":"and","rules":[{"network":"tcp"},{"port":[80],"invert":true}]}]}}`
+	for _, raw := range []string{gate, strings.Replace(gate, "direct", "bridge", 1), "null", "{", "{}", `{"log":{"disabled":true}}`, `{"inbounds":[{"type":"mixed"},{"type":"tun","address":["fdfe:dcba:9876::1/126"]}]}`, `{"inbounds":[{"type":"http"},{"type":"mixed"}]}`} {
+		p := Profile{Raw: []byte(raw)}
+		p.ReadCapabilities()
+		c := p.Capabilities
+		_, ports := WithoutPortLimits(p.Raw, true)
+		_, logs := ApplyLogLevel(p.Raw, "info")
+		lp, ll := LinuxOverrides(p.Raw)
+		_, linux := WithoutPortLimits(p.Raw, false)
+		var modes []string
+		for _, mode := range []string{"proxy", "tun", "mixed"} {
+			if _, err := DesktopInbounds(p.Raw, mode, false); err == nil {
+				modes = append(modes, mode)
+			}
+		}
+		if !reflect.DeepEqual(c.Modes, modes) {
+			t.Fatalf("mode mismatch: %s", raw)
+		}
+		if c.Ports != (ports == nil) || c.Logs != (logs == nil) || lp != (linux == nil) || ll != c.Logs {
+			t.Fatalf("override mismatch: %s", raw)
+		}
+	}
+}

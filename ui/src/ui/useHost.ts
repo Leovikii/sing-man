@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { emptySnapshot, HostError, type FrontendHost, type HostCommand, type HostNotice } from './host'
+import { profileFailure, emptySnapshot, HostError, type FrontendHost, type HostCommand, type HostNotice, type HostSnapshot } from './host'
 
 export function useHost(client: FrontendHost) {
   const [snapshot, setSnapshot] = useState(emptySnapshot)
@@ -10,40 +10,43 @@ export function useHost(client: FrontendHost) {
   const lastTray = useRef(0)
   const retryAfter = useRef(0)
   const reading = useRef<AbortController | null>(null)
-  const writing = useRef<{ controller: AbortController; command: HostCommand; result?: Promise<boolean> } | null>(null)
-  const refreshQueued = useRef(false)
+  const writing = useRef<{ controller: AbortController; command: HostCommand; result?: Promise<HostSnapshot | null> } | null>(null)
+  const revision = useRef(0)
+  // Zero means no work. Unversioned notifications always require a read.
+  const queued = useRef(0)
+  const schedule = useRef<(() => void) | undefined>(undefined)
+  const accept = useCallback((next: HostSnapshot) => {
+    revision.current = next.revision ?? 0
+    if (queued.current <= revision.current) queued.current = 0
+    setSnapshot(next)
+    setUnavailable(false)
+    retryAfter.current = 0
+  }, [])
 
-  const refresh = useCallback(async (): Promise<void> => {
+  const refresh = useCallback(async (target = Infinity): Promise<void> => {
+    if (document.hidden || target <= revision.current) return
     if (writing.current || reading.current) {
-      refreshQueued.current = true
+      queued.current = Math.max(queued.current, target)
       return
     }
     const request = new AbortController()
     reading.current = request
     try {
       const next = await client.read(request.signal)
-      // An invalidation queues another read without discarding the completed snapshot.
-      if (!request.signal.aborted) {
-        setSnapshot(next)
-        setUnavailable(false)
-        retryAfter.current = 0
-      }
+      if (!request.signal.aborted) accept(next)
     } catch {
       if (!request.signal.aborted) {
         setUnavailable(true)
-        refreshQueued.current = false
+        queued.current = 0
         retryAfter.current = Date.now() + 5000
       }
     } finally {
       if (reading.current === request) {
         reading.current = null
-        if (refreshQueued.current) {
-          refreshQueued.current = false
-          if (!document.hidden) void refresh()
-        }
+        schedule.current?.()
       }
     }
-  }, [client])
+  }, [accept, client])
 
   useEffect(() => {
     const tray = snapshot.trayNotice
@@ -62,31 +65,77 @@ export function useHost(client: FrontendHost) {
     setNoticeProfile(undefined)
     lastTray.current = 0
     retryAfter.current = 0
-    void refresh()
-    const visibleRefresh = () => { if (!document.hidden) void refresh() }
-    const poll = () => { if (Date.now() >= retryAfter.current) visibleRefresh() }
-    const unsubscribe = client.subscribe?.(poll)
-    const timer = unsubscribe ? undefined : window.setInterval(poll, 15000)
-    document.addEventListener('visibilitychange', visibleRefresh)
-    window.addEventListener('online', visibleRefresh)
-    return () => {
+    revision.current = 0
+    let timer: number | undefined
+    let batch: number | undefined
+    let target = 0
+    let unsubscribe: (() => void) | undefined
+    const arm = () => {
+      window.clearTimeout(timer)
+      if (document.hidden) return
+      if (queued.current && !reading.current && !writing.current) {
+        const next = queued.current
+        queued.current = 0
+        void refresh(next)
+        return
+      }
+      const normal = client.pollDelay?.() ?? (client.subscribe ? 180000 : 15000)
+      const delay = retryAfter.current ? Math.min(normal, Math.max(60, retryAfter.current - Date.now())) : normal
+      timer = window.setTimeout(() => {
+        if (delay >= 60000) client.refreshPreferences?.()
+        void refresh()
+      }, delay)
+    }
+    const invalidate = (next = Infinity) => {
+      if (document.hidden || next <= revision.current) return
+      target = Math.max(target, next)
+      if (batch !== undefined) return
+      batch = window.setTimeout(() => {
+        batch = undefined
+        const requested = target
+        target = 0
+        void refresh(requested)
+      }, Math.max(60, retryAfter.current - Date.now()))
+    }
+    const stop = () => {
       unsubscribe?.()
-      window.clearInterval(timer)
-      document.removeEventListener('visibilitychange', visibleRefresh)
-      window.removeEventListener('online', visibleRefresh)
+      unsubscribe = undefined
+      window.clearTimeout(timer)
+      window.clearTimeout(batch)
+      batch = undefined
+      target = queued.current = 0
+    }
+    const visible = (event?: Event) => {
+      stop()
+      if (document.hidden) return
+      unsubscribe = client.subscribe?.(invalidate, arm)
+      if (event) {
+        client.refreshPreferences?.()
+        invalidate()
+      } else void refresh()
+    }
+    const online = () => { void refresh() }
+    schedule.current = arm
+    visible()
+    document.addEventListener('visibilitychange', visible)
+    window.addEventListener('online', online)
+    return () => {
+      schedule.current = undefined
+      stop()
+      document.removeEventListener('visibilitychange', visible)
+      window.removeEventListener('online', online)
       reading.current?.abort()
       reading.current = null
       writing.current?.controller.abort()
       writing.current = null
-      refreshQueued.current = false
     }
   }, [client, refresh])
 
-  const execute = useCallback(async (command: HostCommand): Promise<boolean> => {
+  const execute = useCallback(async (command: HostCommand, report?: (message: string) => void): Promise<HostSnapshot | null> => {
     const current = writing.current
     if (current) {
-      if (command.kind !== 'start' || current.command.kind !== 'mode') return false
-      if (!await current.result || current.controller.signal.aborted || writing.current) return false
+      if (command.kind !== 'start' || current.command.kind !== 'mode') return null
+      if (!await current.result || current.controller.signal.aborted || writing.current) return null
     }
     const controller = new AbortController()
     const request: NonNullable<typeof writing.current> = { controller, command }
@@ -94,36 +143,39 @@ export function useHost(client: FrontendHost) {
     reading.current = null
     writing.current = request
     setPending(command)
-    setNotice(null)
-    setNoticeProfile(command.kind === 'update' ? command.id : undefined)
+    const profile = command.kind === 'update' ? command.id : undefined
+    // Keep the inline failure in place until the same profile's retry finishes.
+    if (!profile || profile !== noticeProfile) setNotice(null)
+    setNoticeProfile(profile)
     request.result = (async () => {
       try {
         const next = await client.execute(command, controller.signal)
-        if (controller.signal.aborted) return false
-        setSnapshot(next)
-        setUnavailable(false)
-        retryAfter.current = 0
-        setNotice(next.notice ?? null)
-        return next.notice?.intent !== 'error'
+        if (controller.signal.aborted) return null
+        accept(next)
+        if (next.notice?.intent === 'error') {
+          const reason = next.notice.message
+          const failure = profileFailure('text' in reason ? reason.text : reason.key)
+          if (failure) report?.(failure)
+        }
+        setNotice(report ? null : next.notice ?? null)
+        return next.notice?.intent === 'error' ? null : next
       } catch (error) {
         if (!controller.signal.aborted) {
-          setNotice({ intent: 'error', message: { key: error instanceof HostError ? error.key : 'operationFailed' } })
-          refreshQueued.current = true
+          if (error instanceof HostError && error.key === 'configurationInvalid') report?.('Invalid configuration')
+          if (!report) setNotice({ intent: 'error', message: { key: error instanceof HostError ? error.key : 'operationFailed' } })
+          queued.current = Infinity
         }
-        return false
+        return null
       } finally {
         if (writing.current === request) {
           writing.current = null
           setPending(null)
-          if (refreshQueued.current) {
-            refreshQueued.current = false
-            void refresh()
-          }
+          schedule.current?.()
         }
       }
     })()
     return request.result
-  }, [client, refresh])
+  }, [accept, client, noticeProfile])
 
   const reportNotice = useCallback((value: HostNotice | null) => {
     setNoticeProfile(undefined)

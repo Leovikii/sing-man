@@ -21,8 +21,8 @@ export function useAppearance(store: PreferenceStore, systemLocale?: Locale, ini
   const [error, setError] = useState('')
   const desired = useRef(preferences)
   const saved = useRef(preferences)
-  const fallback = useRef(initial)
-  const writes = useRef(Promise.resolve())
+  const revision = useRef(0)
+  const queue = useRef(Promise.resolve())
   const epoch = useRef(0)
   const systemDark = useSystemDark()
   const { themeMode: theme, colorScheme: scheme, language } = preferences
@@ -31,36 +31,50 @@ export function useAppearance(store: PreferenceStore, systemLocale?: Locale, ini
 
   useEffect(() => {
     const current = ++epoch.current
-    writes.current = Promise.resolve()
+    queue.current = Promise.resolve()
     setReady(false)
-    void store.read().then(value => {
-      if (epoch.current !== current) return
-      desired.current = saved.current = value
-      setPreferences(value)
-      setReady(true)
-      setError('')
-    }).catch(() => {
-      if (epoch.current !== current) return
-      desired.current = saved.current = fallback.current
-      setPreferences(fallback.current)
-      setReady(true)
-      setError('Could not load appearance settings')
-    })
-    return () => { epoch.current++ }
+    const read = () => {
+      const pending = revision.current
+      queue.current = queue.current.then(async () => {
+        if (epoch.current !== current) return
+        try {
+          const value = await store.read()
+          if (epoch.current !== current || revision.current !== pending) return
+          desired.current = saved.current = value
+          setPreferences(value)
+          setReady(true)
+          setError('')
+        } catch {
+          if (epoch.current !== current || revision.current !== pending) return
+          setReady(true)
+          setError('Could not load appearance settings')
+        }
+      })
+    }
+    read()
+    const stop = store.subscribe?.(read)
+    return () => { epoch.current++; stop?.() }
   }, [store])
 
   const save = useCallback((change: Partial<AppearancePreferences>) => {
     if (!ready) return
     const current = epoch.current
+    revision.current++
     const next = { ...desired.current, ...change }
     desired.current = next
     setPreferences(next)
     setError('')
-    writes.current = writes.current.then(async () => {
+    queue.current = queue.current.then(async () => {
       if (epoch.current !== current) return
       try {
-        await store.save(next)
-        if (epoch.current === current) saved.current = next
+        const value = { ...saved.current, ...change }
+        const result = await store.save(value, change)
+        if (epoch.current !== current) return
+        saved.current = result ?? value
+        if (desired.current === next) {
+          desired.current = saved.current
+          setPreferences(saved.current)
+        }
       } catch {
         if (epoch.current !== current || desired.current !== next) return
         desired.current = saved.current

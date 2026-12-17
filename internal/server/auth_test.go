@@ -82,11 +82,11 @@ func TestManagementSetupAndPasswordChange(t *testing.T) {
 	}
 	expiry := time.Now().Add(time.Hour)
 	const id = "0123456789012345678901"
-	before := site.signSession(expiry, false, id)
+	before := site.signSession(expiry, id)
 	if err := site.SetCredentials(Credentials{Username: "admin", Password: "another-example-password"}); err != nil {
 		t.Fatal(err)
 	}
-	if site.Bind != bind || len(site.Names) != 2 || site.signSession(expiry, false, id) == before {
+	if site.Bind != bind || len(site.Names) != 2 || site.signSession(expiry, id) == before {
 		t.Fatal("password reset changed listener settings or retained existing session")
 	}
 	_, port, err := net.SplitHostPort(bind)
@@ -99,6 +99,19 @@ func TestManagementSetupAndPasswordChange(t *testing.T) {
 	if !site.acceptsHost("panel.example") || site.acceptsHost("[::]:"+port) {
 		t.Fatal("changing the listener changed the accepted HTTP hosts")
 	}
+}
+
+func TestManagementInterfaceOrder(t *testing.T) {
+	rank := func(name string) int { return managementPriority(net.Interface{Name: name, Flags: net.FlagUp}) }
+	if managementPriority(net.Interface{Flags: net.FlagLoopback | net.FlagUp}) >= 0 || managementPriority(net.Interface{}) >= 0 ||
+		rank("br-lan") >= rank("eth0") || rank("eth0") >= rank("docker0") {
+		t.Fatal("management interface order")
+	}
+	names := managementNames("::", []string{"panel.example", "192.0.2.2"}, true)
+	if len(names) != 2 || names[0] != "panel.example" {
+		t.Fatal(names)
+	}
+	t.Log("Auto-discovered management names", managementNames("::", nil, true))
 }
 
 func TestWildcardSiteIdentity(t *testing.T) {

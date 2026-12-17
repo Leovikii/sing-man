@@ -2,17 +2,15 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
 	"os"
-	"path/filepath"
 	"strings"
 
+	"github.com/Leovikii/sing-man/internal/configuration"
 	"github.com/Leovikii/sing-man/internal/manager"
-	"github.com/Leovikii/sing-man/internal/store"
 	shared "github.com/Leovikii/sing-man/ui"
 )
 
-var preferencesFile = filepath.Join(manager.ConfigDir, "preferences.json")
+var preferencesFile = manager.SettingsPath
 
 func changePreferences(change func(*manager.Preferences)) error {
 	lock, err := manager.Lock()
@@ -25,7 +23,7 @@ func changePreferences(change func(*manager.Preferences)) error {
 		return err
 	}
 	change(&prefs)
-	return store.WriteJSON(preferencesFile, prefs)
+	return manager.SavePreferences(prefs)
 }
 
 var managementChinese = func() map[string]string {
@@ -37,31 +35,8 @@ var managementChinese = func() map[string]string {
 }()
 
 func readPreferences() (manager.Preferences, error) {
-	var prefs manager.Preferences
-	if err := json.Unmarshal([]byte(shared.DefaultPreferences), &prefs); err != nil {
-		return prefs, err
-	}
-	data, err := os.ReadFile(preferencesFile)
-	if errors.Is(err, os.ErrNotExist) {
-		return prefs, nil
-	}
-	if err != nil {
-		return prefs, err
-	}
-	var saved manager.Preferences
-	if err := json.Unmarshal(data, &saved); err != nil {
-		return prefs, err
-	}
-	if saved.Theme != "" {
-		prefs.Theme = saved.Theme
-	}
-	if saved.Color != "" {
-		prefs.Color = saved.Color
-	}
-	if saved.Language != "" {
-		prefs.Language = saved.Language
-	}
-	return prefs, nil
+	cfg, err := configuration.ReadSettings(preferencesFile)
+	return cfg.Appearance, err
 }
 
 func menuLocale(language string, getenv func(string) string) string {

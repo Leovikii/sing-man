@@ -1,10 +1,8 @@
 package manager
 
 import (
+	"bytes"
 	"context"
-	"crypto/sha256"
-	"crypto/x509"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -13,7 +11,6 @@ import (
 	"slices"
 	"strings"
 	"syscall"
-	"time"
 
 	"github.com/Leovikii/sing-man/internal/configuration"
 	"github.com/Leovikii/sing-man/internal/platform"
@@ -23,7 +20,7 @@ import (
 var configTransaction = StateDir + "/configuration.pending"
 
 type profileCache struct {
-	Raw []byte `json:"raw,omitempty"`
+	Raw []byte `json:"raw"`
 }
 
 type configurationUndo struct {
@@ -48,9 +45,6 @@ func (m Manager) configuration(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.URL.Query().Get("profileId")
-	if id == "" {
-		id = state.ActiveProfileID
-	}
 	if _, index := state.profile(id); index < 0 {
 		reply(w, nil)
 		return
@@ -64,43 +58,11 @@ func (m Manager) configuration(w http.ResponseWriter, r *http.Request) {
 		reply(w, nil)
 		return
 	}
-	reply(w, map[string]string{"filename": "sing-box.json", "content": string(data)})
+	w.Header().Set("Cache-Control", "no-store")
+	reply(w, configuration.ProfileView(data, r.URL.Query().Get("preview") == "1"))
 }
 
-func downloadConfiguration(ctx context.Context, source string) ([]byte, error) {
-	roots, err := x509.SystemCertPool()
-	if err != nil {
-		return nil, err
-	}
-	if data, err := os.ReadFile(filepath.Join(ConfigDir, "subscription-ca.crt")); err == nil {
-		if !roots.AppendCertsFromPEM(data) {
-			return nil, errors.New("invalid private subscription CA")
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
-	allowed, err := os.ReadFile(filepath.Join(ConfigDir, "subscription-hosts"))
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
-	allowedHosts := strings.Fields(string(allowed))
-	return configuration.DownloadSubscription(ctx, source, roots, allowedHosts)
-}
-
-func (input command) subscription(ctx context.Context, address string) ([]byte, error) {
-	if input.remoteSource == "" {
-		return downloadConfiguration(ctx, address)
-	}
-	if input.remoteSource != address {
-		return nil, errors.New("the subscription changed before the update started")
-	}
-	return input.Raw, nil
-}
-
-func configDigest(data []byte) string {
-	digest := sha256.Sum256(data)
-	return hex.EncodeToString(digest[:])
-}
+func configDigest(data []byte) string { return configuration.Digest(data) }
 
 func safeConfig(path string) error {
 	if err := safeConfigDirectory(filepath.Dir(path)); err != nil {
@@ -153,23 +115,27 @@ func (m Manager) applyConfiguration(ctx context.Context, state State, core platf
 	if err != nil {
 		return err
 	}
-	if input.Kind != "importProfile" && state.Hash != "" && state.Hash != configDigest(old) {
+	if state.Hash != "" && state.Hash != configDigest(old) {
 		return errors.New("active configuration was modified outside Sing Man")
 	}
-	cached, err := loadProfileCache(id)
+	cached, err := input.targetCache(id)
 	if err != nil {
 		return err
 	}
 	next := cached
-	if input.Kind == "importProfile" {
-		next.Raw = input.Raw
-		target.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	if replacement != nil && replacement.Raw != nil {
+		next.Raw = replacement.Raw
 	}
-	refresh := input.Kind == "update" || input.Kind == "saveProfile" || input.Kind == "selectProfile" && cached.Raw == nil
-	if refresh && target.Address == "" {
-		return errors.New("this profile has no subscription URL. Import the updated configuration from the CLI")
+	if next.Raw == nil {
+		return errors.New("configuration file is missing")
 	}
-	allowOverrides := state.Overrides && WebUIEnabled()
+	web := WebUIEnabled()
+	target.Raw = next.Raw
+	if err := target.PreparePlatform(false); err != nil {
+		return err
+	}
+	next.Raw = target.Raw
+	allowOverrides := state.Overrides && web
 	if oneOf(input.Kind, "mode", "setLogLevel") && !allowOverrides {
 		return errors.New("configuration overrides are disabled")
 	}
@@ -188,18 +154,11 @@ func (m Manager) applyConfiguration(ctx context.Context, state State, core platf
 		}
 		target.LogLevel = input.Value
 	}
-	if refresh {
-		next.Raw, err = input.subscription(ctx, target.Address)
-		if err != nil {
-			return fmt.Errorf("could not download the configuration: %w", err)
-		}
-		target.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
-	}
 	logLevel := ""
 	if allowOverrides {
 		logLevel = target.LogLevel
 	}
-	candidate, err := prepareConfiguration(ctx, core, next.Raw, allowOverrides && target.AllPorts, logLevel)
+	candidate, err := prepareConfiguration(ctx, core, next.Raw, allowOverrides && target.AllPorts, logLevel, web)
 	if err != nil {
 		return err
 	}
@@ -207,17 +166,20 @@ func (m Manager) applyConfiguration(ctx context.Context, state State, core platf
 	if err != nil || configDigest(current) != configDigest(old) {
 		return errors.New("active configuration changed while preparing the update")
 	}
+	if current, err := ProfileContent(id); err != nil || !bytes.Equal(current, cached.Raw) {
+		return errors.New("profile changed while preparing the update")
+	}
 	if !fileExists(coreOriginPath) {
-		if err := store.WriteJSON(coreOriginPath, coreOrigin{Path: core.Config, Content: old}); err != nil {
+		if err := store.WriteJSON(coreOriginPath, captureOrigin(core.Config, old)); err != nil {
 			return err
 		}
 	}
 	undo := configurationUndo{Config: core.Config, Content: old, Old: cached, State: state, Running: core.Running, ProfileID: id}
 	var boot *configurationBoot
-	if state.needsConfiguration() && (state.Boot != nil && *state.Boot || state.Boot == nil && state.Delayed) {
+	if state.needsConfiguration() && state.Boot != nil && *state.Boot {
 		boot = &configurationBoot{Enabled: true, Delayed: state.Delayed}
-		state.Boot = &boot.Enabled
 	}
+	target.Raw = nil
 	state.Profiles = slices.Clone(state.Profiles)
 	if index < 0 {
 		state.Profiles = append(state.Profiles, target)
@@ -226,6 +188,7 @@ func (m Manager) applyConfiguration(ctx context.Context, state State, core platf
 	}
 	state.ActiveProfileID = id
 	state.Hash = configDigest(candidate)
+	state.ProfileHash = configDigest(next.Raw)
 	state.ProfileRequired = false
 	if err := replaceConfiguration(ctx, core, undo, candidate, &next, state, boot); err != nil {
 		return fmt.Errorf("could not apply the configuration: %w", err)
@@ -233,7 +196,7 @@ func (m Manager) applyConfiguration(ctx context.Context, state State, core platf
 	return nil
 }
 
-func prepareConfiguration(ctx context.Context, core platform.Core, raw []byte, allPorts bool, logLevel string) ([]byte, error) {
+func prepareConfiguration(ctx context.Context, core platform.Core, raw []byte, allPorts bool, logLevel string, web bool) ([]byte, error) {
 	candidate := raw
 	var err error
 	if allPorts {
@@ -245,6 +208,12 @@ func prepareConfiguration(ctx context.Context, core platform.Core, raw []byte, a
 	candidate, err = configuration.ApplyLogLevel(candidate, logLevel)
 	if err != nil {
 		return nil, err
+	}
+	if web {
+		candidate, _, _, err = configuration.PrepareDashboard(candidate)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if err := os.MkdirAll(StateDir, 0o750); err != nil {
 		return nil, err
@@ -263,12 +232,6 @@ func prepareConfiguration(ctx context.Context, core platform.Core, raw []byte, a
 		return nil, err
 	}
 	return candidate, nil
-}
-
-func overrideAvailability(raw []byte) (ports, logs bool) {
-	_, portsErr := configuration.WithoutPortLimits(raw, false)
-	_, logErr := configuration.ApplyLogLevel(raw, "info")
-	return portsErr == nil, logErr == nil
 }
 
 type OverrideSettings struct {
@@ -298,7 +261,7 @@ func ReadOverrideSettings(ctx context.Context) (result OverrideSettings, err err
 	if err != nil || cache.Raw == nil {
 		return result, err
 	}
-	result.Ports, result.Logs = overrideAvailability(cache.Raw)
+	result.Ports, result.Logs = configuration.LinuxOverrides(cache.Raw)
 	result.AllPorts, result.LogLevel = active.AllPorts, active.LogLevel
 	return result, nil
 }
@@ -313,10 +276,6 @@ func SetOverridesLocked(ctx context.Context, enabled bool) error {
 
 // ApplyWebUIModeLocked reconciles the runtime config without changing the user's preference.
 func ApplyWebUIModeLocked(ctx context.Context, webUI bool) error {
-	state, err := readState()
-	if err != nil || !state.Overrides {
-		return err
-	}
 	return applyOverridesLocked(ctx, webUI, false)
 }
 
@@ -330,7 +289,7 @@ func applyOverridesLocked(ctx context.Context, enabled, savePreference bool) err
 		next.Overrides = enabled
 	}
 	active, _ := previous.profile(previous.ActiveProfileID)
-	if !active.AllPorts && active.LogLevel == "" {
+	if active.ID == "" || previous.Hash == "" || savePreference && !active.AllPorts && active.LogLevel == "" {
 		if !savePreference {
 			return nil
 		}
@@ -363,20 +322,35 @@ func applyOverridesLocked(ctx context.Context, enabled, savePreference bool) err
 	if cache.Raw == nil {
 		return errors.New("original configuration unavailable")
 	}
+	if configDigest(cache.Raw) != previous.ProfileHash {
+		return errors.New("configuration changed outside Sing Man; select it again to validate it")
+	}
+	web := enabled
+	if savePreference {
+		web = WebUIEnabled()
+	}
+	enabled = web && next.Overrides
 	level := ""
 	if enabled {
 		level = active.LogLevel
 	}
-	candidate, err := prepareConfiguration(ctx, core, cache.Raw, enabled && active.AllPorts, level)
+	active.Raw = cache.Raw
+	if err := active.PreparePlatform(false); err != nil {
+		return err
+	}
+	candidate, err := prepareConfiguration(ctx, core, active.Raw, enabled && active.AllPorts, level, web)
 	if err != nil {
 		return err
 	}
 	next.Hash = configDigest(candidate)
+	if next.Hash == previous.Hash && !savePreference {
+		return nil
+	}
 	undo := configurationUndo{Config: core.Config, Content: old, State: previous, Old: cache, Running: core.Running, ProfileID: active.ID}
 	return replaceConfiguration(ctx, core, undo, candidate, nil, next, nil)
 }
 
-func removeActiveConfiguration(ctx context.Context, core platform.Core, before, after State) error {
+func removeActiveConfiguration(ctx context.Context, core platform.Core, before, after State, cache profileCache) error {
 	old, err := readConfig(core.Config)
 	if err != nil {
 		return err
@@ -385,7 +359,8 @@ func removeActiveConfiguration(ctx context.Context, core platform.Core, before, 
 	if err != nil {
 		return err
 	}
-	return replaceConfiguration(ctx, core, undo, nil, nil, after, boot)
+	undo.ProfileID, undo.Old = before.ActiveProfileID, cache
+	return replaceConfiguration(ctx, core, undo, nil, &profileCache{}, after, boot)
 }
 
 func prepareConfigurationRemoval(core platform.Core, before State, old []byte) (configurationUndo, *configurationBoot, error) {
@@ -407,6 +382,9 @@ func replaceConfiguration(ctx context.Context, core platform.Core, undo configur
 			return err
 		}
 		undo.Boot = &configurationBoot{Enabled: core.Boot || delayed, Delayed: delayed}
+	}
+	if err := os.MkdirAll(StateDir, 0750); err != nil {
+		return err
 	}
 	if err := store.WriteJSON(configTransaction, undo); err != nil {
 		return err
@@ -437,7 +415,7 @@ func commitConfiguration(ctx context.Context, path string, data []byte, running 
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-	} else if err := store.Replace(path, data); err != nil {
+	} else if err := store.Write(path, data, 0600); err != nil {
 		return err
 	}
 	if running {

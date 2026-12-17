@@ -1,6 +1,6 @@
 {
   "name": "sing-ui",
-  "version": "0.1.0",
+  "version": "0.1.0-rc.2",
   "private": true,
   "type": "module",
   "exports": {
@@ -10,7 +10,7 @@
     "./preferences": "./src/ui/useAppearance.ts",
     "./language": "./src/ui/LanguageProvider.tsx"
   },
-  "packageManager": "pnpm@11.25.0",
+  "packageManager": "pnpm@12.29.0",
   "engines": { "node": ">=22.18.0" },
   "scripts": {
     "dev": "vite --host 127.0.0.1",
@@ -22,15 +22,15 @@
   "dependencies": {
     "@fluentui/react-components": "9.75.3",
     "@fluentui/react-icons": "2.0.348",
-    "marked": "18.0.5",
+    "marked": "18.4.2",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
   "devDependencies": {
-    "@types/react": "19.3.0",
+    "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.3.1",
-    "typescript": "5.9.3",
-    "vite": "8.3.3"
+    "typescript": "7.0.2",
+    "vite": "8.4.4"
   }
 }

@@ -32,7 +32,7 @@ done
 
 endpoint=$(sed -n "s/^DEFAULT_MIRROR='\([^']*\)'$/\1/p" "$installer")
 [[ -n "$endpoint" ]]
-grep -F "const AccelerationEndpoint = \"$endpoint\"" "$root/internal/corefetch/release.go" >/dev/null
+grep -F "const relay = \"$endpoint/\"" "$root/internal/configuration/settings.go" >/dev/null
 if grep -Eq -- '(^[[:space:]]*--mirror|openwrt_expand|--connection|(^|[[:space:]])sm[.]sh)' "$installer"; then
     echo 'The installer contains an obsolete installation path.' >&2
     exit 1
@@ -47,7 +47,7 @@ fi
     cat > "$work/bin/sed" <<'EOF'
 #!/bin/sh
 if [ "${3:-}" = /etc/os-release ]; then
-    printf 'openwrt\n'
+    printf '%s\n' "${FIXTURE_OS:-openwrt}"
 else
     exec "$REAL_SED" "$@"
 fi
@@ -88,6 +88,12 @@ EOF
         if grep -F 'Disable download acceleration' "$log"; then exit 1; fi
     }
     api='https://api.github.com/repos/Leovikii/sing-man/releases'
+    check_failure sh "$INSTALLER" </dev/null
+    grep -F 'Specify install or uninstall.' "$log"
+    printf '0\n' | script -qefc 'sh "$INSTALLER"' /dev/null > "$log"
+    [[ ! -s "$REQUESTS" ]]
+    check_failure sh "$INSTALLER" install --version 0.1.0-rc.2 --direct
+    grep -F '/releases/v0.1.0-rc.2/sing-man-openwrt-x86_64.apk.manifest' "$REQUESTS"
     check_failure sh "$INSTALLER" install
     [[ $(cat "$REQUESTS") == "$api/latest" ]]
     grep -F 'No eligible stable release found.' "$log"
@@ -101,7 +107,13 @@ EOF
     check_failure sh "$INSTALLER" install --accelerate
     grep -F 'Disable download acceleration' "$log"
     check_failure sh "$INSTALLER" install --accelerate --direct
-    [[ $(cat "$REQUESTS") == "$api/latest" ]]
+    [[ ! -s "$REQUESTS" ]]
+    grep -F 'Choose either' "$log"
+    for opts in 'install --preview --version 0.1.0' 'install --file local.apk --direct' 'uninstall --preview' 'install --manifest missing' 'install --file --preview'; do
+        read -r -a args <<< "$opts"
+        check_failure sh "$INSTALLER" "${args[@]}"
+        [[ ! -s "$REQUESTS" ]]
+    done
     check_no_acceleration_hint
     unset FIXTURE_HTTP
 
@@ -120,8 +132,48 @@ EOF
     fi
     grep -F '2. Install preview' "$log"
     grep -F '3. Uninstall' "$log"
+    grep -F '0. Exit' "$log"
     grep -F 'Enable download acceleration? [y/N]' "$log"
     [[ $(cat "$REQUESTS") == "$api/latest" ]]
+
+    (
+        export FIXTURE_OS=debian
+        printf '#!/bin/sh\n[ "$*" = --print-architecture ] || exit 1\necho amd64\n' > "$work/bin/dpkg"
+        chmod +x "$work/bin/dpkg"
+        sed "s|/run/systemd/system|$work|g" "$INSTALLER" > "$work/debian.sh"
+        sed -i 's/openwrt-x86_64/debian-amd64/g;s/\.apk"/.deb"/g' "$RELEASES"
+        check_failure sh "$work/debian.sh" install --direct
+        [[ $(cat "$REQUESTS") == "$api/latest" ]]
+        check_failure sh "$work/debian.sh" install --version 0.1.0-rc.2
+        grep -F '/releases/v0.1.0-rc.2/sing-man-debian-amd64.deb.manifest' "$REQUESTS"
+        check_failure sh "$work/debian.sh" install --preview --accelerate
+        grep -F "$endpoint/https://raw.githubusercontent.com/Leovikii/sing-man/release-metadata/releases/v0.1.1-beta.2/sing-man-debian-amd64.deb.manifest" "$REQUESTS"
+    )
+
+    printf '#!/bin/sh\necho header\necho disk 20 19 1\n' > "$work/bin/df"
+    chmod +x "$work/bin/df"
+    check_failure sh "$INSTALLER" install
+    grep -F '1 KiB available.' "$log"
+    [[ ! -s "$REQUESTS" ]]
+
+    # Redirect the fallback checks to an isolated device tree.
+    mkdir "$work/state"
+    sed -e "s|/usr/bin/sing-man|$work/bin/sing-man|g" -e "s|/usr/lib/sing-man/state|$work/state|g" \
+        -e "s|/etc/init.d/|$work/|g" -e "s|/etc/sing-man|$work/etc|g" -e "s|/var/run/sing-man|$work/run|g" \
+        -e "s|/var/lock/sm-manager.lock|$work/lock|g" "$INSTALLER" > "$work/isolate.sh"
+    printf '#!/bin/sh\necho "$@"\nexit 17\n' > "$work/bin/sing-man"
+    chmod +x "$work/bin/sing-man"
+    result=0
+    sh "$work/isolate.sh" uninstall </dev/null > "$log" 2>&1 || result=$?
+    [[ $result == 17 ]]
+    grep -Fx 'app uninstall' "$log"
+    rm "$work/bin/sing-man"
+    touch "$work/state/core-origin.json"
+    check_failure sh "$work/isolate.sh" uninstall </dev/null
+    grep -F 'restore the original sing-box configuration' "$log"
+    rm "$work/state/core-origin.json"
+    rmdir "$work/state"
+    sh "$work/isolate.sh" uninstall </dev/null
 )
 
 # Exercise the same detached signature contract used by both first-install hosts.

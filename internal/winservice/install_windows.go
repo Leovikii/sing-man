@@ -66,7 +66,7 @@ func (e *engine) installCore(ctx context.Context, request Request, receive func(
 	if current.Version != "" && corefetch.Compare(version, current.Version) <= 0 {
 		return errors.New("installed sing-box is already at this release or newer")
 	}
-	client, err := corefetch.New(corefetch.Options{Platform: "windows", Arch: "amd64", Direct: request.Direct, Preview: request.Preview, Version: version})
+	client, err := corefetch.New(corefetch.Options{Platform: "windows", Arch: "amd64", Accelerate: request.Accelerate, Preview: request.Preview, Version: version})
 	if err != nil {
 		return err
 	}
@@ -244,12 +244,12 @@ func recoverCore(root string) error {
 		if saved {
 			return errors.New("unexpected previous core during first installation")
 		}
-		if err := os.RemoveAll(current); err != nil {
+		if err := retryCoreFile(func() error { return os.RemoveAll(current) }); err != nil {
 			return err
 		}
 	case "replace":
 		if saved {
-			if err := os.RemoveAll(current); err != nil {
+			if err := retryCoreFile(func() error { return os.RemoveAll(current) }); err != nil {
 				return err
 			}
 			if err := renameCore(backup, current); err != nil {
