@@ -172,7 +172,7 @@ const ProfileTime = memo(function ProfileTime({ updatedAt }: { updatedAt: string
   return <time ref={element} dateTime={updatedAt} title={full} aria-description={full}><Clock16Regular aria-hidden="true" />{text}</time>
 })
 
-export function ConfigurationCard({ profiles, profileId, running, busy, canManageProfiles, onProfile, profileUpdate, onOpen, compact = false, problem }: {
+export function ConfigurationCard({ inert, profiles, profileId, running, busy, canManageProfiles, onProfile, profileUpdate, onOpen, compact = false, problem }: {
   profiles: readonly HostProfile[]
   profileId: string
   running: boolean
@@ -181,13 +181,14 @@ export function ConfigurationCard({ profiles, profileId, running, busy, canManag
   onProfile(id: string): void
   profileUpdate: ProfileUpdate
   onOpen: OpenConfiguration
+  inert?: boolean
   compact?: boolean
   problem?: string
 }) {
   const { t } = useLanguage()
   const selected = profiles.find(profile => profile.id === profileId)
   const source = selected && sources[selected.source]
-  return <section className={compact ? 'service-card' : 'settings-card profile-card'} aria-label={t('Profile')}>
+  return <section inert={inert} className={compact ? 'service-card' : 'settings-card profile-card'} aria-label={t('Profile')}>
     <div className="service-card-heading">
       <div className="profile-heading">
         <h3><DocumentSettings16Regular aria-hidden="true" />{t('Profile')}</h3>
@@ -209,17 +210,17 @@ export function ConfigurationCard({ profiles, profileId, running, busy, canManag
   </section>
 }
 
-export function ConfigurationPage({ overrideSwitch, overrides, notice, inert, ...card }: ComponentProps<typeof ConfigurationCard> & {
+export function ConfigurationPage({ overrideSwitch, overrides, notice, lockOverrides, ...card }: ComponentProps<typeof ConfigurationCard> & {
   overrideSwitch?: ReactNode
   overrides?: ReactNode
   notice?: ReactNode
-  inert?: boolean
+  lockOverrides: boolean
 }) {
   const { t } = useLanguage()
-  return <div className="service-settings-page" inert={inert}>
+  return <div className="service-settings-page">
     <ConfigurationCard {...card} />
     {notice}
-    {(overrideSwitch || overrides) && <SettingsCard title={t('Config override')} icon={<Code16Regular aria-hidden="true" />} action={overrideSwitch}>
+    {(overrideSwitch || overrides) && <SettingsCard inert={lockOverrides} title={t('Config override')} icon={<Code16Regular aria-hidden="true" />} action={overrideSwitch}>
       {overrides}</SettingsCard>}
   </div>
 }

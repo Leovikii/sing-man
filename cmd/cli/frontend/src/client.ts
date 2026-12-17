@@ -19,8 +19,8 @@ export async function request<T>(path: string, options?: RequestInit): Promise<T
 
 export const getIdentity = (signal?: AbortSignal) => request<Identity>('identity', { signal })
 
-export function authenticate(path: 'login' | 'setup', username: string, password: string, remember: boolean) {
-  return request<Identity>(path, { method: 'POST', body: JSON.stringify({ username, password, remember }) })
+export function authenticate(path: 'login' | 'setup', username: string, password: string) {
+  return request<Identity>(path, { method: 'POST', body: JSON.stringify({ username, password }) })
 }
 
 async function connectDashboard(path: string) {

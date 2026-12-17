@@ -68,32 +68,24 @@ func TestProbeReadinessWaitsForPageAndAPIWithoutLogs(t *testing.T) {
 	}
 }
 
-func TestSessionCapacityExpiryAndRevocation(t *testing.T) {
+func TestPanelGrantLimitAndLoginExpiry(t *testing.T) {
 	var sessions Sessions
-	now := time.Now()
-	for i := range sessionLimit {
-		if !sessions.Register(strconv.Itoa(i), now.Add(time.Hour)) {
-			t.Fatalf("login %d rejected before capacity", i)
-		}
+	until := time.Now().Add(10 * time.Second).Truncate(time.Second)
+	if sessions.LinkFor("host", "owner", time.Now().Add(-time.Second)) != "" {
+		t.Fatal("issued a link for an expired login")
 	}
-	if sessions.Register("extra", now.Add(time.Hour)) || !sessions.Active("0") {
-		t.Fatal("capacity displaced an active login")
+	for i := range grantLimit + 1 {
+		sessions.LinkFor("host", strconv.Itoa(i), until)
 	}
-	sessions.active["0"] = now.Add(-time.Second)
-	if !sessions.Register("extra", now.Add(time.Hour)) || sessions.Active("0") {
-		t.Fatal("expired login did not release capacity")
+	if len(sessions.links) != grantLimit {
+		t.Fatal("unbounded panel links")
 	}
-	renewing := make(chan struct{})
-	go func() {
-		defer close(renewing)
-		for range 10 {
-			sessions.Renew("extra", now.Add(2*time.Hour))
-		}
-	}()
-	sessions.Revoke(httptest.NewRecorder(), "extra")
-	<-renewing
-	if sessions.Active("extra") || sessions.Renew("extra", now.Add(2*time.Hour)) || sessions.LinkFor("host", "extra") != "" {
-		t.Fatal("renewal or dashboard link resurrected a revoked login")
+	link := sessions.LinkFor("host", "owner", until)
+	reply := httptest.NewRecorder()
+	sessions.Connect(reply, httptest.NewRequest("GET", link, nil), "host", "/ui/", false)
+	cookies := reply.Result().Cookies()
+	if len(cookies) != 1 || !cookies[0].Expires.Equal(until) || !sessions.cookies[cookies[0].Value].expires.Equal(until) {
+		t.Fatal("panel authorization must not outlive the login")
 	}
 }
 

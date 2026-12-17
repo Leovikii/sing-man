@@ -26,14 +26,13 @@ import (
 
 const cookieName = "sing-man-session"
 const DefaultBind = "[::]:9091"
-const sessionDuration = 12 * time.Hour
-const rememberedSession = 30 * 24 * time.Hour
+const sessionDuration = 90 * 24 * time.Hour
+const renewalWindow = 30 * 24 * time.Hour
 const MaxRequestBody = 32 << 10
 
 type Credentials struct {
 	Username string `json:"username"`
 	Password string `json:"password"`
-	Remember bool   `json:"remember"`
 }
 
 type Site struct {
@@ -279,7 +278,7 @@ func ValidateCredentials(credentials Credentials) error {
 	if !utf8.ValidString(password) || utf8.RuneCountInString(password) < 4 {
 		return errors.New("password must contain at least 4 characters")
 	}
-	body, err := json.Marshal(Credentials{Username: username, Password: password, Remember: true})
+	body, err := json.Marshal(Credentials{Username: username, Password: password})
 	if err != nil || len(body) > MaxRequestBody {
 		return errors.New("password cannot fit in the WebUI sign-in request")
 	}
@@ -354,49 +353,36 @@ func slicesEqualFold(names []string, host string) bool {
 	return false
 }
 
-func (site Site) token(expires time.Time) string {
-	return site.sessionToken(expires, false)
-}
-
-func (site Site) sessionToken(expires time.Time, remember bool) string {
-	return site.signSession(expires, remember, newSessionID())
-}
-
 func newSessionID() string {
 	var nonce [16]byte
 	rand.Read(nonce[:])
 	return base64.RawURLEncoding.EncodeToString(nonce[:])
 }
 
-func (site Site) signSession(expires time.Time, remember bool, id string) string {
-	payload := strconv.FormatInt(expires.Unix(), 10) + "." + strconv.FormatBool(remember) + "." + id
+func (site Site) signSession(expires time.Time, id string) string {
+	payload := strconv.FormatInt(expires.Unix(), 10) + "." + id
 	mac := hmac.New(sha256.New, site.SessionKey)
 	mac.Write([]byte(payload))
 	return payload + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
-func (site Site) authorized(r *http.Request) bool {
-	expires, _, _ := site.session(r)
-	return !expires.IsZero()
-}
-
-func (site Site) session(r *http.Request) (time.Time, bool, string) {
+func (site Site) session(r *http.Request) (time.Time, string) {
 	if len(site.SessionKey) < 32 || site.Username == "" {
-		return time.Time{}, false, ""
+		return time.Time{}, ""
 	}
 	cookie, err := r.Cookie(cookieName)
 	if err != nil {
-		return time.Time{}, false, ""
+		return time.Time{}, ""
 	}
-	parts := strings.Split(cookie.Value, ".")
-	if len(parts) != 4 || len(parts[2]) != 22 || (parts[1] != "true" && parts[1] != "false") {
-		return time.Time{}, false, ""
+	stamp, rest, _ := strings.Cut(cookie.Value, ".")
+	id, signature, _ := strings.Cut(rest, ".")
+	if len(id) != 22 || len(signature) != 43 {
+		return time.Time{}, ""
 	}
-	seconds, err := strconv.ParseInt(parts[0], 10, 64)
+	seconds, err := strconv.ParseInt(stamp, 10, 64)
 	expires := time.Unix(seconds, 0)
-	remember, id := parts[1] == "true", parts[2]
-	if err != nil || !time.Now().Before(expires) || !hmac.Equal([]byte(cookie.Value), []byte(site.signSession(expires, remember, id))) {
-		return time.Time{}, false, ""
+	if err != nil || !time.Now().Before(expires) || !hmac.Equal([]byte(cookie.Value), []byte(site.signSession(expires, id))) {
+		return time.Time{}, ""
 	}
-	return expires, remember, id
+	return expires, id
 }

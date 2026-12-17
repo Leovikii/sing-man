@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"testing/synctest"
 	"time"
 )
 
@@ -44,7 +45,7 @@ func TestSharedEventStreams(t *testing.T) {
 	dir := t.TempDir()
 	var listeners []chan string
 	for range maxEventStreams {
-		ch, status := web.subscribe(dir)
+		ch, status := web.subscribe(dir, "test")
 		if status != 0 {
 			t.Fatal(status)
 		}
@@ -53,7 +54,7 @@ func TestSharedEventStreams(t *testing.T) {
 	}
 	web.Site = Site{Username: "admin", Names: []string{"router.test"}, SessionKey: []byte(strings.Repeat("x", 32))}
 	req := httptest.NewRequest("GET", "http://router.test/api/v1/events", nil)
-	req.AddCookie(registeredTestSession(t, &web, time.Now().Add(time.Minute), false))
+	req.AddCookie(testSession(&web, time.Now().Add(time.Minute)))
 	rec := httptest.NewRecorder()
 	web.events(rec, req, dir)
 	if rec.Code != http.StatusTooManyRequests {
@@ -80,7 +81,7 @@ func TestSharedEventStreams(t *testing.T) {
 	for _, ch := range listeners {
 		web.unsubscribe(ch)
 	}
-	if _, status := web.subscribe(filepath.Join(dir, "missing")); status != http.StatusServiceUnavailable {
+	if _, status := web.subscribe(filepath.Join(dir, "missing"), "test"); status != http.StatusServiceUnavailable {
 		t.Fatal("watcher still active", status)
 	}
 }
@@ -97,7 +98,7 @@ func TestEvents(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { web.events(w, r, dir) }))
 	defer srv.Close()
 	req, _ = http.NewRequest("GET", srv.URL, nil)
-	req.AddCookie(registeredTestSession(t, &web, time.Now().Add(time.Minute), false))
+	req.AddCookie(testSession(&web, time.Now().Add(time.Minute)))
 	c := srv.Client()
 	c.Timeout = 3 * time.Second
 	res, err := c.Do(req)
@@ -124,12 +125,60 @@ func TestEvents(t *testing.T) {
 	if _, err := io.ReadFull(res.Body, data); err != nil || string(data) != versioned {
 		t.Fatal(string(data), err)
 	}
-	_, _, id := web.Site.session(req)
-	web.panelSessions.Revoke(rec, id)
+	logout := httptest.NewRequest("POST", "http://router.test/api/v1/logout", strings.NewReader("{}"))
+	logout.Header.Set("Origin", "http://router.test")
+	logout.Header.Set("Content-Type", "application/json")
+	logout.AddCookie(req.Cookies()[0])
+	web.Handler().ServeHTTP(rec, logout)
 	os.WriteFile(filepath.Join(dir, "preferences"), nil, 0600)
 	if data, err := io.ReadAll(res.Body); err != nil || len(data) > 0 {
 		t.Fatal(string(data), err)
 	}
+}
+
+func TestSessionExpiryAndRenewal(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		web := Web{Site: Site{Username: "admin", Names: []string{"router.test"}, SessionKey: []byte(strings.Repeat("x", 32))}}
+		handler := web.Handler()
+		cookie := testSession(&web, time.Now().Add(90*24*time.Hour))
+		visit := func() *httptest.ResponseRecorder {
+			req := httptest.NewRequest("GET", "http://router.test/api/v1/identity", nil)
+			req.AddCookie(cookie)
+			reply := httptest.NewRecorder()
+			handler.ServeHTTP(reply, req)
+			return reply
+		}
+		time.Sleep(60 * 24 * time.Hour)
+		if visit().Header().Get("Set-Cookie") != "" {
+			t.Fatal("renewed with exactly 30 days remaining")
+		}
+		time.Sleep(time.Second)
+		next := visit().Result().Cookies()
+		if len(next) != 1 || time.Until(next[0].Expires) != 90*24*time.Hour || strings.Split(next[0].Value, ".")[1] != strings.Split(cookie.Value, ".")[1] {
+			t.Fatal("visit did not renew the same login for 90 days")
+		}
+		cookie.Value = "0" + cookie.Value
+		if reply := visit(); reply.Header().Get("Set-Cookie") != "" || !strings.Contains(reply.Body.String(), `"authenticated":false`) {
+			t.Fatal("tampered session accepted")
+		}
+
+		// Another listener keeps the filesystem watcher outside this virtual clock test.
+		other := make(chan string)
+		web.listeners = map[chan string]string{other: "another device"}
+		req := httptest.NewRequest("GET", "http://router.test/api/v1/events", nil)
+		req.AddCookie(testSession(&web, time.Now().Add(55*time.Second)))
+		start := time.Now()
+		reply := httptest.NewRecorder()
+		web.events(reply, req, "")
+		if reply.Code != 200 || time.Since(start) != 55*time.Second || strings.Count(reply.Body.String(), ": ping") != 2 || reply.Header().Get("Set-Cookie") != "" {
+			t.Fatalf("unexpected stream lifetime or renewal: %v, %s", time.Since(start), reply.Body)
+		}
+		reply = httptest.NewRecorder()
+		web.events(reply, req, "")
+		if reply.Code != 401 || len(web.listeners) != 1 {
+			t.Fatal("expired SSE cookie reconnected or displaced another device")
+		}
+	})
 }
 
 type workerTransport func(*http.Request) (*http.Response, error)
@@ -167,6 +216,8 @@ func TestFirstSetupAndSessionLifecycle(t *testing.T) {
 			writeJSON(result, initialized)
 		} else if r.URL.Query().Has("background") {
 			result.Header().Set("X-Sing-Man-Background", "1")
+		} else if r.URL.Query().Has("fail") {
+			result.WriteHeader(http.StatusBadRequest)
 		}
 		return result.Result(), nil
 	})}}
@@ -193,43 +244,50 @@ func TestFirstSetupAndSessionLifecycle(t *testing.T) {
 		t.Fatal(body)
 	}
 	call("GET", "snapshot", "", "", nil, 401)
-	credentials := `{"username":"owner","password":"test password","remember":true}`
+	credentials := `{"username":"owner","password":"test password"}`
 	call("POST", "setup", "http://router.test:9092", credentials, nil, 403)
 	created := call("POST", "setup", origin, credentials, nil, 200)
 	if strings.Contains(created.Body.String(), "sessionKey") || !strings.Contains(created.Body.String(), `"setupRequired":false`) {
 		t.Fatal(created.Body)
 	}
 	cookie := created.Result().Cookies()[0]
-	if !cookie.HttpOnly || cookie.SameSite != http.SameSiteStrictMode || time.Until(cookie.Expires) < rememberedSession-time.Minute {
-		t.Fatalf("unexpected remembered cookie: %s", cookie)
+	if !cookie.HttpOnly || cookie.SameSite != http.SameSiteStrictMode || time.Until(cookie.Expires) < sessionDuration-time.Minute {
+		t.Fatalf("unexpected persistent cookie: %s", cookie)
 	}
 	call("POST", "setup", origin, credentials, nil, 409)
 	call("POST", "dashboard?path=/ui/", "", "{}", cookie, 403)
 	call("POST", "dashboard?path=/ui/", "http://router.test:9092", "{}", cookie, 403)
 	call("POST", "login", origin, `{"username":"admin","password":"test password"}`, nil, 401)
 	session := call("POST", "login", origin, `{"username":"owner","password":"test password"}`, nil, 200).Result().Cookies()[0]
-	if !session.Expires.IsZero() || session.MaxAge != 0 {
+	if time.Until(session.Expires) < sessionDuration-time.Minute || session.Value == cookie.Value {
 		t.Fatalf("unexpected session cookie: %s", session)
 	}
-	old := registeredTestSession(t, &web, time.Now().Add(rememberedSession-48*time.Hour), true)
+	old := testSession(&web, time.Now().Add(renewalWindow-time.Hour))
+	if call("PUT", "preferences?fail=1", origin, "{}", old, 400).Header().Get("Set-Cookie") != "" {
+		t.Fatal("failed update renewed the session")
+	}
+	if cookies := call("PUT", "preferences", origin, "{}", old, 200).Result().Cookies(); len(cookies) != 1 || time.Until(cookies[0].Expires) < sessionDuration-time.Minute {
+		t.Fatal("successful update did not renew the session")
+	}
 	for _, request := range [][2]string{{"GET", "snapshot"}, {"POST", "commands?background=1"}} {
 		if cookies := call(request[0], request[1], origin, "{}", old, 200).Result().Cookies(); len(cookies) != 0 {
 			t.Fatal("background request renewed the session")
 		}
 	}
 	renewed := call("POST", "commands", origin, "{}", old, 200).Result().Cookies()
-	if len(renewed) != 1 || time.Until(renewed[0].Expires) < rememberedSession-time.Minute {
-		t.Fatal("foreground command did not renew the remembered session")
+	if len(renewed) != 1 || time.Until(renewed[0].Expires) < sessionDuration-time.Minute {
+		t.Fatal("foreground command did not renew the session")
 	}
 	call("POST", "logout", origin, "{}", old, 200)
-	call("GET", "snapshot", "", "", renewed[0], 401)
+	// Logout clears this browser. Stateless copies remain valid until expiry or key rotation.
+	call("GET", "snapshot", "", "", renewed[0], 200)
 	if cookie := call("POST", "logout", origin, "{}", cookie, 200).Result().Cookies()[0]; cookie.MaxAge >= 0 {
 		t.Fatal("logout did not remove the cookie")
 	}
 	initialized.ClearCredentials()
 	reset := httptest.NewRequest("GET", origin+"/api/v1/identity", nil)
 	reset.AddCookie(cookie)
-	if initialized.authorized(reset) || !initialized.NeedsSetup() {
+	if _, id := initialized.session(reset); id != "" || !initialized.NeedsSetup() {
 		t.Fatal("reset preserved the session or left credentials configured")
 	}
 }
@@ -276,31 +334,27 @@ func (send workerTransport) RoundTrip(request *http.Request) (*http.Response, er
 	return send(request)
 }
 
-func registeredTestSession(t *testing.T, web *Web, expiry time.Time, remember bool) *http.Cookie {
-	t.Helper()
-	id := newSessionID()
-	if !web.panelSessions.Register(id, expiry) {
-		t.Fatal("could not register fixture login")
-	}
-	return &http.Cookie{Name: cookieName, Value: web.currentSite().signSession(expiry, remember, id)}
+func testSession(web *Web, expiry time.Time) *http.Cookie {
+	return &http.Cookie{Name: cookieName, Value: web.currentSite().signSession(expiry, newSessionID())}
 }
 
-func TestWebRestartRejectsOldSessionCookie(t *testing.T) {
+func TestWebRestartKeepsLoginUntilKeyRotation(t *testing.T) {
 	site := Site{Username: "admin", Names: []string{"router.test"}, SessionKey: []byte(strings.Repeat("x", 32))}
-	original := &Web{Site: site}
-	restarted := &Web{Site: site}
-	cookie := registeredTestSession(t, original, time.Now().Add(time.Minute), false)
-	for _, test := range []struct {
-		web  *Web
-		want bool
-	}{{original, true}, {restarted, false}} {
-		request := httptest.NewRequest("GET", "http://router.test/api/v1/identity", nil)
-		request.AddCookie(cookie)
+	cookie := testSession(&Web{Site: site}, time.Now().Add(sessionDuration))
+	request := httptest.NewRequest("GET", "http://router.test/api/v1/identity", nil)
+	request.AddCookie(cookie)
+	for _, want := range []bool{true, false} {
+		restarted := Web{Site: site}
 		response := httptest.NewRecorder()
-		test.web.Handler().ServeHTTP(response, request)
+		restarted.Handler().ServeHTTP(response, request)
 		var identity struct{ Authenticated bool }
-		if err := json.NewDecoder(response.Body).Decode(&identity); err != nil || identity.Authenticated != test.want {
-			t.Fatalf("identity = %+v, want %v (%v)", identity, test.want, err)
+		if err := json.NewDecoder(response.Body).Decode(&identity); err != nil || identity.Authenticated != want {
+			t.Fatalf("identity = %+v, want %v (%v)", identity, want, err)
+		}
+		if want {
+			if err := site.SetCredentials(testCredentials); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 }
@@ -314,8 +368,7 @@ func TestPanelLimitsClonedStreamingRequest(t *testing.T) {
 			return nil, err
 		})},
 	}
-	web.panelSessions.Register("fixture", time.Now().Add(time.Minute))
-	link := web.panelSessions.LinkFor("router.test", "fixture")
+	link := web.panelSessions.LinkFor("router.test", "fixture", time.Now().Add(time.Minute))
 	response := httptest.NewRecorder()
 	web.panelSessions.Connect(response, httptest.NewRequest(http.MethodGet, link, nil), "router.test", "/ui/", false)
 	request := httptest.NewRequest(http.MethodPatch, "http://router.test:9092/configs", strings.NewReader(strings.Repeat("x", MaxRequestBody+8)))
@@ -338,7 +391,7 @@ func TestProfilePreviewForwardsID(t *testing.T) {
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("null"))}, nil
 	})}}
 	request := httptest.NewRequest("GET", "http://router.test/api/v1/configuration?profileId=requested-id", nil)
-	request.AddCookie(registeredTestSession(t, &web, time.Now().Add(time.Minute), false))
+	request.AddCookie(testSession(&web, time.Now().Add(time.Minute)))
 	reply := httptest.NewRecorder()
 	web.Handler().ServeHTTP(reply, request)
 	if reply.Code != http.StatusOK || reply.Body.String() != "null" {
@@ -349,7 +402,7 @@ func TestProfilePreviewForwardsID(t *testing.T) {
 		request.Header.Set("Origin", "http://router.test")
 		request.Header.Set("Content-Type", "application/json")
 		if status == http.StatusOK {
-			request.AddCookie(registeredTestSession(t, &web, time.Now().Add(time.Minute), false))
+			request.AddCookie(testSession(&web, time.Now().Add(time.Minute)))
 		}
 		reply := httptest.NewRecorder()
 		web.Handler().ServeHTTP(reply, request)
@@ -385,13 +438,13 @@ func TestWebManagementBoundary(t *testing.T) {
 		}
 	}
 	req := httptest.NewRequest("GET", host+"/api/v1/identity", nil)
-	req.AddCookie(&http.Cookie{Name: cookieName, Value: site.token(time.Now().Add(time.Minute))})
-	if !site.authorized(req) {
+	req.AddCookie(&http.Cookie{Name: cookieName, Value: site.signSession(time.Now().Add(time.Minute), newSessionID())})
+	if _, id := site.session(req); id == "" {
 		t.Fatal("valid session rejected")
 	}
 	expired := httptest.NewRequest("GET", host+"/api/v1/identity", nil)
-	expired.AddCookie(&http.Cookie{Name: cookieName, Value: site.token(time.Now().Add(-time.Minute))})
-	if site.authorized(expired) {
+	expired.AddCookie(&http.Cookie{Name: cookieName, Value: site.signSession(time.Now().Add(-time.Minute), newSessionID())})
+	if _, id := site.session(expired); id != "" {
 		t.Fatal("expired session accepted")
 	}
 }
@@ -408,7 +461,7 @@ func TestDashboardUsesSeparatePanelOriginAndCredentials(t *testing.T) {
 	request := httptest.NewRequest(http.MethodPost, "http://router.test:9091/api/v1/dashboard?path=/ui/", strings.NewReader("{}"))
 	request.Header.Set("Origin", "http://router.test:9091")
 	request.Header.Set("Content-Type", "application/json")
-	admin := registeredTestSession(t, &web, time.Now().Add(time.Minute), false)
+	admin := testSession(&web, time.Now().Add(time.Minute))
 	request.AddCookie(admin)
 	response := httptest.NewRecorder()
 	management.ServeHTTP(response, request)
@@ -465,7 +518,7 @@ func TestDashboardUsesSeparatePanelOriginAndCredentials(t *testing.T) {
 		return httptest.NewRequest(http.MethodGet, body.URL, nil)
 	}
 	pending := issue(admin)
-	other := registeredTestSession(t, &web, time.Now().Add(time.Minute), false)
+	other := testSession(&web, time.Now().Add(time.Minute))
 	otherLink := issue(other)
 	response = httptest.NewRecorder()
 	panel.ServeHTTP(response, otherLink)
@@ -511,7 +564,7 @@ func TestDashboardUsesSeparatePanelOriginAndCredentials(t *testing.T) {
 func TestInvalidSessionKeyAndIPv6Host(t *testing.T) {
 	site := Site{Names: []string{"::1"}}
 	request := httptest.NewRequest(http.MethodGet, "http://[::1]/api/v1/identity", nil)
-	if site.authorized(request) || site.Validate() == nil {
+	if _, id := site.session(request); id != "" || site.Validate() == nil {
 		t.Fatal("site accepted an invalid session")
 	}
 	if !site.acceptsHost(request.Host) || !site.acceptsHost("[::1]:9091") {

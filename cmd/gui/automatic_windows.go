@@ -327,9 +327,6 @@ func (b *Backend) tryAutomaticConnection(ctx context.Context, ready bool, curren
 	defer cancel()
 	err := action(start, "start")
 	b.mu.Lock()
-	if err != nil && b.status == "" {
-		b.status = "error"
-	}
 	done := err == nil || !b.automaticAllowed() || b.serviceUnavailable
 	if done {
 		b.pausedAt = 0

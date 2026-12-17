@@ -147,6 +147,11 @@ func (b *Backend) coreAction(ctx context.Context, action string) (result error) 
 	}
 	defer func() {
 		if result != nil {
+			b.mu.Lock()
+			if action != "stop" && state.Active != "" && b.coreVersion != "" && b.core == nil && b.status != "recoveryFailed" {
+				b.status = "error"
+			}
+			b.mu.Unlock()
 			b.recordAppLog("ERROR", "Sing Man could not "+action+" sing-box.")
 			return
 		}

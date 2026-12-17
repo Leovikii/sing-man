@@ -5,13 +5,12 @@ import { Button, IconButton, SettingsAction } from './Button'
 import { Delete16Regular } from '@fluentui/react-icons'
 import { profileFailure, hostMessage, type FrontendHost, type HostCommand } from './host'
 import { ConfigPortOverride, ServiceDashboard, ServiceWindow, ServiceStatusNotice, serviceStatusContent, serviceStatusLabel, type ServiceIssue, type ServiceStatus, type SettingsTab } from './ServiceShell'
-import { powerActionState, updateLocksActions } from './serviceStatus'
+import { powerActionState, settingsActivity, updateLocksActions } from './serviceStatus'
 import { ConfigurationPage, ConfigurationDialog, useConfigurationDialog } from './ProfileConfiguration'
 import { ApplicationSettings, StartupSettings } from './ApplicationSettings'
 import { SettingsRow, SettingsSwitch } from './SettingsLayout'
 import { SettingsSelect } from './AppearanceSettings'
 import { ApplicationLogs } from './ApplicationLogs'
-import { InboundOverrideSettings } from './InboundOverrideSettings'
 import { uiText } from './text'
 import { useHost } from './useHost'
 import { WindowCaptionButtons } from './WindowTitleBar'
@@ -25,7 +24,7 @@ import { LoopbackSettings } from './LoopbackSettings'
 
 type AppearancePreferences = Pick<ReturnType<typeof useAppearance>, 'theme' | 'scheme' | 'language' | 'locale' | 'onTheme' | 'onScheme' | 'onLanguage' | 'ready' | 'error'>
 const serviceIssues: Partial<Record<Status, ServiceIssue>> = {
-  standby: 'standby', coreMissing: 'coreMissing', configMissing: 'configMissing', error: 'startFailed',
+  standby: 'standby', coreMissing: 'coreMissing', configMissing: 'configMissing', error: 'startFailed', coreExited: 'coreExited',
   recoveryFailed: 'recoveryFailed', kernelServiceUnavailable: 'kernelServiceUnavailable', networkTimeout: 'networkTimeout',
   detecting: 'detecting', networkUnverified: 'networkUnverified',
 }
@@ -84,9 +83,10 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
   const profileControls = { profiles: snapshot.profiles, profileId: selectedId, canManageProfiles: snapshot.canManageProfiles,
     profileUpdate, onProfile: selectProfile }
   const settingProblem = notice?.intent === 'error' && (inactive || noticeProfile !== undefined || profileProblem)
-  const settingPending = pending && ['saveSettings', 'setAccelerate', 'setUpdatePreview', 'setConfigOverrides', 'setInboundOverride', 'setIPv6Override', 'setLogLevel'].includes(pending.kind)
-  const busy = status === 'loading' || status === 'unavailable' || Boolean(pending)
-  const portPending = pending?.kind === 'mode' && (pending.value === 'config' || pending.value === 'all')
+  const activity = settingsActivity(pending)
+  const unavailable = status === 'loading' || status === 'unavailable'
+  const busy = unavailable || Boolean(pending)
+  const portPending = activity === 'ports'
   const pendingMode = pending?.kind === 'mode' && !portPending ? pending.value : undefined
   const { canStart, powerBusy } = powerActionState(status, busy, pending?.kind === 'mode')
   const executeOrThrow = async (command: HostCommand) => {
@@ -131,6 +131,10 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
   const updates = Object.values(snapshot.updates ?? {})
   const installing = snapshot.coreRemovalPending || updates.some(update => update.state === 'updating')
   const updateBusy = Boolean(snapshot.coreRemovalPending) || updates.some(update => updateLocksActions(update.state))
+  const profileLocked = !!activity && activity !== 'profile'
+  const overrideBusy = unavailable || installing || activity === 'overrides'
+  const generalBusy = unavailable || activity === 'general'
+  const versionBusy = unavailable || updateBusy || activity === 'versions'
   const coreUpdate = snapshot.updates?.core
   const appUpdate = snapshot.updates?.app
   const updateTarget = pending?.kind === 'checkUpdate' || pending?.kind === 'installUpdate' ? pending.target : undefined
@@ -156,7 +160,7 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
   const updatePrompt = useUpdatePrompt(availableAppVersion, updateBusy || serviceControlsOpen || Boolean(pending || configuration.request?.open))
   const changePorts = useCallback((enabled: boolean) => void execute({ kind: 'mode', value: enabled ? 'all' : 'config' }), [execute])
   const portOverride = snapshot.portOverride === undefined ? undefined : {
-    enabled: snapshot.portOverride, disabled: status === 'unavailable' || installing || Boolean(pending && pending.kind !== 'mode'),
+    enabled: snapshot.portOverride, disabled: overrideBusy,
     busy: portPending, error: '', onChange: changePorts,
   }
   const runUpdate = (target: UpdateTarget, kind: 'checkUpdate' | 'installUpdate') => {
@@ -185,7 +189,7 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
         runUpdate(target, 'checkUpdate')
       } : version ? () => runUpdate('core', 'checkUpdate') : install,
       onCheck: () => runUpdate(target, 'checkUpdate'),
-      disabled: busy || updateBusy, restartOnSuccess: false,
+      disabled: versionBusy, restartOnSuccess: false,
     } }
   }
   const logLines = useMemo(() => settings === 'logs' ? snapshot.logs.map(log => [
@@ -246,7 +250,7 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
         : status === 'coreMissing' && coreUpdate
           ? <Button appearance="primary" disabled={busy || updateBusy} onClick={() => runUpdate('core', 'installUpdate')}>
             {t(coreUpdate.state === 'installError' ? 'Retry download' : 'Download sing-box')}</Button> : undefined
-  const persistent = status === 'unavailable' || status === 'kernelServiceUnavailable' || status === 'recoveryFailed' || status === 'error'
+  const persistent = status === 'unavailable' || status === 'kernelServiceUnavailable' || status === 'recoveryFailed' || status === 'error' || status === 'coreExited'
   const restartNotice = status === 'running' && inboundOverride?.restartRequired && <ServiceStatusNotice
     title="Restart to apply changes" intent="info" action={<Button disabled={busy} onClick={() => void execute({ kind: 'restart' })}>{t('Restart')}</Button>} />
   const duplicateStartFailure = status === 'error' && notice && 'key' in notice.message && notice.message.key === 'startFailed'
@@ -262,7 +266,7 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
     const blocked = snapshot.status === 'running'
     return <SettingsRow label={label}>
       {kind === 'work' && <IconButton icon={<Delete16Regular />} label={t('Clean working directory')}
-        disabled={busy || updateBusy || removingCore} disabledFocusable={blocked} description={blocked ? t('Stop sing-box before cleaning') : undefined}
+        disabled={versionBusy} disabledFocusable={blocked} description={blocked ? t('Stop sing-box before cleaning') : undefined}
         onClick={() => { if (!blocked) setDirectory({ kind, open: true, clean: true }) }} />}
       <SettingsAction aria-label={t('View') + ' ' + label} onClick={() => setDirectory({ kind, open: true, clean: false })}>{t('View')}</SettingsAction>
     </SettingsRow>
@@ -270,7 +274,7 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
   return <ServiceWindow controls={{
       running: snapshot.status === 'running', busy: busy || installing, powerBusy: powerBusy || installing,
       pendingMode, portOverride, status: t(serviceStatusLabel(service)),
-      ...profileControls,
+      ...profileControls, profileLocked,
       modes, mode: snapshot.mode ?? '', modeLabel: modeControl ? t(modeControl.label) : undefined,
       onToggle: () => void execute({ kind: status === 'running' ? 'stop' : 'start' }),
       onRestart: () => void execute({ kind: 'restart' }),
@@ -284,7 +288,7 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
     dashboard={<ServiceDashboard active={!settings} status={service} panel={snapshot.dashboard} action={action} notice={statusNotice}
         onOpenLogs={() => setSettings('logs')}
         description={status === 'coreMissing' && coreUpdate?.state === 'installError' ? 'Download failed' : undefined}
-        preservePanel={Boolean(settingPending || pending?.kind === 'mode' || pending?.kind === 'restart' || pending?.kind === 'update')}
+        preservePanel={activity === 'general' || activity === 'overrides' || pending?.kind === 'setUpdatePreview' || pending?.kind === 'mode' || pending?.kind === 'restart' || pending?.kind === 'update'}
         onRetry={() => void execute({ kind: 'retry' })}
         onRetryDownload={() => void execute({ kind: 'restart' })}
         connect={client.connectDashboard}
@@ -294,40 +298,43 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
         }} />}
     tab={settings} onTab={setSettings}
     settingsNotice={statusNotice}
-    settingsContent={tab => tab === 'app' ? <ApplicationSettings platform={client.platform === 'windows' ? 'Windows' : client.platform} appVersion={versionInfo('app', snapshot.appVersion ?? client.appVersion)}
-          aboutExtra={appUpdate && <SettingsSwitch label={t('Include prereleases')} aria-label={t('Include Sing Man prereleases')} checked={Boolean(appUpdate.preview)} disabled={busy || updateBusy || pending?.kind === 'setUpdatePreview' && pending.target === 'app'}
+    settingsContent={tab => tab === 'app' ? <ApplicationSettings
+          lockVersions={!!activity && activity !== 'versions'}
+          lockGeneral={!!activity && activity !== 'general'}
+          platform={client.platform === 'windows' ? 'Windows' : client.platform} appVersion={versionInfo('app', snapshot.appVersion ?? client.appVersion)}
+          aboutExtra={appUpdate && <SettingsSwitch label={t('Include prereleases')} aria-label={t('Include Sing Man prereleases')} checked={Boolean(appUpdate.preview)} disabled={versionBusy}
             onChange={(_, data) => void execute({ kind: 'setUpdatePreview', target: 'app', corePreview: data.checked })} />}
           coreVersion={versionInfo('core', snapshot.coreVersion)}
-          coreActions={snapshot.canRemoveCore && <IconButton icon={<Delete16Regular />} label={t('Uninstall sing-box')} disabled={busy || updateBusy}
+          coreActions={snapshot.canRemoveCore && <IconButton icon={<Delete16Regular />} label={t('Uninstall sing-box')} disabled={versionBusy}
             onClick={() => setConfirmRemoveCore(true)} />}
           appearance={{ theme, scheme, language, onTheme, onScheme, onLanguage, disabled: !ready, error }}
-          coreControls={<>{directoryRow('work')}{autoConnect === undefined && autostart !== undefined && <StartupSettings enabled={autostart} disabled={busy} onChange={autostart => saveSettings({ autostart })}
+          coreControls={<>{directoryRow('work')}{autoConnect === undefined && autostart !== undefined && <StartupSettings enabled={autostart} disabled={generalBusy || activity === 'versions'} onChange={autostart => saveSettings({ autostart })}
               delay={startupDelay !== undefined ? { enabled: startupDelay, onChange: startupDelay => saveSettings({ startupDelay }) } : undefined} />}
             {coreUpdate && <>
-              <SettingsSwitch label={t('Include prereleases')} aria-label={t('Include sing-box prereleases')} checked={selectedKernelPreview} disabled={busy || updateBusy || pending?.kind === 'setUpdatePreview' && pending.target === 'core'}
+              <SettingsSwitch label={t('Include prereleases')} aria-label={t('Include sing-box prereleases')} checked={selectedKernelPreview} disabled={versionBusy}
                 onChange={(_, data) => void execute({ kind: 'setUpdatePreview', target: 'core', corePreview: data.checked })} />
             </>}
           </>}
           general={(snapshot.settings.accelerate !== undefined || autoConnect !== undefined || closeAction !== undefined || client.loopbackExemptions || client.signOut || snapshot.directories) && <>
-            <SettingsSwitch label={t('Download acceleration')} checked={snapshot.settings.accelerate ?? true} disabled={busy || updateBusy || pending?.kind === 'setAccelerate'}
+            <SettingsSwitch label={t('Download acceleration')} checked={snapshot.settings.accelerate ?? true} disabled={generalBusy || updateBusy}
               onChange={(_, data) => void execute({ kind: 'setAccelerate', accelerate: data.checked })} />
             {autoConnect !== undefined && <>
-              {autostart !== undefined && <StartupSettings enabled={autostart} disabled={busy} onChange={autostart => saveSettings({ autostart })} />}
+              {autostart !== undefined && <StartupSettings enabled={autostart} disabled={generalBusy} onChange={autostart => saveSettings({ autostart })} />}
               <SettingsRow label={t('Auto connect')}>
-                <SettingsSelect label={t('Auto connect')} value={autoConnect} disabled={busy}
+                <SettingsSelect label={t('Auto connect')} value={autoConnect} disabled={generalBusy}
                   values={[["smart", t('Smart')], ["always", t('Always')], ["off", t('Off')]]}
                   onChange={autoConnect => saveSettings({ autoConnect })} />
               </SettingsRow>
             </>}
             {closeAction !== undefined && <SettingsRow label={t('On close action')}>
-              <SettingsSelect label={t('On close action')} value={closeAction} disabled={busy}
+              <SettingsSelect label={t('On close action')} value={closeAction} disabled={generalBusy}
                 values={[["ask", t('Ask')], ["tray", t('Minimize to tray')], ["quit", t('Quit')]]}
                 onChange={closeAction => saveSettings({ closeAction })} />
             </SettingsRow>}
-            {client.loopbackExemptions && <LoopbackSettings client={client.loopbackExemptions} disabled={busy} />}
+            {client.loopbackExemptions && <LoopbackSettings client={client.loopbackExemptions} disabled={generalBusy} />}
             {directoryRow('data')}
             {client.signOut && <SettingsRow label={t('Session')}>
-              <SettingsAction disabled={busy || signingOut} onClick={async () => {
+              <SettingsAction disabled={generalBusy || signingOut} onClick={async () => {
                 setSigningOut(true)
                 try { await client.signOut?.() }
                 catch { reportWindowError() }
@@ -339,20 +346,23 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
             onCopy={() => void copyText(logText).then(() => setCopiedLogs(logText)).catch(reportWindowError)}
             onClear={() => { logPosition.current = { top: 0, follow: true }; setClearedLogs({ lines: logLines, sequence: snapshot.logs.at(-1)?.sequence, errors: logErrors }); setLastError(''); setCopiedLogs(undefined) }} />
             : <ConfigurationPage {...profileControls} running={snapshot.status === 'running' && !inactive}
-                busy={busy || installing} onOpen={configuration.open} problem={settingProblem ? noticeMessage : undefined}
+                busy={unavailable || installing || activity === 'profile'} inert={profileLocked}
+                lockOverrides={!!activity && activity !== 'overrides' && !portPending}
+                onOpen={configuration.open} problem={settingProblem ? noticeMessage : undefined}
               notice={snapshot.externalConfigurationEdit && <ServiceStatusNotice title="Configuration changed on the device" intent="info" />}
               overrideSwitch={!inactive && snapshot.configOverrides !== undefined && <SettingsSwitch compact aria-label={t('Config override')} checked={snapshot.configOverrides}
-                disabledFocusable={busy || installing || pending?.kind === 'setConfigOverrides'} onChange={(_, data) => void execute({ kind: 'setConfigOverrides', value: data.checked ? 'on' : 'off' })} />}
+                root={{ inert: portPending }} disabledFocusable={overrideBusy} onChange={(_, data) => void execute({ kind: 'setConfigOverrides', value: data.checked ? 'on' : 'off' })} />}
               overrides={!inactive && (portOverride || showInboundSettings || snapshot.ipv6Override !== undefined || snapshot.logLevelOverride !== undefined) && <>
                 {portOverride && <ConfigPortOverride {...portOverride} />}
-                {snapshot.logLevelOverride !== undefined && <SettingsRow label={t('Log level')}>
-                  <SettingsSelect label={t('Log level')} value={snapshot.logLevelOverride} disabled={busy || installing || pending?.kind === 'setLogLevel'}
+                {snapshot.logLevelOverride !== undefined && <SettingsRow inert={portPending} label={t('Log level')}>
+                  <SettingsSelect label={t('Log level')} value={snapshot.logLevelOverride} disabled={overrideBusy}
                     values={[["", 'Default'], ...['trace', 'debug', 'info', 'warn', 'error', 'fatal', 'panic'].map(level => [level, level] as const)]}
                     onChange={value => void execute({ kind: 'setLogLevel', value })} />
                 </SettingsRow>}
-                {showInboundSettings && <InboundOverrideSettings state={inboundOverride} disabled={busy || installing} busy={pending?.kind === 'setInboundOverride'}
-                  onChange={enabled => void execute({ kind: 'setInboundOverride', enabled })} />}
-                {snapshot.ipv6Override !== undefined && <SettingsSwitch label="IPv6" checked={snapshot.ipv6Override} disabled={busy || installing || pending?.kind === 'setIPv6Override'}
+                {showInboundSettings && <SettingsSwitch label={t('Override inbounds')} root={{ inert: portPending }} checked={inboundOverride.enabled}
+                  disabledFocusable={overrideBusy} aria-busy={pending?.kind === 'setInboundOverride' || undefined}
+                  onChange={(_, data) => void execute({ kind: 'setInboundOverride', enabled: data.checked })} />}
+                {snapshot.ipv6Override !== undefined && <SettingsSwitch label="IPv6" checked={snapshot.ipv6Override} root={{ inert: portPending }} disabled={overrideBusy}
                   onChange={(_, data) => void execute({ kind: 'setIPv6Override', enabled: data.checked })} />}
               </>} />}
     notification={updateFailure ? { message: t(updateFailure), intent: 'error', timeout: 7000, onDismiss: dismissUpdateFailure }

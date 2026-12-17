@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
-import { Checkbox, Field, Input, Spinner, type InputProps } from '@fluentui/react-components'
+import { Field, Input, Spinner, type InputProps } from '@fluentui/react-components'
 import { Button, PasswordVisibilityButton } from 'sing-ui/button'
 import { translate, useDisplayLanguage } from 'sing-ui/language'
 import { FrontendApp, SettingsMotion } from 'sing-ui'
@@ -62,7 +62,6 @@ function SignIn({ identity, loading, refreshIdentity, setIdentity }: {
   const [password, setPassword] = useState('')
   const [username, setUsername] = useState('')
   const [confirmation, setConfirmation] = useState('')
-  const [remember, setRemember] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(false)
   const locale = useDisplayLanguage('system')
@@ -81,7 +80,7 @@ function SignIn({ identity, loading, refreshIdentity, setIdentity }: {
     setBusy(true)
     setError(false)
     try {
-      setIdentity(await authenticate(setup ? 'setup' : 'login', username, password, remember))
+      setIdentity(await authenticate(setup ? 'setup' : 'login', username, password))
       setPassword('')
       setConfirmation('')
     } catch {
@@ -116,8 +115,6 @@ function SignIn({ identity, loading, refreshIdentity, setIdentity }: {
               <PasswordInput {...passwordLabels} autoComplete="new-password" value={confirmation} readOnly={busy} required
                 onChange={(_, value) => { setConfirmation(value.value); setError(false) }} />
             </Field>}
-            <Checkbox label={t('Remember this device for 30 days')} checked={remember} disabled={busy}
-              onChange={(_, value) => setRemember(value.checked === true)} />
             <Button className="server-sign-in-action" type="submit" appearance="primary" disabledFocusable={!canSubmit} aria-busy={busy}
               icon={busy ? <Spinner size="tiny" aria-hidden="true" /> : undefined}>{t(setup ? 'Create account' : 'Sign in')}</Button>
           </form>}

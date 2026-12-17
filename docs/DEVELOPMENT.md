@@ -91,7 +91,7 @@ RC 2 按 `app`、`core`、`webui`、`config`、`override` 整理公开命令，�
 ### 权限与访问
 
 - 无特权 `serve` 经受限 Unix socket 调用特权 `worker`，校验对端身份与固定消息类型；SSH 与 WebUI 写入共用操作及设备锁。
-- 登录限速并限制请求体；UI/API 校验 Host，会话 Cookie 使用 `HttpOnly`、`SameSite` 及主机专属范围，写入校验来源与 CSRF。会话存于有界内存表（重启失效），登出同时撤销 Dashboard 链接、Cookie 及活动代理连接。[HTTP 路由](../internal/server)
+- 登录限速并限制请求体。UI/API 校验 Host，写入校验来源与 CSRF。主机专属 Cookie 使用 `HttpOnly` 和 `SameSite=Strict`，以持久密钥验签，有效期 90 天。剩余不足 30 天时，打开 WebUI 或成功的前台写操作续期。退出清除本地 Cookie 并撤销关联事件流和面板授权，改密或重置使所有副本失效。[HTTP 路由](../internal/server)
 - 远程配置和远程节点共用普通 URL 字段。后端管理接口返回完整 `address`，包括路径和查询参数。GUI、WebUI、TUI 直接展示，CLI 交互输入正常回显。日志和错误信息仍不输出完整链接。
 - 订阅仅接受无内嵌凭据的 HTTPS，使用 `User-Agent: sing-box`，逐跳校验重定向、地址与大小，拒绝私网和回环地址，日志与错误不得泄露凭据。[用户指南](SERVER.md)
 - [RC 2 计划](RC_2_PLAN.md#rc2-n2-共享节点转换器)移除 Linux 订阅主机白名单和额外 CA 文件支持，三端统一使用公网 HTTPS 和系统信任库。

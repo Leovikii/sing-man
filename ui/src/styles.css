@@ -159,7 +159,7 @@ button.ui-icon-button.ui-icon-button {
 .version-announcement { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .version-action { display: flex; align-items: stretch; justify-content: flex-end; gap: var(--ui-gap-compact); max-inline-size: 100%; margin-inline-start: auto; }
 .version-action > .fui-Button { max-inline-size: 100%; }
-.settings-action.settings-action.fui-Button { max-inline-size: 100%; inline-size: 8.5rem; min-inline-size: var(--ui-control); overflow-wrap: anywhere; white-space: normal; }
+.settings-action.settings-action.fui-Button { max-inline-size: 100%; inline-size: 8.5rem; padding-inline: var(--ui-gap); min-inline-size: var(--ui-control); overflow-wrap: anywhere; white-space: normal; }
 .version-action > [aria-busy="true"] { --colorNeutralForegroundDisabled: var(--colorNeutralForeground2); }
 .progress-action { display: flex; flex-direction: column; justify-content: center; gap: var(--ui-gap-compact); width: var(--ui-setting-select-width); max-inline-size: 100%; min-height: var(--ui-control); color: var(--colorNeutralForeground2); font-size: var(--ui-caption-size); }
 .progress-action-bar { width: 100%; }

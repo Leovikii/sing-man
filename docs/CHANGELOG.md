@@ -2,6 +2,7 @@
 
 ## 0.1.0-rc.2
 
+- Keep WebUI sign-ins across restarts with a 90-day cookie that renews on active use in the final 30 days.
 - Store profiles as separate JSON files and manage inactive profiles without switching.
 - Import a local configuration, subscribe to a complete configuration or build one from subscription nodes.
 - Use public HTTPS subscription endpoints trusted by your system. Private host exceptions and subscription CA files are no longer supported.

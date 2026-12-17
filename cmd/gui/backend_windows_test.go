@@ -33,6 +33,38 @@ func TestLatestIgnoresReleaseNotes(t *testing.T) {
 	}
 }
 
+func TestInterruptedCoreAndFailedStart(t *testing.T) {
+	b, err := newBackend(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.cancel()
+	b.serviceUnavailable = false
+	b.coreVersion = "test"
+	b.state.AutoConnect = "off"
+	b.state.Active = newID()
+	b.state.Profiles = []Profile{{ID: b.state.Active}}
+	check := func(want string) {
+		t.Helper()
+		if got := b.Snapshot()["status"]; got != want {
+			t.Fatalf("status = %v, want %s", got, want)
+		}
+	}
+	for _, disconnected := range []bool{false, true} {
+		b.service = new(winservice.Client)
+		b.setCore(&coreProcess{exited: make(chan struct{})})
+		check("running")
+		b.serviceExited(b.service, b.core, disconnected)
+		check("coreExited")
+		if err := b.coreAction(t.Context(), "start"); err == nil {
+			t.Fatal("started with a missing profile file")
+		}
+		check("error")
+	}
+	b.setCore(nil)
+	check("stopped")
+}
+
 func TestTrayUpdatesOnlyForVisibleChanges(t *testing.T) {
 	b, err := newBackend(t.TempDir())
 	if err != nil {

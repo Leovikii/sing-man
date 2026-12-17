@@ -143,8 +143,10 @@ export function useHost(client: FrontendHost) {
     reading.current = null
     writing.current = request
     setPending(command)
-    setNotice(null)
-    setNoticeProfile(command.kind === 'update' ? command.id : undefined)
+    const profile = command.kind === 'update' ? command.id : undefined
+    // Keep the inline failure in place until the same profile's retry finishes.
+    if (!profile || profile !== noticeProfile) setNotice(null)
+    setNoticeProfile(profile)
     request.result = (async () => {
       try {
         const next = await client.execute(command, controller.signal)
@@ -173,7 +175,7 @@ export function useHost(client: FrontendHost) {
       }
     })()
     return request.result
-  }, [accept, client])
+  }, [accept, client, noticeProfile])
 
   const reportNotice = useCallback((value: HostNotice | null) => {
     setNoticeProfile(undefined)

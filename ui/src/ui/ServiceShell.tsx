@@ -126,6 +126,7 @@ export interface ServiceControlsProps {
   profiles: readonly HostProfile[]
   profileId: string
   canManageProfiles?: boolean
+  profileLocked: boolean
   profileUpdate: ProfileUpdate
   modes: readonly Mode[]
   mode: string
@@ -142,7 +143,7 @@ export interface ServiceControlsProps {
   error?: string
 }
 
-export function ServiceControls({ running, busy, powerBusy = busy, pendingMode, status, profiles, profileId, canManageProfiles = true, profileUpdate, modes, mode, modeLabel, portOverride, onToggle, onRestart, onProfile, onMode, onSettings, onConfiguration, onVisibilityChange, updateAvailable, error }: ServiceControlsProps) {
+export function ServiceControls({ running, busy, powerBusy = busy, pendingMode, status, profiles, profileId, canManageProfiles = true, profileLocked, profileUpdate, modes, mode, modeLabel, portOverride, onToggle, onRestart, onProfile, onMode, onSettings, onConfiguration, onVisibilityChange, updateAvailable, error }: ServiceControlsProps) {
   const { t, locale } = useLanguage()
   const { modeLabels, modeNames, portLabels } = uiText[locale]
   const titleId = useId()
@@ -305,11 +306,9 @@ export function ServiceControls({ running, busy, powerBusy = busy, pendingMode, 
   const cards = (
     <div ref={body} className="service-sheet-content" tabIndex={-1}>
       {error && <MessageBar intent="error"><MessageBarBody>{t(error)}</MessageBarBody></MessageBar>}
-      <div inert={quickChangePending}>
-        <ConfigurationCard compact running={shownRunning && !profileUpdate.inactive}
-          busy={otherBusy} profiles={profiles} profileId={profileId} canManageProfiles={canManageProfiles}
-          onProfile={selectProfile} profileUpdate={profileUpdate} onOpen={openConfiguration} />
-      </div>
+      <ConfigurationCard inert={profileLocked} compact running={shownRunning && !profileUpdate.inactive}
+        busy={busy && !profileLocked} profiles={profiles} profileId={profileId} canManageProfiles={canManageProfiles}
+        onProfile={selectProfile} profileUpdate={profileUpdate} onOpen={openConfiguration} />
       {(hasModes || portControl) && <section className="service-card" aria-labelledby={hasModes ? titleId + '-mode' : undefined}
         aria-label={hasModes ? undefined : t('Ports')}>
         {portControl && <div className="service-port-row" inert={modePending}>

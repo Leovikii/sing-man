@@ -48,7 +48,7 @@ func (b *Backend) serviceExitedLocked(client *winservice.Client, expected *coreP
 	restore := b.restoreProxy()
 	b.mu.Lock()
 	if pausedAt == 0 {
-		b.status = "error"
+		b.status = "coreExited"
 	}
 	if restore != nil {
 		b.status = "recoveryFailed"

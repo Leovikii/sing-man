@@ -41,7 +41,7 @@ type Web struct {
 	loginActive int
 
 	eventMu    sync.Mutex
-	listeners  map[chan string]struct{}
+	listeners  map[chan string]string
 	stopEvents context.CancelFunc
 }
 
@@ -52,7 +52,8 @@ func (web *Web) Handler() http.Handler {
 	routes.HandleFunc("POST /api/v1/login", web.login)
 	routes.HandleFunc("POST /api/v1/setup", web.setupCredentials)
 	routes.HandleFunc("POST /api/v1/logout", func(w http.ResponseWriter, r *http.Request) {
-		_, _, id := web.currentSite().session(r)
+		_, id := web.currentSite().session(r)
+		web.closeStreams(id)
 		http.SetCookie(w, &http.Cookie{Name: cookieName, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: -1})
 		web.panelSessions.Revoke(w, id)
 		writeJSON(w, map[string]bool{"authenticated": false})
@@ -146,7 +147,7 @@ func httpDestination(authority string) (host, port string) {
 }
 
 func (web *Web) connectDashboard(w http.ResponseWriter, r *http.Request) {
-	_, _, id := web.currentSite().session(r)
+	expires, id := web.currentSite().session(r)
 	if id == "" {
 		http.Error(w, "sign-in required", http.StatusUnauthorized)
 		return
@@ -161,7 +162,7 @@ func (web *Web) connectDashboard(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	link := web.panelSessions.LinkFor(strings.ToLower(host), id)
+	link := web.panelSessions.LinkFor(strings.ToLower(host), id, expires)
 	if link == "" {
 		http.Error(w, "sign-in required", http.StatusUnauthorized)
 		return
@@ -236,8 +237,12 @@ func (web *Web) PanelHandler() http.Handler {
 }
 
 func (web *Web) identity(w http.ResponseWriter, r *http.Request) {
-	_, _, id := web.currentSite().session(r)
-	web.writeIdentity(w, web.panelSessions.Active(id))
+	site := web.currentSite()
+	expires, id := site.session(r)
+	if id != "" && r.Method == http.MethodGet {
+		renewSession(w, site, id, expires)
+	}
+	web.writeIdentity(w, id != "")
 }
 
 func (web *Web) writeIdentity(w http.ResponseWriter, authenticated bool) {
@@ -287,7 +292,7 @@ func (web *Web) login(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid credentials", http.StatusUnauthorized)
 		return
 	}
-	web.startSession(w, site, form.Remember)
+	web.startSession(w, site)
 }
 
 func (web *Web) setupCredentials(w http.ResponseWriter, r *http.Request) {
@@ -333,29 +338,24 @@ func (web *Web) setupCredentials(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, ErrCredentialsExist.Error(), http.StatusConflict)
 		return
 	}
-	web.startSession(w, site, form.Remember)
+	web.startSession(w, site)
 }
 
-func (web *Web) startSession(w http.ResponseWriter, site Site, remember bool) {
-	lifetime := sessionDuration
-	if remember {
-		lifetime = rememberedSession
-	}
-	expiry, id := time.Now().Add(lifetime).Truncate(time.Second), newSessionID()
-	if !web.panelSessions.Register(id, expiry) {
-		http.Error(w, "too many active sessions", http.StatusTooManyRequests)
-		return
-	}
-	setSessionCookie(w, site, remember, id, expiry)
+func (web *Web) startSession(w http.ResponseWriter, site Site) {
+	setSessionCookie(w, site, newSessionID())
 	web.writeIdentity(w, true)
 }
 
-func setSessionCookie(w http.ResponseWriter, site Site, remember bool, id string, expiry time.Time) {
-	cookie := &http.Cookie{Name: cookieName, Value: site.signSession(expiry, remember, id), Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode}
-	if remember {
-		cookie.Expires = expiry
+func renewSession(w http.ResponseWriter, site Site, id string, expires time.Time) {
+	if remaining := time.Until(expires); remaining > 0 && remaining < renewalWindow {
+		setSessionCookie(w, site, id)
 	}
-	http.SetCookie(w, cookie)
+}
+
+func setSessionCookie(w http.ResponseWriter, site Site, id string) {
+	expiry := time.Now().Add(sessionDuration).Truncate(time.Second)
+	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: site.signSession(expiry, id), Path: "/",
+		HttpOnly: true, SameSite: http.SameSiteStrictMode, Expires: expiry})
 }
 
 func (web *Web) beginLogin(remote string, now time.Time) bool {
@@ -438,8 +438,8 @@ func (web *Web) worker(r *http.Request, method, path string, body io.Reader) (*h
 
 func (web *Web) forward(w http.ResponseWriter, r *http.Request) {
 	site := web.currentSite()
-	expires, remembered, id := site.session(r)
-	if !web.panelSessions.Active(id) {
+	expires, id := site.session(r)
+	if id == "" {
 		http.Error(w, "sign-in required", http.StatusUnauthorized)
 		return
 	}
@@ -452,11 +452,8 @@ func (web *Web) forward(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer reply.Body.Close()
-	if remembered && r.Method != http.MethodGet && reply.StatusCode < 300 && reply.Header.Get("X-Sing-Man-Background") == "" && time.Until(expires) < rememberedSession-24*time.Hour {
-		expiry := time.Now().Add(rememberedSession).Truncate(time.Second)
-		if web.panelSessions.Renew(id, expiry) {
-			setSessionCookie(w, site, true, id, expiry)
-		}
+	if (r.Method == http.MethodPost || r.Method == http.MethodPut) && reply.StatusCode < 300 && reply.Header.Get("X-Sing-Man-Background") == "" {
+		renewSession(w, site, id, expires)
 	}
 	w.Header().Set("Content-Type", reply.Header.Get("Content-Type"))
 	w.WriteHeader(reply.StatusCode)
@@ -479,7 +476,7 @@ func writeJSON(w http.ResponseWriter, value any) {
 
 const maxEventStreams = 32
 
-func (web *Web) subscribe(dir string) (chan string, int) {
+func (web *Web) subscribe(dir, owner string) (chan string, int) {
 	web.eventMu.Lock()
 	defer web.eventMu.Unlock()
 	if len(web.listeners) >= maxEventStreams {
@@ -493,18 +490,33 @@ func (web *Web) subscribe(dir string) (chan string, int) {
 			return nil, http.StatusServiceUnavailable
 		}
 		web.stopEvents = cancel
-		web.listeners = make(map[chan string]struct{})
+		web.listeners = make(map[chan string]string)
 		go web.broadcast(ctx, dir, events)
 	}
 	ch := make(chan string, 2)
-	web.listeners[ch] = struct{}{}
+	web.listeners[ch] = owner
 	return ch, 0
+}
+
+func (web *Web) closeStreams(owner string) {
+	web.eventMu.Lock()
+	defer web.eventMu.Unlock()
+	for ch, id := range web.listeners {
+		if id == owner {
+			web.removeStreamLocked(ch)
+		}
+	}
 }
 
 func (web *Web) unsubscribe(ch chan string) {
 	web.eventMu.Lock()
 	defer web.eventMu.Unlock()
+	web.removeStreamLocked(ch)
+}
+
+func (web *Web) removeStreamLocked(ch chan string) {
 	if _, ok := web.listeners[ch]; ok {
+		close(ch)
 		delete(web.listeners, ch)
 		if len(web.listeners) == 0 {
 			web.stopEvents()
@@ -551,15 +563,15 @@ func (web *Web) broadcast(ctx context.Context, dir string, events <-chan string)
 }
 
 func (web *Web) events(w http.ResponseWriter, r *http.Request, dir string) {
-	expires, _, id := web.currentSite().session(r)
-	if !web.panelSessions.Active(id) {
+	expires, id := web.currentSite().session(r)
+	if id == "" {
 		http.Error(w, "sign-in required", http.StatusUnauthorized)
 		return
 	}
 	if r.Method == http.MethodHead {
 		return
 	}
-	events, status := web.subscribe(dir)
+	events, status := web.subscribe(dir, id)
 	if status != 0 {
 		http.Error(w, "events unavailable", status)
 		return
@@ -573,7 +585,7 @@ func (web *Web) events(w http.ResponseWriter, r *http.Request, dir string) {
 	expiry := time.NewTimer(time.Until(expires))
 	defer expiry.Stop()
 	message := ": ready\n\n"
-	for web.panelSessions.Active(id) {
+	for {
 		stream.SetWriteDeadline(time.Now().Add(5 * time.Second))
 		if _, err := io.WriteString(w, message); err != nil || stream.Flush() != nil {
 			return
