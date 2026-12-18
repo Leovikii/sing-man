@@ -176,7 +176,7 @@ func (b *Backend) checkAppInBackground() {
 	}
 	defer b.download.Unlock()
 	b.mu.Lock()
-	preview, accelerate := b.state.AppPreview, b.state.Accelerate
+	preview := b.state.AppPreview
 	eligible := b.updates["app"]["state"] == "idle"
 	b.mu.Unlock()
 	if !eligible {
@@ -198,7 +198,7 @@ func (b *Backend) checkAppInBackground() {
 	defer os.RemoveAll(work)
 	ctx, cancel := context.WithTimeout(b.context, 8*time.Second)
 	defer cancel()
-	release, err := fetchWindowsRelease(ctx, work, preview, accelerate)
+	release, err := fetchWindowsRelease(ctx, work, preview, false)
 	if errors.Is(err, apprelease.ErrOlderRelease) {
 		b.setUpdate("app", "latest", version, "", 0)
 		return
@@ -212,7 +212,7 @@ func (b *Backend) checkAppInBackground() {
 	}
 	defer b.action.Unlock()
 	b.mu.Lock()
-	eligible = b.state.Accelerate == accelerate && b.state.AppPreview == preview && b.updates["app"]["state"] == "checking"
+	eligible = b.state.AppPreview == preview && b.updates["app"]["state"] == "checking"
 	b.mu.Unlock()
 	if !eligible {
 		return

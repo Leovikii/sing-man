@@ -81,14 +81,14 @@ type testTransport func(*http.Request) (*http.Response, error)
 
 func (f testTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
-func TestRelayUsesSameConnectionAndRejectsTamperedDownload(t *testing.T) {
+func TestRelayOnlyDownloadsVerifiedPackages(t *testing.T) {
 	for _, body := range []string{"package", "tamper!", "too small or large"} {
 		t.Run(body, func(t *testing.T) {
 			options := Options{Platform: "debian", Arch: "amd64", Accelerate: true}
 			release := fixture(t, "1.14.7", options.Platform, options.Arch, "package")
 			relay := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
-				case "/" + repository + "/latest":
+				case "/repos/SagerNet/sing-box/releases/latest":
 					json.NewEncoder(w).Encode(release)
 				case "/" + release.Assets[0].Link:
 					fmt.Fprint(w, body)
@@ -106,8 +106,8 @@ func TestRelayUsesSameConnectionAndRejectsTamperedDownload(t *testing.T) {
 			client.http = relay.Client()
 			transport := client.http.Transport
 			client.http.Transport = testTransport(func(req *http.Request) (*http.Response, error) {
-				if req.URL.Host != "gh-proxy.org" {
-					t.Fatalf("unexpected host %s", req.URL.Host)
+				if req.URL.String() != repository+"/latest" && req.URL.String() != "https://gh-proxy.org/"+release.Assets[0].Link {
+					t.Fatalf("unexpected URL %s", req.URL)
 				}
 				req.URL.Host = relay.Listener.Addr().String()
 				return transport.RoundTrip(req)
@@ -130,6 +130,31 @@ func TestRelayUsesSameConnectionAndRejectsTamperedDownload(t *testing.T) {
 	}
 }
 
+func TestResolveAlwaysDirect(t *testing.T) {
+	for _, test := range []struct {
+		preview bool
+		version string
+		suffix  string
+	}{{false, "", "/latest"}, {true, "", "?per_page=10"}, {true, "1.14.7", "/tags/v1.14.7"}} {
+		client, err := New(Options{Platform: "debian", Arch: "amd64", Accelerate: true, Preview: test.preview, Version: test.version})
+		if err != nil {
+			t.Fatal(err)
+		}
+		attempts := 0
+		client.http.Transport = testTransport(func(req *http.Request) (*http.Response, error) {
+			attempts++
+			if req.URL.String() != repository+test.suffix {
+				t.Fatal(req.URL)
+			}
+			return &http.Response{StatusCode: http.StatusTooManyRequests, Body: http.NoBody}, nil
+		})
+		if _, err := client.Resolve(t.Context()); err == nil || attempts != 1 {
+			t.Fatal(attempts, err)
+		}
+		client.Close()
+	}
+}
+
 func TestRelayFailureDoesNotRetryDirect(t *testing.T) {
 	client, err := New(Options{Platform: "windows", Arch: "amd64", Accelerate: true})
 	if err != nil {
@@ -142,9 +167,10 @@ func TestRelayFailureDoesNotRetryDirect(t *testing.T) {
 		if req.URL.Host != "gh-proxy.org" {
 			t.Fatalf("unexpected fallback: %s", req.URL)
 		}
-		return &http.Response{StatusCode: http.StatusBadGateway, Body: http.NoBody}, nil
+		return &http.Response{StatusCode: http.StatusTooManyRequests, Body: http.NoBody}, nil
 	})
-	if _, err := client.Resolve(t.Context()); err == nil || attempts != 1 {
+	asset := Asset{link: downloads + "v1.14.7/test.zip", SHA256: "expected"}
+	if err := client.Download(t.Context(), asset, filepath.Join(t.TempDir(), "test.zip"), nil); err == nil || attempts != 1 {
 		t.Fatal(attempts, err)
 	}
 }

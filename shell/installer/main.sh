@@ -38,11 +38,8 @@ check_space() {
 }
 
 github_download() {
-    if download "${relay:+$relay/}$1" "$2" "${3:-180}" "${4:-67108864}"; then return 0; fi
+    if download "$1" "$2" "${3:-180}" "${4:-67108864}"; then return 0; fi
     printf 'Download failed for %s (HTTP %s).\n' "${1##*/}" "${http_status:-000}" >&2
-    if [ -n "$relay" ] && [ "${http_status:-}" != 404 ]; then
-        printf '%s\n' 'Disable download acceleration to retry directly.' >&2
-    fi
     [ "${http_status:-}" != 404 ] || return 4
     return 1
 }
@@ -194,7 +191,12 @@ verified="$tmp/verified.$extension"
 if [ -n "$file" ]; then
     cp -- "$file" "$verified"
 else
-    github_download "$base/$name" "$verified" || die 'Could not download the application package.'
+    if ! github_download "${relay:+$relay/}$base/$name" "$verified"; then
+        if [ -n "$relay" ] && [ "$http_status" != 404 ]; then
+            printf '%s\n' 'Disable download acceleration to retry directly.' >&2
+        fi
+        die 'Could not download the application package.'
+    fi
 fi
 verify_package "$verified" || die 'Invalid package checksum or size.'
 

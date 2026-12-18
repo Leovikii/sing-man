@@ -75,7 +75,7 @@ func readTUISnapshot(ctx context.Context) tuiSnapshot {
 	}
 	if state.web {
 		panel, panelErr := platform.ReadPanelStatus(ctx)
-		settings, overrideErr := manager.ReadOverrideSettings(ctx)
+		settings, overrideErr := local.OverrideSettings(core)
 		state.panel, state.override = panel, settings
 		state.err = errors.Join(state.err, panelErr, overrideErr)
 	}

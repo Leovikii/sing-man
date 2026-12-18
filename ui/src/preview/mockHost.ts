@@ -20,7 +20,7 @@ export function createMockHost(configuration: ConfigurationFixture, scenario: Sc
   const openwrt = configuration === 'openwrt'
   let availableProfiles: HostProfile[] = profiles.map(name => ({ id: name, name, source: 'subscription', address: `https://example.net/${name.toLowerCase()}.json` }))
   let model = createPreview(configuration, scenario)
-  let settings: SettingsModel = { accelerate: true, ...(openwrt ? { autostart: true, startupDelay: true } : {}) }
+  let settings: SettingsModel = { accelerate: false, ...(openwrt ? { autostart: true, startupDelay: true } : {}) }
   let appearance = defaultPreferences
   let overrideInbounds = !openwrt
   let runningWithOverride = overrideInbounds

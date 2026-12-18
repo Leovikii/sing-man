@@ -1102,11 +1102,11 @@ func TestDirectoryAndAccelerationCommands(t *testing.T) {
 			t.Fatal("accepted", target)
 		}
 	}
-	if !b.state.Accelerate {
-		t.Fatal("disabled by default")
+	if b.state.Accelerate {
+		t.Fatal("enabled by default")
 	}
-	on, off := true, false
-	for _, input := range []Command{{Kind: "setAccelerate", Accelerate: &off}, {Kind: "setUpdatePreview", Target: "app", CorePreview: &on}} {
+	on := true
+	for _, input := range []Command{{Kind: "setAccelerate", Accelerate: &on}, {Kind: "setUpdatePreview", Target: "app", CorePreview: &on}} {
 		if _, err := b.Execute(input); err != nil {
 			t.Fatal(err)
 		}
@@ -1116,7 +1116,7 @@ func TestDirectoryAndAccelerationCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer next.cancel()
-	if next.state.Accelerate || !next.state.AppPreview || next.state.Preview {
+	if !next.state.Accelerate || !next.state.AppPreview || next.state.Preview {
 		t.Fatal(next.state)
 	}
 }

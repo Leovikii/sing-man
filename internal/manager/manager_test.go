@@ -249,10 +249,31 @@ func TestStartupDelayDefaultsOnlyWhenEnabling(t *testing.T) {
 	}
 }
 
+func TestCoreProbe(t *testing.T) {
+	for args, want := range map[string]bool{
+		"version\x00": true, "check\x00-c\x00/tmp/config.json\x00-D\x00/tmp\x00": true,
+		"run\x00": false, "version": false, "version\x00run\x00": false, "check\x00": false,
+		"-D\x00/tmp\x00run\x00": false, "": false,
+	} {
+		if coreProbe([]byte(platform.Binary+"\x00"+args)) != want {
+			t.Errorf("unexpected classification for %q", args)
+		}
+	}
+}
+
 func TestGlobalDownloadAccelerationPersistence(t *testing.T) {
 	isolatedMaintenance(t)
-	if !readUpdate("core").Accelerate || !readUpdate("app").Accelerate {
-		t.Fatal("acceleration was disabled by default")
+	if readUpdate("core").Accelerate || readUpdate("app").Accelerate {
+		t.Fatal("acceleration was enabled by default")
+	}
+	if err := setUpdate("app", updateState{State: "available", Version: "2.0.0", CheckedAt: 123}); err != nil {
+		t.Fatal(err)
+	}
+	if err := setUpdateOption("accelerate", true); err != nil {
+		t.Fatal(err)
+	}
+	if job := readUpdate("app"); !job.Accelerate || job.Version != "2.0.0" || job.CheckedAt != 123 || job.State != "available" {
+		t.Fatalf("acceleration cleared the update: %+v", job)
 	}
 	if err := setUpdateOption("core", true); err != nil {
 		t.Fatal(err)

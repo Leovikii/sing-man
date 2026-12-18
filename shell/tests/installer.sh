@@ -38,6 +38,8 @@ if grep -Eq -- '(^[[:space:]]*--mirror|openwrt_expand|--connection|(^|[[:space:]
     exit 1
 fi
 
+openssl genpkey -algorithm ED25519 -out "$work/review.pem"
+openssl pkey -in "$work/review.pem" -pubout -out "$work/release.pub"
 (
     mkdir "$work/bin"
     REAL_SED=$(command -v sed)
@@ -64,6 +66,11 @@ while [ "$#" -gt 1 ]; do
     shift
 done
 printf '%s\n' "$1" >> "$REQUESTS"
+if [ -n "${SIGNED_DIR:-}" ] && [ -f "$SIGNED_DIR/${1##*/}" ]; then
+    cp "$SIGNED_DIR/${1##*/}" "$target"
+    printf 200
+    exit 0
+fi
 case "$1" in
     *'/releases?per_page=20') cp "$RELEASES" "$target"; printf 200 ;;
     *) printf '%s' "${FIXTURE_HTTP:-404}"; exit 22 ;;
@@ -100,12 +107,28 @@ EOF
     check_no_acceleration_hint
 
     check_failure sh "$INSTALLER" install --accelerate
-    [[ $(cat "$REQUESTS") == "$endpoint/$api/latest" ]]
+    [[ $(cat "$REQUESTS") == "$api/latest" ]]
     check_no_acceleration_hint
 
     export FIXTURE_HTTP=403
     check_failure sh "$INSTALLER" install --accelerate
-    grep -F 'Disable download acceleration' "$log"
+    check_no_acceleration_hint
+    (
+        export SIGNED_DIR="$work"
+        manifest=sing-man-openwrt-x86_64.apk.manifest
+        name=sing-man-openwrt-x86_64-0.1.0.apk
+        printf '0.1.0 x86_64 %s %064d 1\n' "$name" 0 > "$work/$manifest"
+        openssl pkeyutl -sign -inkey "$work/review.pem" -rawin -in "$work/$manifest" -out "$work/$manifest.ed25519"
+        sed "/BEGIN PUBLIC KEY/{n;s|.*|$(sed -n '2p' "$work/release.pub")|;}" "$INSTALLER" > "$work/signed.sh"
+        metadata="https://raw.githubusercontent.com/Leovikii/sing-man/release-metadata/releases/v0.1.0/$manifest"
+        package="https://github.com/Leovikii/sing-man/releases/download/v0.1.0/$name"
+        check_failure sh "$work/signed.sh" install --version 0.1.0 --accelerate
+        diff -u <(printf '%s\n' "$metadata" "$metadata.ed25519" "$endpoint/$package") "$REQUESTS"
+        grep -F 'Disable download acceleration' "$log"
+        check_failure sh "$work/signed.sh" install --version 0.1.0
+        diff -u <(printf '%s\n' "$metadata" "$metadata.ed25519" "$package") "$REQUESTS"
+        check_no_acceleration_hint
+    )
     check_failure sh "$INSTALLER" install --accelerate --direct
     [[ ! -s "$REQUESTS" ]]
     grep -F 'Choose either' "$log"
@@ -122,8 +145,8 @@ EOF
     grep -F '/releases/v0.1.0/sing-man-openwrt-x86_64.apk.manifest' "$REQUESTS"
     sed -i 's/0\.1\.0-beta\.2/0.1.1-beta.2/g' "$RELEASES"
     check_failure sh "$INSTALLER" install --preview --accelerate
-    [[ $(head -n 1 "$REQUESTS") == "$endpoint/$api?per_page=20" ]]
-    grep -F "$endpoint/https://raw.githubusercontent.com/Leovikii/sing-man/release-metadata/releases/v0.1.1-beta.2/sing-man-openwrt-x86_64.apk.manifest" "$REQUESTS"
+    [[ $(head -n 1 "$REQUESTS") == "$api?per_page=20" ]]
+    grep -Fx "https://raw.githubusercontent.com/Leovikii/sing-man/release-metadata/releases/v0.1.1-beta.2/sing-man-openwrt-x86_64.apk.manifest" "$REQUESTS"
 
     : > "$REQUESTS"
     if printf '1\n\n' | script -qefc 'sh "$INSTALLER"' /dev/null > "$log" 2>&1; then
@@ -147,7 +170,7 @@ EOF
         check_failure sh "$work/debian.sh" install --version 0.1.0-rc.2
         grep -F '/releases/v0.1.0-rc.2/sing-man-debian-amd64.deb.manifest' "$REQUESTS"
         check_failure sh "$work/debian.sh" install --preview --accelerate
-        grep -F "$endpoint/https://raw.githubusercontent.com/Leovikii/sing-man/release-metadata/releases/v0.1.1-beta.2/sing-man-debian-amd64.deb.manifest" "$REQUESTS"
+        grep -Fx "https://raw.githubusercontent.com/Leovikii/sing-man/release-metadata/releases/v0.1.1-beta.2/sing-man-debian-amd64.deb.manifest" "$REQUESTS"
     )
 
     printf '#!/bin/sh\necho header\necho disk 20 19 1\n' > "$work/bin/df"
@@ -177,8 +200,6 @@ EOF
 )
 
 # Exercise the same detached signature contract used by both first-install hosts.
-openssl genpkey -algorithm ED25519 -out "$work/review.pem"
-openssl pkey -in "$work/review.pem" -pubout -out "$work/release.pub"
 cd "$root"
 RELEASE_SIGNING_PRIVATE_KEY="$(cat "$work/review.pem")" \
     go run ./cmd/sign -review-public-key "$work/release.pub" "$installer.manifest"

@@ -101,12 +101,34 @@ func checkCoreProcess(core platform.Core) error {
 		if err != nil || pid == core.PID {
 			continue
 		}
-		binary, err := os.Stat(platform.ProcPath(pid, "exe"))
-		if err == nil && os.SameFile(info, binary) {
-			return errors.New("sing-box is running outside its service")
+		exe := platform.ProcPath(pid, "exe")
+		binary, err := os.Stat(exe)
+		if err != nil || !os.SameFile(info, binary) {
+			continue
 		}
+		cmd, err := os.ReadFile(platform.ProcPath(pid, "cmdline"))
+		if err == nil && coreProbe(cmd) {
+			continue
+		}
+		// A process exiting between reads can leave an empty cmdline.
+		if len(cmd) == 0 {
+			if _, err := os.Stat(exe); errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+		}
+		return errors.New("sing-box is running outside its service")
 	}
 	return nil
+}
+
+// Only ignore the exact read-only commands used by the platform adapter.
+func coreProbe(cmd []byte) bool {
+	args := strings.Split(string(cmd), "\x00")
+	if len(args) < 3 || args[0] != platform.Binary || args[len(args)-1] != "" {
+		return false
+	}
+	return len(args) == 3 && args[1] == "version" ||
+		len(args) == 7 && args[1] == "check" && args[2] == "-c" && args[3] != "" && args[4] == "-D" && args[5] != ""
 }
 
 func coreClient(ctx context.Context, version string, accelerate, preview bool) (*corefetch.Client, error) {
@@ -119,8 +141,8 @@ func coreClient(ctx context.Context, version string, accelerate, preview bool) (
 	})
 }
 
-func coreLatest(ctx context.Context, accelerate, preview bool) (corefetch.Asset, error) {
-	client, err := coreClient(ctx, "", accelerate, preview)
+func coreLatest(ctx context.Context, preview bool) (corefetch.Asset, error) {
+	client, err := coreClient(ctx, "", false, preview)
 	if err != nil {
 		return corefetch.Asset{}, err
 	}
@@ -140,8 +162,8 @@ func diskSpace(path string, needed int64) error {
 	return nil
 }
 
-func fetchCore(ctx context.Context, version string, accelerate, preview bool, directory string, job *updateState) (corefetch.Asset, string, error) {
-	client, err := coreClient(ctx, version, accelerate, preview)
+func fetchCore(ctx context.Context, directory, current string, job *updateState) (corefetch.Asset, string, error) {
+	client, err := coreClient(ctx, job.Version, job.Accelerate, job.Preview)
 	if err != nil {
 		return corefetch.Asset{}, "", err
 	}
@@ -150,13 +172,17 @@ func fetchCore(ctx context.Context, version string, accelerate, preview bool, di
 	if err != nil {
 		return corefetch.Asset{}, "", err
 	}
+	job.Version = asset.Version
+	if current != "" && corefetch.Compare(asset.Version, current) <= 0 {
+		job.State = "latest"
+		return asset, "", nil
+	}
 	if err := diskSpace(directory, asset.Size); err != nil {
 		return corefetch.Asset{}, "", err
 	}
 	path := filepath.Join(directory, asset.Name)
 	var progress io.Writer
-	if job != nil {
-		job.Version = asset.Version
+	if job.ID != "" {
 		if err := setUpdate("core", *job); err != nil {
 			return corefetch.Asset{}, "", err
 		}
@@ -231,20 +257,10 @@ func InstallCore(ctx context.Context, accelerate, preview, upgrade bool) error {
 	if !canInstallCore(core) {
 		return errors.New("installed sing-box version could not be verified")
 	}
-	if core.Version != "" {
-		if !upgrade && core.Package {
-			return nil
-		}
-		asset, err := coreLatest(ctx, accelerate, preview)
-		if err != nil {
-			return err
-		}
-		if corefetch.Compare(asset.Version, core.Version) <= 0 {
-			return nil
-		}
-		return installCorePackage(ctx, asset.Version, accelerate, preview, nil)
+	if !upgrade && core.Package {
+		return nil
 	}
-	return installCorePackage(ctx, "", accelerate, preview, nil)
+	return installCorePackage(ctx, core, &updateState{Accelerate: accelerate, Preview: preview})
 }
 
 func UninstallCore(ctx context.Context, accelerate bool) error {
@@ -338,17 +354,14 @@ func uninstallCoreLocked(ctx context.Context, accelerate bool) (result error) {
 	return os.Remove(corePending)
 }
 
-func installCorePackage(ctx context.Context, version string, accelerate, preview bool, job *updateState) (result error) {
+func installCorePackage(ctx context.Context, core platform.Core, job *updateState) (result error) {
+	if core.Version != "" && job.Version != "" && corefetch.Compare(job.Version, core.Version) <= 0 {
+		job.State = "latest"
+		return nil
+	}
 	state, err := readState()
 	if err != nil {
 		return err
-	}
-	core, err := platform.Read(ctx)
-	if err != nil {
-		return err
-	}
-	if !canInstallCore(core) {
-		return errors.New("installed sing-box version could not be verified")
 	}
 	directory, err := os.MkdirTemp(StateDir, "core-update-")
 	if err != nil {
@@ -359,14 +372,14 @@ func installCorePackage(ctx context.Context, version string, accelerate, preview
 			result = errors.Join(result, os.RemoveAll(directory))
 		}
 	}()
-	asset, candidate, err := fetchCore(ctx, version, accelerate, preview, directory, job)
+	asset, candidate, err := fetchCore(ctx, directory, core.Version, job)
 	if err != nil {
 		return err
 	}
-	if core.Version != "" && corefetch.Compare(asset.Version, core.Version) <= 0 {
+	if job.State == "latest" {
 		return nil
 	}
-	if job != nil {
+	if job.ID != "" {
 		job.Progress = 100
 		if err := setUpdate("core", *job); err != nil {
 			return err
@@ -405,7 +418,7 @@ func installCorePackage(ctx context.Context, version string, accelerate, preview
 	if err := os.RemoveAll(extraction); err != nil {
 		return err
 	}
-	undo, err := backupCore(ctx, core, state, config, directory, extraction, accelerate)
+	undo, err := backupCore(ctx, core, state, config, directory, extraction, job.Accelerate)
 	if err != nil {
 		return err
 	}
@@ -467,19 +480,17 @@ func installCorePackage(ctx context.Context, version string, accelerate, preview
 	if err != nil {
 		return fmt.Errorf("core package could not be installed: %w", packageSpaceError(err))
 	}
-	if version, err := platform.Version(ctx, platform.Binary); err != nil || version != actual {
-		return errors.New("installed core version does not match the candidate")
-	}
 	if undo.UCI != nil {
 		if err := store.Replace(openwrt.UCI, undo.UCI); err != nil {
 			return err
 		}
 	}
-	if core.Version != "" {
-		installed, err := platform.Read(ctx)
-		if err != nil || installed.Config != core.Config || installed.WorkDir != core.WorkDir {
-			return errors.New("the new service does not preserve the existing configuration paths")
-		}
+	installed, err := platform.Read(ctx)
+	if err != nil || installed.Version != actual {
+		return errors.New("installed core version does not match the candidate")
+	}
+	if core.Version != "" && (installed.Config != core.Config || installed.WorkDir != core.WorkDir) {
+		return errors.New("the new service does not preserve the existing configuration paths")
 	}
 	if config != nil {
 		installedConfig, err := readConfig(core.Config)
@@ -599,7 +610,7 @@ func previousCore(ctx context.Context, version string, accelerate bool, director
 	if file := nativeRollbackPackage(ctx, previous, matches, extraction); file != "" {
 		return file, nil
 	}
-	_, file, err := fetchCore(ctx, version, accelerate, true, previous, nil)
+	_, file, err := fetchCore(ctx, previous, "", &updateState{Version: version, Accelerate: accelerate, Preview: true})
 	if err != nil {
 		return "", fmt.Errorf("verified rollback package is unavailable: %w", err)
 	}

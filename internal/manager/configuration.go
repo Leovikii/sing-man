@@ -249,8 +249,16 @@ func ReadOverrideSettings(ctx context.Context) (result OverrideSettings, err err
 		return result, err
 	}
 	core, err := platform.Read(ctx)
-	if err != nil || core.Version == "" {
+	if err != nil {
 		return result, err
+	}
+	return state.OverrideSettings(core)
+}
+
+func (state State) OverrideSettings(core platform.Core) (OverrideSettings, error) {
+	result := OverrideSettings{Enabled: state.Overrides}
+	if !state.Overrides || core.Version == "" {
+		return result, nil
 	}
 	current, err := readConfig(core.Config)
 	if err != nil || state.Hash != configDigest(current) {

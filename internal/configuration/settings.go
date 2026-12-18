@@ -67,7 +67,6 @@ type LinuxSettings struct {
 var defaults = func() Settings {
 	var s Settings
 	s.Overrides.Enabled = true
-	s.Updates.Accelerate = true
 	if err := json.Unmarshal([]byte(shared.DefaultPreferences), &s.Appearance); err != nil {
 		panic(err)
 	}

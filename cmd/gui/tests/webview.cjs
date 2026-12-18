@@ -94,9 +94,10 @@ async function main() {
       await page.locator('#root .app-provider').waitFor()
     }
     const accelerate = page.getByRole('switch', { name: 'Download acceleration' })
+    assert.equal(await accelerate.isChecked(), false)
     await accelerate.click()
-    await until(async () => await accelerate.isEnabled() && !await accelerate.isChecked())
-    assert.equal(config().updates.accelerate, false)
+    await until(async () => await accelerate.isEnabled() && await accelerate.isChecked())
+    assert.equal(config().updates.accelerate, true)
     for (const [index, label, key, value] of [[0, 'Smart', 'autoConnectMode', 'smart'], [0, 'Off', 'autoConnectMode', 'off'], [1, 'Ask', 'closeAction', 'ask'], [1, 'Minimize to tray', 'closeAction', 'tray']]) {
       await choose(index, label, key, value, 'windows')
     }
@@ -107,7 +108,7 @@ async function main() {
   }, true)
   await run(async page => {
     await page.getByRole('combobox', { name: 'Theme' }).waitFor()
-    assert.equal(await page.getByRole('switch', { name: 'Download acceleration' }).isChecked(), false)
+    assert.equal(await page.getByRole('switch', { name: 'Download acceleration' }).isChecked(), true)
     assert.deepEqual(prefs(), { themeMode: 'dark', colorScheme: 'pink', language: 'en' })
     const theme = () => page.locator('#root .app-provider').getAttribute('data-theme')
     assert.equal(await theme(), 'dark')

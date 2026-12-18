@@ -48,6 +48,7 @@ async function checkFirstSetup(browser, origin) {
   await page.getByRole('tab', { name: 'App', exact: true }).click()
   const acceleration = page.getByRole('switch', { name: 'Download acceleration' }).and(page.locator(':enabled'))
   const previous = await acceleration.isChecked()
+  assert.equal(previous, false)
   const changed = page.waitForResponse(response => response.url().endsWith('/commands') && response.request().postDataJSON()?.kind === 'setAccelerate')
   await acceleration.press('Space')
   const response = await changed

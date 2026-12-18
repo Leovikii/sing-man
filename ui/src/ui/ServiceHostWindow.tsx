@@ -312,7 +312,7 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
             </>}
           </>}
           general={(snapshot.settings.accelerate !== undefined || autoConnect !== undefined || closeAction !== undefined || client.loopbackExemptions || client.signOut || snapshot.directories) && <>
-            <SettingsSwitch label={t('Download acceleration')} checked={snapshot.settings.accelerate ?? true} disabled={generalBusy || updateBusy}
+            <SettingsSwitch label={t('Download acceleration')} checked={snapshot.settings.accelerate ?? false} disabled={generalBusy || updateBusy}
               onChange={(_, data) => void execute({ kind: 'setAccelerate', accelerate: data.checked })} />
             {autoConnect !== undefined && <>
               {autostart !== undefined && <StartupSettings enabled={autostart} disabled={generalBusy} onChange={autostart => saveSettings({ autostart })} />}

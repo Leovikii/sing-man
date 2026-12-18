@@ -35,7 +35,7 @@ if (ci) {
     else run('pnpm -r --parallel run check')
   }
   if (desktop && windows) {
-    run('pnpm build:gui')
+    if (mode === 'quick') run('pnpm build:gui')
     run('pnpm test:windows')
     if (mode === 'full') {
       run('node ui/compress.mjs cmd/gui/frontend/dist/assets')
