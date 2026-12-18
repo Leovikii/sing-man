@@ -262,7 +262,27 @@ func (b *Backend) updateApp(ctx context.Context, work string, input Command, pre
 		return err
 	}
 	defer windows.CloseHandle(process)
-	if _, err := windows.WaitForSingleObject(process, windows.INFINITE); err != nil {
+	if err := waitInstaller(ctx, process, func() {
+		b.mu.Lock()
+		b.updates["app"]["awaitingInstaller"] = true
+		b.mu.Unlock()
+		b.notifyFrontend()
+	}); err != nil {
+		return err
+	}
+	b.setUpdate("app", "success", release.Version, "", 100)
+	return nil
+}
+
+// Keep ownership of the download lock and staging files until the helper exits.
+func waitInstaller(ctx context.Context, process windows.Handle, pending func()) error {
+	done := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() { defer close(done); pending() })
+	_, err := windows.WaitForSingleObject(process, windows.INFINITE)
+	if !stop() {
+		<-done
+	}
+	if err != nil {
 		return err
 	}
 	var status uint32
@@ -272,7 +292,6 @@ func (b *Backend) updateApp(ctx context.Context, work string, input Command, pre
 	if status != 0 {
 		return errors.New("elevated application update failed")
 	}
-	b.setUpdate("app", "success", release.Version, "", 100)
 	return nil
 }
 

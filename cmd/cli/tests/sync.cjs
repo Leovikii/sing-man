@@ -1,8 +1,9 @@
 const assert = require('node:assert/strict')
 const path = require('node:path')
 
-module.exports = async function checkSync(browser, serveAsset) {
+module.exports = async function checkSync(browser, serveAsset, reportError) {
   const page = await browser.newPage({ viewport: { width: 1040, height: 370 }, locale: 'en-US', reducedMotion: 'reduce' })
+  page.on('pageerror', reportError)
   page.setDefaultTimeout(5000)
   await page.addInitScript(() => {
     window.EventSource = class {
@@ -35,6 +36,7 @@ module.exports = async function checkSync(browser, serveAsset) {
     }
     if (url.endsWith('/preferences')) {
       if (route.request().method() === 'PUT') {
+        if (route.request().postDataJSON().themeMode === 'light') return route.fulfill({ status: 500 })
         patches.push(route.request().postDataJSON())
         Object.assign(prefs, patches.at(-1))
       } else reads++
@@ -124,6 +126,23 @@ module.exports = async function checkSync(browser, serveAsset) {
     await notify('state:0')
     await fallback
     assert.equal(states, 7)
+    prefs.language = 'en'
+    await notify('preferences')
+    await page.getByRole('tab', { name: 'App', exact: true }).click()
+    const theme = page.getByRole('combobox', { name: 'Theme' })
+    await theme.click()
+    await page.getByRole('option', { name: 'Light' }).click()
+    const failure = page.getByText('Could not save appearance settings')
+    await failure.waitFor()
+    prefs.colorScheme = 'blue'
+    await notify('preferences')
+    await page.getByRole('combobox', { name: 'Color scheme' }).getByText('Blue').waitFor()
+    assert.equal(await theme.innerText(), 'Dark')
+    assert.ok(await failure.isVisible())
+    await theme.click()
+    await page.getByRole('option', { name: 'System' }).click()
+    await failure.waitFor({ state: 'hidden' })
+    console.log('PASS save failure survives background refresh until retry')
     console.log('PASS command deduplication, concurrent revision and fallback')
     console.log('PASS merged notifications, preference patch, visibility recovery, overlay geometry, drag and auto-hide')
   } finally {

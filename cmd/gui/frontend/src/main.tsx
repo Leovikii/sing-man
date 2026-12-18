@@ -23,7 +23,7 @@ const client: FrontendHost = {
   appVersion: await call<string>('Version'),
   preferences: {
     read: () => call('Preferences'),
-    save: preferences => call('SetPreferences', preferences),
+    async save(preferences) { await call('SetPreferences', preferences) },
   },
   read: signal => checked(signal, () => call('Snapshot')),
   acknowledgeTrayNotice: id => call('AcknowledgeTrayNotice', id),
@@ -40,7 +40,9 @@ const client: FrontendHost = {
     minimize: () => call('Minimize'),
     close: () => call('CloseWindow'),
     onNativeClose: listener => runtime.Events.On('sing-man:window-close-request', listener),
-    onQuitRequest: listener => runtime.Events.On('sing-man:quit-request', listener),
+    onQuitRequest: canQuit => runtime.Events.On('sing-man:quit-request', event => {
+      if (event?.data) void call('AnswerQuit', event.data, canQuit()).catch(() => {})
+    }),
     hideEditor: () => call('HideEditor'),
     onCloseRequest: listener => runtime.Events.On('sing-man:close', listener),
     resolveClose: quit => call('ResolveClose', quit),

@@ -5,7 +5,15 @@
   "engines": { "node": ">=22.18.0" },
   "scripts": {
     "test": "pnpm --filter sing-ui test",
+    "test:quick": "node .github/scripts/checks.mjs quick",
+    "test:full": "node .github/scripts/checks.mjs full",
+    "test:browser": "pnpm --filter sing-ui build && pnpm build:webui && node cmd/cli/tests/toolbar.cjs",
+    "test:windows": "go test -count=1 ./ui ./cmd/gui ./cmd/winservice ./internal/apprelease ./internal/configuration ./internal/corefetch ./internal/dashboard ./internal/downloadprogress ./internal/winservice",
+    "test:linux": "go test -count=1 ./... && go test -race -count=1 ./... && go vet ./...",
     "build:webui": "pnpm --filter sing-man-server build",
     "build:gui": "pnpm --filter sing-man-gui build"
+  },
+  "devDependencies": {
+    "playwright-core": "1.66.0"
   }
 }

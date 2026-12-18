@@ -92,23 +92,24 @@ type Manager struct {
 type Command struct {
 	PreviewDigest    string `json:"previewDigest"`
 	previews         *configuration.PreviewCache
-	ExpectedVersion  string  `json:"expectedVersion"`
-	ExpectedRevision *string `json:"expectedRevision"`
-	Kind             string  `json:"kind"`
-	ID               string  `json:"id"`
-	Name             string  `json:"name"`
-	RequestID        string  `json:"requestId"`
-	Address          string  `json:"address"`
-	Value            string  `json:"value"`
-	Target           string  `json:"target"`
-	Background       bool    `json:"background"`
-	CorePreview      *bool   `json:"corePreview"`
-	Accelerate       *bool   `json:"accelerate"`
-	Raw              []byte  `json:"-"`
-	Source           string  `json:"source"`
-	Content          string  `json:"content"`
+	ExpectedVersion  string                         `json:"expectedVersion"`
+	ExpectedProfile  *configuration.ProfileMetadata `json:"expectedProfile"`
+	ExpectedRevision *string                        `json:"expectedRevision"`
+	Kind             string                         `json:"kind"`
+	ID               string                         `json:"id"`
+	Name             string                         `json:"name"`
+	RequestID        string                         `json:"requestId"`
+	Address          string                         `json:"address"`
+	Value            string                         `json:"value"`
+	Target           string                         `json:"target"`
+	Background       bool                           `json:"background"`
+	CorePreview      *bool                          `json:"corePreview"`
+	Accelerate       *bool                          `json:"accelerate"`
+	Raw              []byte                         `json:"-"`
+	Source           string                         `json:"source"`
+	Content          string                         `json:"content"`
 	prepared         *configuration.ProfileChange
-	base             State
+	base             profile
 	baseDigest       string
 	Settings         struct {
 		Autostart *bool `json:"autostart"`
@@ -383,7 +384,7 @@ func (m Manager) savePreferences(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &patch, "invalid preferences") {
 		return
 	}
-	if !validPreferences(patch) {
+	if len(patch) == 0 {
 		http.Error(w, "invalid preferences", http.StatusBadRequest)
 		return
 	}
@@ -399,42 +400,29 @@ func (m Manager) savePreferences(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	prefs := cfg.Appearance
-	if v, ok := patch["themeMode"]; ok {
-		prefs.Theme = v
+	for key, value := range patch {
+		switch key {
+		case "themeMode":
+			prefs.Theme = value
+		case "language":
+			prefs.Language = value
+		case "colorScheme":
+			prefs.Color = value
+		default:
+			http.Error(w, "invalid preferences", http.StatusBadRequest)
+			return
+		}
 	}
-	if v, ok := patch["language"]; ok {
-		prefs.Language = v
-	}
-	if v, ok := patch["colorScheme"]; ok {
-		prefs.Color = v
+	if !prefs.Valid() {
+		http.Error(w, "invalid preferences", http.StatusBadRequest)
+		return
 	}
 	if err := saveAppearance(cfg, prefs); err != nil {
 		http.Error(w, "preferences unavailable", http.StatusServiceUnavailable)
 		return
 	}
+	w.Header().Set("X-Sing-Man-Renew", "1")
 	reply(w, prefs)
-}
-
-func validPreferences(patch map[string]string) bool {
-	for field, value := range patch {
-		switch field {
-		case "themeMode":
-			if !oneOf(value, "system", "light", "dark") {
-				return false
-			}
-		case "language":
-			if !oneOf(value, "system", "zh-Hans", "en") {
-				return false
-			}
-		case "colorScheme":
-			if !oneOf(value, "pink", "mauve", "blue") {
-				return false
-			}
-		default:
-			return false
-		}
-	}
-	return len(patch) > 0
 }
 
 func oneOf(value string, values ...string) bool {
@@ -479,7 +467,6 @@ func (m Manager) execute(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "unsupported background command", http.StatusBadRequest)
 			return
 		}
-		w.Header().Set("X-Sing-Man-Background", "1")
 		reply(w, map[string]bool{"refresh": m.backgroundAppUpdate(r.Context())})
 		return
 	}
@@ -494,6 +481,7 @@ func (m Manager) execute(w http.ResponseWriter, r *http.Request) {
 			m.snapshot(w, r.Context(), err)
 			return
 		}
+		w.Header().Set("X-Sing-Man-Renew", "1")
 		reply(w, map[string]string{"jobId": id})
 		return
 	}
@@ -506,6 +494,9 @@ func (m Manager) execute(w http.ResponseWriter, r *http.Request) {
 			id = "active"
 		}
 		log.Printf("configuration update (%s): %s", id, configuration.PublicLog(err.Error()))
+	}
+	if err == nil && input.Kind != "checkProfile" && input.Kind != "checkUpdate" {
+		w.Header().Set("X-Sing-Man-Renew", "1")
 	}
 	m.snapshot(w, r.Context(), err)
 }
@@ -543,10 +534,10 @@ func (m Manager) RunCommand(ctx context.Context, input Command) error {
 }
 
 func (m Manager) ImportLocal(ctx context.Context, name, path string) error {
-	return m.SaveLocal(ctx, "", name, path)
+	return m.SaveLocal(ctx, Command{Name: name}, path)
 }
 
-func (m Manager) SaveLocal(ctx context.Context, id, name, path string) error {
+func (m Manager) SaveLocal(ctx context.Context, input Command, path string) error {
 	if os.Geteuid() != 0 {
 		return errors.New("run this operation as root")
 	}
@@ -563,7 +554,7 @@ func (m Manager) SaveLocal(ctx context.Context, id, name, path string) error {
 	if err != nil || len(data) > configuration.MaxSize || !json.Valid(data) {
 		return errors.New("configuration is not valid JSON")
 	}
-	return m.run(ctx, command{Kind: "saveProfile", ID: id, Source: "local", Name: name, Raw: data})
+	return m.run(ctx, command{Kind: "saveProfile", ID: input.ID, ExpectedProfile: input.ExpectedProfile, Source: "local", Name: input.Name, Raw: data})
 }
 
 func (m Manager) run(ctx context.Context, input command) error {
@@ -637,7 +628,8 @@ func (input *Command) prepareSubscription(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	input.base, input.prepared = state, &change
+	input.base, _ = state.profile(change.Target.ID)
+	input.prepared = &change
 	return nil
 }
 
@@ -682,9 +674,22 @@ func (m Manager) mutate(ctx context.Context, input command) error {
 		return err
 	}
 	if input.prepared != nil {
-		if !reflect.DeepEqual(input.base, state) {
+		current, pos := state.profile(input.prepared.Target.ID)
+		if !reflect.DeepEqual(input.base, current) {
 			return errors.New("configuration changed while preparing the update")
 		}
+		// Merge only the prepared target into the latest locked index.
+		idx := state.profileIndex()
+		idx.Profiles = slices.Clone(idx.Profiles)
+		if pos < 0 {
+			if len(idx.Profiles) == 0 {
+				idx.Active = input.prepared.Target.ID
+			}
+			idx.Profiles = append(idx.Profiles, input.prepared.Target)
+		} else {
+			idx.Profiles[pos] = input.prepared.Target
+		}
+		input.prepared.ProfileIndex = idx
 		if !input.prepared.Validate {
 			return input.prepared.ProfileIndex.Save(ConfigDir)
 		}

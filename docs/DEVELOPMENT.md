@@ -2,7 +2,7 @@
 
 `ui/` 维护共享界面及契约。`cmd/gui` 承载 Windows GUI，`cmd/cli` 承载 Debian 和 OpenWrt 的 CLI、TUI 与 WebUI。宿主共用根 Go 模块中的业务规则，平台适配器负责差异。[前端设计](UI_DESIGN.md)
 
-**0.1.0-rc.2**　[版本方案](RC_2_PLAN.md) · [验收台账](RC_2_PROGRESS.md) · [变更日志](CHANGELOG.md)
+**0.1.0-rc.3**　[版本方案](RC_3_PLAN.md) · [验收台账](RC_3_PROGRESS.md) · [变更日志](CHANGELOG.md)
 
 [构建](#构建与验收) · [服务端](#服务端) · [下载](#内核下载与更新) · [脚本](#脚本开发) · [发行基础验收](#发行基础验收) · [发布](#发布)
 
@@ -37,11 +37,19 @@ Go 按档案原文判定可用项，剔除逻辑规则中针对 `direct` / Windo
 
 ## 构建与验收
 
-`main` 的 PR 由 `Main branch gate` 汇总检查，共享 UI、根锁文件或发布流程变更跑完整矩阵。PR 使用未签名 Windows 评审件和临时签名密钥。[CI](../.github/workflows/ci.yml)
-
 两端统一使用 Go 1.27.5、Node.js 26.15.0 LTS、pnpm 12.29.0 和 TypeScript 7.0.2。CI 从 go.mod 和 package.json 读取 Go 与 pnpm 版本。更新依赖后同步锁文件，在 Windows 和 Linux 验证冻结安装。
 
 发行脚本在 Vite 构建后用 [compress.mjs](../ui/compress.mjs) 压缩内嵌 JS 和 CSS。[共享资源处理](../ui/assets.go) 对支持 gzip 的请求直接返回压缩内容，其他请求按需解压。单独运行前端构建仍生成常规静态文件。[性能与体积记录](RC_2_PROGRESS.md#依赖与性能复核清单)
+
+在仓库根目录运行 `pnpm install --frozen-lockfile`。Playwright Core 随锁文件安装，使用系统浏览器。按阶段选择检查，命令输出各阶段耗时。
+
+| 阶段 | 入口 | 范围 |
+| --- | --- | --- |
+| 日常 | `pnpm test:quick` | 默认对比 HEAD，包含未跟踪文件。检查分支可追加基线提交。按[变更路径](../.github/scripts/checks.mjs)选择本机测试，干净工作区默认只检查差异 |
+| 合并前 | Windows、Linux 各跑 `pnpm test:full` | 两端前端单测与类型检查。Windows 跑 Edge、GUI 构建、Go 测试和 WebView2。Linux 跑 WebUI 构建、Go 普通与竞态测试、vet 和安装脚本 |
+| 发行候选 | [CI](../.github/workflows/ci.yml) 与[发行基础验收](#发行基础验收) | 另验安装升级、回退、签名、虚拟机和独立真机，记录提交、平台、缓存命中和总耗时 |
+
+向 `main` 提交 PR 时，Windows 原生、Edge、Linux 和脚本任务按路径并行。共享 UI、根锁文件或工作流改动跑完整矩阵。`Main branch gate` 拒绝选中任务失败或跳过。PR 使用未签名 Windows 评审件和临时签名密钥。Go、pnpm 复用缓存，OpenWrt SDK 和镜像每次校验摘要，测试结果不复用。Windows 优先复用 NSIS 3.11。
 
 ### Windows
 
@@ -49,11 +57,10 @@ Windows 使用 [Wails v3.1.0 正式版](https://github.com/wailsapp/wails/releas
 
 GUI 记录 Sing Man 事件，Dashboard 提供内核日志。开启自动连接后，运行时服务监听物理默认路由和电源，确认代理交接与策略后才暂停。停核后 GUI 等待恢复，智能模式同时监听连通性，换网或唤醒时重检。智能与始终互切保留等待。启动成功、手动停止或关闭自动连接后释放 GUI 监听。手动停止后须再次手动启动或重启成功才恢复策略。
 
+以下安装测试仅在可还原的独立 Windows 环境执行。
+
 ```powershell
-pnpm install --frozen-lockfile
 ./cmd/gui/build.ps1
-go test ./ui ./cmd/gui ./cmd/winservice ./internal/apprelease ./internal/configuration ./internal/corefetch ./internal/dashboard ./internal/downloadprogress ./internal/winservice
-pnpm test
 $version = (Get-Content -Raw VERSION).Trim()
 ./.github/scripts/check-windows-install.ps1 "output/windows/sing-man-windows-x64-$version-setup.exe"
 ```
@@ -71,10 +78,8 @@ $version = (Get-Content -Raw VERSION).Trim()
 使用匹配目标固件的 OpenWrt SDK。`cmd/cli/build.sh` 嵌入前端与共享默认值，APK 和 DEB 共用同一 ELF。
 
 ```sh
-pnpm install --frozen-lockfile
 bash cmd/cli/build.sh output/packages /path/to/sdk
-go test ./...
-go vet ./...
+bash .github/scripts/check-server-packages.sh output/packages /path/to/sdk
 ```
 
 容器检查包和 CLI，虚拟机或实机验证原生服务、卸载重装、管理网访问及固件升级。用标准输入传密码执行 `cmd/cli/tests/integration/smoke.sh <http-origin> <expected-version> [OpenWrt|Debian] [username]` 做冒烟验证，并用独立测试密钥验证签名与篡改拒绝。[签名](#签名)
@@ -120,7 +125,7 @@ CLI 安装脚本独立于应用设置，默认直连，可在交互提示开启�
 
 ## 脚本开发
 
-安装脚本统一使用简洁英文。菜单用动词短语，确认标明默认选项，错误说明原因和可行的下一步。保留必要的版本、路径、错误码和清除范围。TUI、WebUI 语言独立。
+安装脚本统一使用简洁英文。菜单用动词短语，确认标明默认选项，错误说明原因和可行的下一步。保留必要的版本、路径、错误码和清除范围。TUI 与 WebUI 共用语言偏好。跟随系统时分别读取终端和浏览器语言。
 
 在线安装和本地包安装共用验签及版本检查。包校验通过后取得设备锁，在调用包管理器前读取已装版本，允许同版重装，拒绝降级。发布流程按元数据提交 SHA 回读并逐字节核验。
 
@@ -138,7 +143,7 @@ go test ./cmd/sign ./internal/apprelease
 
 ## 发行基础验收
 
-每次发行（含预发行、重发）重新填写[基础验收表](RC_2_PROGRESS.md#发行基础验收)。共享逻辑、组件或契约变更须回归全部受影响宿主。记录提交、产物、平台、步骤和证据。模拟与真实结果分列，历史结论不继承。未验证标待验，不适用注明原因。
+每次发行（含预发行、重发）重新填写[基础验收表](RC_3_PROGRESS.md#发行基础验收)。共享逻辑、组件或契约变更须回归全部受影响宿主。记录提交、产物、平台、步骤和证据。模拟与真实结果分列，历史结论不继承。未验证标待验，不适用注明原因。
 
 | 项目 | 要求 |
 | --- | --- |
@@ -147,9 +152,11 @@ go test ./cmd/sign ./internal/apprelease
 | 操作 | 每步等待完成，核对界面、后端和后续交互。捕获未处理异常、Promise 拒绝与空白根节点。验证失败恢复、重启持久化及退出清理。 |
 | 发布门槛 | 单元测试、静态检查、契约、三端适用基础回归和安装卸载须通过，已知 P0、P1 故障清零。缺必验环境阻断发布。特殊硬件和长期能耗等扩展项列明后可在预发行后继续。 |
 
+CI 和发布工作流复用[宿主测试](../.github/actions/host-tests/action.yml)。[Edge 回归](../.github/actions/browser-tests/action.yml)可用 `pnpm test:browser` 单跑。八组独立用例双并发，真实窗口操作串行。Windows 完整测试使用独立调试程序、临时数据目录和本机端口 19783，先退出其他实例。Linux 打包后运行 `CI=true bash .github/scripts/check-openwrt.sh output/packages/*.apk node cmd/cli/tests/toolbar.cjs`，使用 QEMU、Chrome 和本机端口 19784，[脚本](../.github/scripts/check-openwrt.sh)校验镜像摘要，在临时 OpenWrt 中安装本次 APK、运行 TUI、验证默认关闭、显式开启 WebUI、完成浏览器回归并卸载。仍须按表补齐未覆盖的操作和平台。
+
 ## 发布
 
-`VERSION` 对应标签 `v<version>`，合入 `main` 后由 CD 从同一提交构建、签名、验收草稿并发布（Alpha/Beta/RC 标为预发行）。所有新发行使用可编辑 GitHub Release（关闭 Release immutability），工作流默认只读、仅发布任务授予 `contents: write`。续跑草稿或同版本重发时从 `main` 手动触发并指定标签、源提交 SHA（重发另填 `replace_release_id`）。[发布工作流](../.github/workflows/release.yml)
+`VERSION` 对应标签 `v<version>`，合入 `main` 后由 CD 从同一提交并行执行 Windows、Linux 和 Edge 任务。全部通过后汇总产物，单独签署并验证 Ed25519 清单，再验收草稿并发布（Alpha/Beta/RC 标为预发行）。所有新发行使用可编辑 GitHub Release（关闭 Release immutability），工作流默认只读、仅发布任务授予 `contents: write`。续跑草稿或同版本重发时从 `main` 手动触发并指定标签、源提交 SHA（重发另填 `replace_release_id`）。[发布工作流](../.github/workflows/release.yml)
 
 公开附件仅含以下带版本号安装包，更新索引与签名清单存放在 `release-metadata` 分支 `releases/v<version>/`：
 

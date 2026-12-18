@@ -47,6 +47,7 @@ func configCommand(args []string, usage string) error {
 		}
 		for _, p := range state.Profiles {
 			if p.ID == args[1] {
+				input.ExpectedProfile = p.Metadata()
 				input.ID, input.Name, input.Source, input.Address = p.ID, p.Name, p.Source, p.Address
 				break
 			}
@@ -66,7 +67,7 @@ func configCommand(args []string, usage string) error {
 			return err
 		}
 		if kind := map[string]string{"config check": "checkProfile", "config use": "selectProfile", "config update": "update", "config remove": "removeProfile"}[args[0]]; kind != "" {
-			return m.RunCommand(ctx, manager.Command{Kind: kind, ID: input.ID})
+			return m.RunCommand(ctx, manager.Command{Kind: kind, ID: input.ID, ExpectedProfile: input.ExpectedProfile})
 		}
 		args = args[1:]
 	}
@@ -88,7 +89,7 @@ func configCommand(args []string, usage string) error {
 		if readURL || *source != "" {
 			return errors.New(usage)
 		}
-		return m.SaveLocal(ctx, input.ID, *name, file)
+		return m.SaveLocal(ctx, input, file)
 	}
 	if *source != "" {
 		if *source != "nodes" && *source != "subscription" {

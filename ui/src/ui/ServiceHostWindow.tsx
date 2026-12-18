@@ -119,7 +119,7 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
     else if (snapshot.settings.closeAction === 'tray') minimizeToTray()
     else setConfirmClose(true)
   })
-  useEffect(() => windowControls?.onQuitRequest?.(requestQuit), [windowControls, requestQuit])
+  useEffect(() => windowControls?.onQuitRequest?.(() => !pendingDraft()), [windowControls])
   useEffect(() => windowControls?.onNativeClose?.(closeWindow), [windowControls, closeWindow])
   const { inboundOverride } = snapshot
   const offeredMode = snapshot.modeControl ?? client.modeControl
@@ -183,7 +183,7 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
       checkError: target === 'app' ? appCheckError : undefined,
       state: pending?.kind === 'checkUpdate' && pending.target === target ? 'checking'
         : update.state,
-      progress: update.progress ?? 0, remoteVersion: update.version ?? '', onUpdate: target === 'app' ? updatePrompt.show : install,
+      awaitingInstaller: update.awaitingInstaller, progress: update.progress ?? 0, remoteVersion: update.version ?? '', onUpdate: target === 'app' ? updatePrompt.show : install,
       onRetry: target === 'app' ? () => {
         updatePrompt.allowRetry()
         runUpdate(target, 'checkUpdate')

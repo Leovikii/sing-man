@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -40,22 +39,23 @@ type desktopSettings struct {
 }
 
 type Command struct {
-	PreviewDigest    string          `json:"previewDigest"`
-	Source           string          `json:"source"`
-	ExpectedRevision *string         `json:"expectedRevision"`
-	ExpectedVersion  string          `json:"expectedVersion"`
-	Kind             string          `json:"kind"`
-	ID               string          `json:"id"`
-	Name             string          `json:"name"`
-	Address          string          `json:"address"`
-	Content          string          `json:"content"`
-	RequestID        string          `json:"requestId"`
-	Value            string          `json:"value"`
-	Target           string          `json:"target"`
-	Enabled          bool            `json:"enabled"`
-	Accelerate       *bool           `json:"accelerate"`
-	CorePreview      *bool           `json:"corePreview"`
-	Settings         desktopSettings `json:"settings"`
+	PreviewDigest    string                         `json:"previewDigest"`
+	Source           string                         `json:"source"`
+	ExpectedProfile  *configuration.ProfileMetadata `json:"expectedProfile"`
+	ExpectedRevision *string                        `json:"expectedRevision"`
+	ExpectedVersion  string                         `json:"expectedVersion"`
+	Kind             string                         `json:"kind"`
+	ID               string                         `json:"id"`
+	Name             string                         `json:"name"`
+	Address          string                         `json:"address"`
+	Content          string                         `json:"content"`
+	RequestID        string                         `json:"requestId"`
+	Value            string                         `json:"value"`
+	Target           string                         `json:"target"`
+	Enabled          bool                           `json:"enabled"`
+	Accelerate       *bool                          `json:"accelerate"`
+	CorePreview      *bool                          `json:"corePreview"`
+	Settings         desktopSettings                `json:"settings"`
 }
 
 type Backend struct {
@@ -70,6 +70,8 @@ type Backend struct {
 	proxyMu            sync.Mutex
 	sessionEnding      bool // Protected by proxyMu.
 	state              State
+	indexRevision      string
+	recoveryRequired   bool
 	prefs              Preferences
 	core               *coreProcess
 	service            *winservice.Client
@@ -100,6 +102,8 @@ type Backend struct {
 	showWindow         func()
 	normalWindow       atomic.Pointer[windowPlacement]
 	quit               func()
+	quitSequence       atomic.Uint32
+	pendingQuit        atomic.Uint32
 	refreshTray        func()
 	context            context.Context
 	cancel             context.CancelFunc
@@ -125,17 +129,6 @@ func newBackend(dir string) (*Backend, error) {
 	b.state.Overrides = true
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
-	}
-	if entries, err := os.ReadDir(dir); err == nil {
-		for _, entry := range entries {
-			if entry.IsDir() && (strings.HasPrefix(entry.Name(), "update-") || strings.HasPrefix(entry.Name(), "removed-core-")) {
-				_ = os.RemoveAll(filepath.Join(dir, entry.Name()))
-			} else if entry.IsDir() && strings.HasPrefix(entry.Name(), "core-rollback-") {
-				_ = os.Remove(filepath.Join(dir, entry.Name())) // Remove only empty backups.
-			} else if !entry.IsDir() && filepath.Ext(entry.Name()) == ".json" && (strings.HasPrefix(entry.Name(), "uwp-") || strings.HasPrefix(entry.Name(), "check-")) {
-				_ = os.Remove(filepath.Join(dir, entry.Name()))
-			}
-		}
 	}
 	if err := b.loadDesktop(); err != nil {
 		return nil, err
@@ -180,9 +173,7 @@ func (b *Backend) Preferences() Preferences {
 }
 
 func (b *Backend) SetPreferences(prefs Preferences) error {
-	if !slices.Contains([]string{"system", "light", "dark"}, prefs.Theme) ||
-		!slices.Contains([]string{"pink", "mauve", "blue"}, prefs.Color) ||
-		!slices.Contains([]string{"system", "zh-Hans", "en"}, prefs.Language) {
+	if !prefs.Valid() {
 		return errors.New("invalid appearance preferences")
 	}
 	b.prefsWrite.Lock()
@@ -268,6 +259,13 @@ func (b *Backend) CloseWindow() {
 		go b.quit()
 	default:
 		b.closeToTray()
+	}
+}
+
+// A draft refusal is a reply too. Ignore late replies after native confirmation.
+func (b *Backend) AnswerQuit(id uint32, allowed bool) {
+	if id != 0 && b.pendingQuit.CompareAndSwap(id, 0) && allowed {
+		go b.quit()
 	}
 }
 
@@ -641,6 +639,9 @@ func (b *Backend) Execute(input Command) (map[string]any, error) {
 }
 
 func (b *Backend) configure(ctx context.Context, input Command) error {
+	if b.recoveryRequired {
+		return errors.New("configuration recovery required; restart Sing Man")
+	}
 	b.mu.Lock()
 	previous, running, ready := b.state, b.core != nil, b.coreVersion != ""
 	b.mu.Unlock()
@@ -660,7 +661,7 @@ func (b *Backend) configure(ctx context.Context, input Command) error {
 			id = input.RequestID
 		}
 		request := configuration.ProfileRequest{
-			Previews: &b.previews, PreviewDigest: input.PreviewDigest,
+			ExpectedProfile: input.ExpectedProfile, Previews: &b.previews, PreviewDigest: input.PreviewDigest,
 			Kind: input.Kind, ID: input.ID, RequestID: input.RequestID, Name: input.Name,
 			Address: input.Address, Source: input.Source, Content: []byte(input.Content),
 		}

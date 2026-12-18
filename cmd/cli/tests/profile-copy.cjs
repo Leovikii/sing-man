@@ -1,11 +1,19 @@
 const assert = require('node:assert/strict')
 const path = require('node:path')
 
-module.exports = async function checkProfileCopy(browser, serveAsset) {
-  for (const hasTouch of [false, true]) for (const desktop of [false, true]) for (const zh of [false, true]) {
+module.exports = async function checkProfileCopy(browser, serveAsset, reportError) {
+  console.time('Profile matrix')
+  for (const hasTouch of [false, true]) for (const desktop of [false, true]) {
+    await Promise.all([false, true].map(zh => checkLocale(hasTouch, desktop, zh)))
+  }
+
+  console.timeEnd('Profile matrix')
+
+  async function checkLocale(hasTouch, desktop, zh) {
     const label = (en, cn) => zh ? cn : en
     const context = await browser.newContext({ locale: label('en-US', 'zh-CN'), viewport: { width: 1040, height: 720 }, hasTouch, colorScheme: hasTouch ? 'dark' : 'light', reducedMotion: 'reduce' })
     const page = await context.newPage()
+    page.on('pageerror', reportError)
     page.setDefaultTimeout(4000)
     const preferences = { language: label('en', 'zh-Hans'), themeMode: 'system', colorScheme: 'blue' }
     const longName = label('Travel·', '出差·').repeat(18)
@@ -47,6 +55,8 @@ module.exports = async function checkProfileCopy(browser, serveAsset) {
         case 'UWPApps': return [{sid:'1',name:'Mail',exempt:false}]
         case 'Configuration': return read(preview)
         case 'Execute': return execute(input)
+        case 'SetWindowTheme': case 'SetPreferences': case 'AcknowledgeTrayNotice': return {}
+        default: throw Error('Unexpected Windows call ' + method)
       }
     })
     await page.route('http://copy.test/**', async route => {

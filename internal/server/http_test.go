@@ -215,9 +215,13 @@ func TestFirstSetupAndSessionLifecycle(t *testing.T) {
 			}
 			writeJSON(result, initialized)
 		} else if r.URL.Query().Has("background") {
-			result.Header().Set("X-Sing-Man-Background", "1")
+			writeJSON(result, map[string]bool{"refresh": false})
 		} else if r.URL.Query().Has("fail") {
 			result.WriteHeader(http.StatusBadRequest)
+		} else if r.URL.Query().Has("error") {
+			writeJSON(result, map[string]any{"notice": map[string]string{"intent": "error"}})
+		} else if r.URL.Path == "/commands" || r.URL.Path == "/preferences" {
+			result.Header().Set("X-Sing-Man-Renew", "1")
 		}
 		return result.Result(), nil
 	})}}
@@ -269,7 +273,7 @@ func TestFirstSetupAndSessionLifecycle(t *testing.T) {
 	if cookies := call("PUT", "preferences", origin, "{}", old, 200).Result().Cookies(); len(cookies) != 1 || time.Until(cookies[0].Expires) < sessionDuration-time.Minute {
 		t.Fatal("successful update did not renew the session")
 	}
-	for _, request := range [][2]string{{"GET", "snapshot"}, {"POST", "commands?background=1"}} {
+	for _, request := range [][2]string{{"GET", "snapshot"}, {"POST", "commands?background=1"}, {"POST", "commands?error=1"}, {"POST", "configuration"}} {
 		if cookies := call(request[0], request[1], origin, "{}", old, 200).Result().Cookies(); len(cookies) != 0 {
 			t.Fatal("background request renewed the session")
 		}

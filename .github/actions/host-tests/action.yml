@@ -1,0 +1,22 @@
+name: Verify the built host
+description: Exercise Windows WebView2 or an isolated OpenWrt TUI and WebUI
+runs:
+  using: composite
+  steps:
+    - name: Run WebView2 tests
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: node cmd/gui/tests/webview.cjs
+    - name: Restore OpenWrt image
+      if: runner.os == 'Linux'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/openwrt-image
+        key: openwrt-image-${{ hashFiles('.github/scripts/check-openwrt.sh') }}
+    - name: Run TUI and WebUI against an isolated OpenWrt installation
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update -qq
+        sudo apt-get install -y --no-install-recommends qemu-system-x86
+        bash .github/scripts/check-openwrt.sh output/server/*.apk node cmd/cli/tests/toolbar.cjs

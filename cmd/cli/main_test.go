@@ -820,3 +820,12 @@ func TestPipedSubscriptionAddress(t *testing.T) {
 		t.Fatal(got, err)
 	}
 }
+
+func TestTUIUnknownSourceRequiresReplacement(t *testing.T) {
+	s := newTUI(t.Context())
+	s.profileForm(tuiProfile{ID: "a", Name: "broken", Source: "invalid", Address: "invalid"})
+	fields := s.modal.fields
+	if len(fields) != 3 || len(fields[0].choices) != 3 || fields[1].value != "broken" || fields[2].value != "" || fields[2].optional {
+		t.Fatal(fields)
+	}
+}

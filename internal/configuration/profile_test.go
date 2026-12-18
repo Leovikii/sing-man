@@ -254,3 +254,40 @@ func TestReleaseURL(t *testing.T) {
 		t.Fatal(relay)
 	}
 }
+
+func TestStaleMetadataAndDamagedSource(t *testing.T) {
+	p := Profile{ID: firstID, Name: "now", Source: "local"}
+	bad := Profile{ID: otherID, Name: "broken", Source: "invalid"}
+	idx := ProfileIndex{Profiles: []Profile{p, bad}}
+	for _, kind := range []string{"saveProfile", "removeProfile", "update"} {
+		stale := p.Metadata()
+		stale.Name = "before"
+		if _, err := idx.Change(t.Context(), ProfileRequest{ID: p.ID, Kind: kind, Name: "new", Source: "local", ExpectedProfile: stale}, false, true, false); err == nil || err.Error() != "configuration changed outside Sing Man" {
+			t.Fatal(kind, err)
+		}
+	}
+	if _, err := idx.Change(t.Context(), ProfileRequest{ID: bad.ID, Kind: "selectProfile"}, false, true, false); err == nil {
+		t.Fatal("selected unknown source")
+	}
+	fixed, err := idx.Change(t.Context(), ProfileRequest{ID: bad.ID, Kind: "saveProfile", Name: "fixed", Source: "local", Content: []byte("{}"), ExpectedProfile: bad.Metadata()}, false, true, false)
+	if err != nil || !fixed.Validate || fixed.Target.Source != "local" {
+		t.Fatal(err)
+	}
+}
+
+func TestPreferenceValidation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	if err := os.WriteFile(path, []byte(`{"appearance":{"language":"xx","themeMode":"dark","colorScheme":""}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := ReadSettings(path)
+	want := DefaultSettings().Appearance
+	want.Theme = "dark"
+	if err != nil || cfg.Appearance != want || !want.Valid() {
+		t.Fatal(cfg, err)
+	}
+	want.Language = "xx"
+	if want.Valid() {
+		t.Fatal("accepted unknown language")
+	}
+}

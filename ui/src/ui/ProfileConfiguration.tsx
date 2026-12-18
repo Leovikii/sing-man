@@ -45,7 +45,7 @@ function ProfileActions({ profile, running, busy, update, onOpen }: {
   const menu = useRef<HTMLDivElement>(null)
   const restore = useRef(false)
   const [overflow, setOverflow] = useState(false)
-  const remote = profile.source !== 'local'
+  const remote = profile.source === 'subscription' || profile.source === 'nodes'
   const reason = running ? t('Stop sing-box to delete the selected profile') : undefined
   useLayoutEffect(() => {
     const element = group.current!
@@ -69,7 +69,7 @@ function ProfileActions({ profile, running, busy, update, onOpen }: {
     return () => observer.disconnect()
   }, [remote, overflow])
   return <div ref={group} className="profile-actions">
-    {profile.source !== 'local' && <IconButton
+    {remote && <IconButton
       label={t(update.failed ? 'Retry configuration update' : 'Update profile')}
       icon={update.pending ? <Spinner size="tiny" /> : <ArrowClockwise16Regular />}
       disabled={busy && !update.pending} disabledFocusable={update.pending} aria-busy={update.pending}
@@ -187,7 +187,7 @@ export function ConfigurationCard({ inert, profiles, profileId, running, busy, c
 }) {
   const { t } = useLanguage()
   const selected = profiles.find(profile => profile.id === profileId)
-  const source = selected && sources[selected.source]
+  const source = selected && Object.hasOwn(sources, selected.source) && sources[selected.source]
   return <section inert={inert} className={compact ? 'service-card' : 'settings-card profile-card'} aria-label={t('Profile')}>
     <div className="service-card-heading">
       <div className="profile-heading">
@@ -263,7 +263,8 @@ export function ConfigurationDialog({ request, profileId, running, read, preview
   const initialSource = profile?.source ?? 'subscription'
   const [source, setSource] = useState<HostProfile['source']>(initialSource)
   const [addresses, setAddresses] = useState({ subscription: initialSource === 'subscription' ? initialAddress : '', nodes: initialSource === 'nodes' ? initialAddress : '' })
-  const address = source === 'local' ? '' : addresses[source]
+  const validSource = Object.hasOwn(sources, source)
+  const address = source === 'subscription' || source === 'nodes' ? addresses[source] : ''
   const [original, setOriginal] = useState('')
   const revision = useRef<string>(undefined)
   const [local, setLocal] = useState<string>()
@@ -288,8 +289,9 @@ export function ConfigurationDialog({ request, profileId, running, read, preview
     addresses.subscription !== (initialSource === 'subscription' ? initialAddress : '')
   const current = profiles.find(item => item.id === profile?.id)
   const unchanged = current && current.source === profile?.source && current.address === profile.address && current.updatedAt === profile.updatedAt && current.name === profile.name
+  const expectedProfile = profile && { name: profile.name, source: profile.source, address: profile.address, updatedAt: profile.updatedAt }
   const deleteTarget = unchanged && (!running || current.id !== profileId) ? current : undefined
-  const canSave = changed && name.trim() !== '' && (source === 'local'
+  const canSave = validSource && changed && name.trim() !== '' && (source === 'local'
     ? (local ?? original).trim() !== '' || (initialSource === 'local' && content === undefined)
     : address.trim() !== '') && !busy && !reading && !!onCommand
   useEffect(() => {
@@ -382,7 +384,7 @@ export function ConfigurationDialog({ request, profileId, running, read, preview
         const hex = Array.from(bytes, value => value.toString(16).padStart(2, '0')).join('')
         requestId.current = [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-')
       }
-      void perform(() => onCommand({ kind: 'saveProfile', previewDigest: draft?.digest, id: action === 'add' ? null : profile?.id ?? null, name: nextName, address: nextAddress, requestId: requestId.current, expectedRevision: replaced ? revision.current : undefined, source, content }))
+      void perform(() => onCommand({ kind: 'saveProfile', expectedProfile, previewDigest: draft?.digest, id: action === 'add' ? null : profile?.id ?? null, name: nextName, address: nextAddress, requestId: requestId.current, expectedRevision: replaced ? revision.current : undefined, source, content }))
     }
   }
   const title = action === 'add' ? t('Add profile') : action === 'delete' ? t('Delete profile?')
@@ -396,7 +398,7 @@ export function ConfigurationDialog({ request, profileId, running, read, preview
       {action === 'delete' && <Button data-initial-focus disabled={busy} onClick={onClose}>{t('Cancel')}</Button>}
       {action === 'delete'
         ? <Button appearance="primary" className="ui-destructive-button" disabled={busy || !deleteTarget} icon={busy ? <Spinner size="tiny" /> : undefined}
-          onClick={() => { if (deleteTarget) void perform(() => onCommand({ kind: 'removeProfile', id: deleteTarget.id })) }}>{t('Delete')}</Button>
+          onClick={() => { if (deleteTarget && expectedProfile) void perform(() => onCommand({ kind: 'removeProfile', id: deleteTarget.id, expectedProfile })) }}>{t('Delete')}</Button>
         : <Button type="submit" form={form} appearance="primary" disabled={!canSave || (preview && !draft?.content)} icon={busy ? <Spinner size="tiny" /> : undefined}>{t('Save')}</Button>}
     </>}>
     {error && <MessageBar intent="error"><MessageBarBody>{t(error)}</MessageBarBody></MessageBar>}
@@ -417,13 +419,13 @@ export function ConfigurationDialog({ request, profileId, running, read, preview
           values={Object.entries(sources).map(([key, { label }]) => [key as HostProfile['source'], t(label)] as const)}
           onChange={value => { setSource(value); setDraft(undefined); setError(''); setFieldError(undefined) }} />
       </Field>
-      {source !== 'local' && <div className="configuration-meta">{t(source === 'nodes' ? 'Import nodes only' : 'Download full configuration')}</div>}
+      {validSource && source !== 'local' && <div className="configuration-meta">{t(source === 'nodes' ? 'Import nodes only' : 'Download full configuration')}</div>}
       {profile && source !== initialSource && <MessageBar intent="warning"><MessageBarBody>{t('Saving replaces the configuration.')}</MessageBarBody></MessageBar>}
       <Field label={t('Name')} required validationMessage={fieldError?.field === 'name' ? t(fieldError.message) : undefined}>
         <Input ref={nameInput} disabled={busy} value={name}
           onChange={(_, data) => { setName(data.value); setFieldError(undefined); setError('') }} />
       </Field>
-      {source !== 'local' ? <Field label={t('Subscription URL')} required validationMessage={fieldError?.field === 'address' ? t(fieldError.message) : undefined}>
+      {!validSource ? null : source !== 'local' ? <Field label={t('Subscription URL')} required validationMessage={fieldError?.field === 'address' ? t(fieldError.message) : undefined}>
         <Input ref={addressInput} type="url" disabled={busy}
           value={address} onChange={(_, data) => { setDraft(undefined); setAddresses({ ...addresses, [source]: data.value }); setFieldError(undefined); setError('') }} />
       </Field> : <>

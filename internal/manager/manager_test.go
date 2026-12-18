@@ -56,7 +56,7 @@ func TestPreferencePatch(t *testing.T) {
 	} {
 		res := httptest.NewRecorder()
 		Manager{}.savePreferences(res, httptest.NewRequest("PUT", "/preferences", strings.NewReader(test.body)))
-		if res.Code != test.status {
+		if res.Code != test.status || (res.Header().Get("X-Sing-Man-Renew") == "1") != (test.status == 200) {
 			t.Fatal(test.body, res.Code)
 		}
 	}
@@ -442,11 +442,11 @@ func TestDashboardProbeWaitsForResourcesAndAuthenticatedAPI(t *testing.T) {
 		case "/daemon.StartedService/GetVersion":
 			requests.Add(1)
 			w.Header().Set("Content-Type", "application/grpc-web+proto")
-			status := "grpc-status: 16\r\n"
+			status := "grpc-status: 16\n"
 			var reply bytes.Buffer
 			if apiAuthorized.Load() && r.Header.Get("Authorization") == "Bearer test-key" {
 				reply.Write([]byte{0, 0, 0, 0, 3, 10, 1, '1'})
-				status = "grpc-status: 0\r\n"
+				status = "grpc-status: 0\n"
 			}
 			reply.WriteByte(128)
 			binary.Write(&reply, binary.BigEndian, uint32(len(status)))
@@ -714,5 +714,33 @@ func TestSnapshotLogs(t *testing.T) {
 		if got, err := json.Marshal(snapshotLogs(tc.lines)); err != nil || string(got) != tc.want {
 			t.Fatalf("%s: %v", got, err)
 		}
+	}
+}
+
+func TestConcurrentRename(t *testing.T) {
+	isolatedMaintenance(t)
+	p := profile{ID: "baf0f1d1-5555-4000-8000-000000000002", Source: "local", Name: "one"}
+	other := profile{ID: "baf0f1d1-5555-4000-8000-000000000003", Source: "local", Name: "two"}
+	idx := configuration.ProfileIndex{Profiles: []profile{p, other}}
+	if err := idx.Save(ConfigDir); err != nil {
+		t.Fatal(err)
+	}
+	cmd := Command{Kind: "saveProfile", ID: p.ID, Name: "new", Source: p.Source, ExpectedProfile: p.Metadata()}
+	if err := cmd.prepareSubscription(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	idx.Profiles[1].Name = "independent"
+	if err := idx.Save(ConfigDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := (Manager{}).mutate(t.Context(), cmd); err != nil {
+		t.Fatal(err)
+	}
+	got, err := configuration.ReadIndex(ConfigDir)
+	if err != nil || got.Profiles[0].Name != "new" || got.Profiles[1].Name != "independent" {
+		t.Fatal(got, err)
+	}
+	if err := cmd.prepareSubscription(t.Context()); err == nil {
+		t.Fatal("accepted stale form")
 	}
 }

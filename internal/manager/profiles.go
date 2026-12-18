@@ -31,7 +31,7 @@ func (input Command) profileRequest() configuration.ProfileRequest {
 	if input.Content != "" {
 		raw = []byte(input.Content)
 	}
-	return configuration.ProfileRequest{Previews: input.previews, PreviewDigest: input.PreviewDigest, Kind: input.Kind, ID: input.ID, RequestID: input.RequestID, Name: input.Name, Source: input.Source, Address: input.Address, Content: raw}
+	return configuration.ProfileRequest{ExpectedProfile: input.ExpectedProfile, Previews: input.previews, PreviewDigest: input.PreviewDigest, Kind: input.Kind, ID: input.ID, RequestID: input.RequestID, Name: input.Name, Source: input.Source, Address: input.Address, Content: raw}
 }
 
 func (state State) needsConfiguration() bool {

@@ -2,7 +2,12 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs/promises')
 const http = require('node:http')
 const path = require('node:path')
-const { chromium } = require(path.resolve(process.argv[2]))
+const { chromium } = require('playwright-core')
+
+function reportError(error) {
+  console.error(error)
+  process.exitCode = 1
+}
 
 async function serveAsset(route, file) {
   if (route.request().resourceType() === 'eventsource') return route.fulfill({ status: 204 })
@@ -16,6 +21,7 @@ async function serveAsset(route, file) {
 
 async function checkFirstSetup(browser, origin) {
   const page = await browser.newPage({ locale: 'en-US', reducedMotion: 'reduce' })
+  page.on('pageerror', reportError)
   await page.goto(origin)
   const name = page.getByRole('textbox', { name: 'Administrator username' })
   const password = page.getByLabel('Admin password', { exact: true })
@@ -40,6 +46,32 @@ async function checkFirstSetup(browser, origin) {
   assert.equal(await page.locator('.app-shell').evaluate(el => getComputedStyle(el).animationName), 'none')
   await settings.click()
   await page.getByRole('tab', { name: 'App', exact: true }).click()
+  const acceleration = page.getByRole('switch', { name: 'Download acceleration' }).and(page.locator(':enabled'))
+  const previous = await acceleration.isChecked()
+  const changed = page.waitForResponse(response => response.url().endsWith('/commands') && response.request().postDataJSON()?.kind === 'setAccelerate')
+  await acceleration.press('Space')
+  const response = await changed
+  assert.equal((await response.json()).settings.accelerate, !previous)
+  for (const [index, label] of [[0, 'Dark'], [0, 'Light'], [0, 'System'], [0, 'Dark'], [1, 'Pink'], [1, 'Purple'], [1, 'Blue'], [1, 'Pink'], [2, '简体中文'], [2, 'English']]) {
+    const saved = page.waitForResponse(response => response.url().endsWith('/preferences') && response.request().method() === 'PUT')
+    await page.getByRole('combobox').nth(index).click()
+    await page.getByRole('option', { name: label, exact: true }).click()
+    assert.equal((await saved).status(), 200)
+    await page.getByRole('listbox').waitFor({ state: 'hidden' })
+    assert.equal(await page.getByRole('combobox').nth(index).innerText(), label)
+  }
+  const preferences = '**/api/v1/preferences'
+  await page.route(preferences, route => route.request().method() === 'PUT' ? route.fulfill({ status: 500 }) : route.continue())
+  await page.getByRole('combobox').first().click()
+  await page.getByRole('option', { name: 'Light' }).click()
+  await page.getByText('Could not save appearance settings').waitFor()
+  await page.unroute(preferences)
+  assert.equal(await page.getByRole('combobox').first().innerText(), 'Dark')
+  await page.reload()
+  await settings.click()
+  await page.getByRole('tab', { name: 'App', exact: true }).click()
+  await page.locator('#root [data-theme="dark"][data-color-scheme="pink"]').waitFor()
+  assert.equal(await acceleration.isChecked(), !previous)
   await page.getByRole('button', { name: 'Sign out' }).click()
   await page.getByRole('button', { name: 'Sign in', exact: true }).waitFor()
   assert.equal(await password.getAttribute('autocomplete'), 'current-password')
@@ -51,6 +83,7 @@ async function checkFirstSetup(browser, origin) {
 
 async function checkSetupErrors(browser) {
   const page = await browser.newPage({ locale: 'en-US' })
+  page.on('pageerror', reportError)
   const root = path.resolve('cmd/cli/assets/dist')
   let setupRequired = true, posts = 0, identityReads = 0
   await page.route('http://sing-man.test/**', async route => {
@@ -116,6 +149,7 @@ async function checkSignInLayout(browser) {
   const root = path.resolve('cmd/cli/assets/dist')
   for (const [width, colorScheme, forcedColors] of [[1040, 'light', 'none'], [320, 'dark', 'none'], [320, 'dark', 'active']]) {
     const page = await browser.newPage({ viewport: { width, height: 640 }, locale: 'zh-CN', colorScheme, forcedColors })
+    page.on('pageerror', reportError)
     let fail = true, setupRequired = false
     await page.route('http://sing-man.test/**', route => {
       const pathname = new URL(route.request().url()).pathname
@@ -163,6 +197,7 @@ async function checkSignInCard(card, action, width, forcedColors) {
 
 async function checkHostRecovery(browser) {
   const page = await browser.newPage({ locale: 'en-US' })
+  page.on('pageerror', reportError)
   await page.addInitScript(() => {
     const animate = Element.prototype.animate
     Element.prototype.animate = function (...args) {
@@ -249,6 +284,7 @@ async function checkHostRecovery(browser) {
 
 async function checkWindowsHost(browser) {
   const page = await browser.newPage({ locale: 'en-US' })
+  page.on('pageerror', reportError)
   await page.clock.install({ time: new Date(2026, 5, 15, 10) })
   await page.route('http://sing-man.test/**', route => {
     const url = new URL(route.request().url()).pathname
@@ -264,10 +300,12 @@ async function checkWindowsHost(browser) {
         if (name === 'sing-man:snapshot') window.invalidate = fn
         return () => {}
       }}
-      export const Call = { async ByName(method, id) {
-        window.hostCalls.push([method.split('.').pop(),id])
+      export const Call = { async ByName(method, id, answer) {
+        window.hostCalls.push([method.split('.').pop(),id,answer])
         switch (method.split('.').pop()) {
           case 'Preferences': return { themeMode: 'system', colorScheme: 'blue', language: 'en' }
+          case 'SetPreferences': case 'SetWindowTheme': case 'SetUWPExemptions':
+          case 'Minimize': case 'CloseWindow': case 'HideEditor': case 'ResolveClose': case 'AnswerQuit': return {}
           case 'Version': return '0.1.0'
           case 'UWPApps': return [{sid:'1', name:'Mail', exempt:false}]
           case 'AcknowledgeTrayNotice': window.acks.push(id); return
@@ -288,6 +326,7 @@ async function checkWindowsHost(browser) {
               settings: { closeAction: 'ask', autoConnect: 'smart', autostart: !!window.autostart }, dashboard: { state: 'disabled' },
               trayNotice: { id: window.trayId, intent: 'error', message: { text: 'tray failure' } } }
           }
+          default: throw new Error("Unknown host method: " + method)
         }
       }}
     ` })
@@ -369,11 +408,11 @@ async function checkWindowsHost(browser) {
   await button('Minimize to tray').click()
   await page.waitForFunction(() => window.hostCalls.some(([name]) => name === 'HideEditor'))
   assert.equal(await draft.inputValue(), 'Tray draft')
-  await page.evaluate(() => window.callbacks['sing-man:quit-request']())
+  await page.evaluate(() => window.callbacks['sing-man:quit-request']({data: 1}))
   await page.getByText('Unsaved changes', { exact: true }).waitFor()
   await page.keyboard.press('Escape')
   assert.equal(await draft.inputValue(), 'Tray draft')
-  assert.ok(!await page.evaluate(() => window.hostCalls.some(([name, quit]) => name === 'ResolveClose' && quit)))
+  assert.deepEqual(await page.evaluate(() => window.hostCalls.filter(([name]) => name === 'AnswerQuit').at(-1)), ['AnswerQuit', 1, false])
   await button('Discard').click()
   await page.locator('.configuration-dialog').waitFor({ state: 'detached' })
   await page.getByRole('tab', { name: 'App', exact: true }).click()
@@ -384,13 +423,13 @@ async function checkWindowsHost(browser) {
   await page.evaluate(() => window.callbacks['sing-man:window-close-request']())
   await button('Minimize to tray').click()
   await page.waitForFunction(() => window.hostCalls.filter(([name]) => name === 'HideEditor').length === 2)
-  await page.evaluate(() => window.callbacks['sing-man:quit-request']())
+  await page.evaluate(() => window.callbacks['sing-man:quit-request']({data: 1}))
   assert.ok(await mail.isChecked())
-  assert.ok(!await page.evaluate(() => window.hostCalls.some(([name, quit]) => name === 'ResolveClose' && quit)))
+  assert.deepEqual(await page.evaluate(() => window.hostCalls.filter(([name]) => name === 'AnswerQuit').at(-1)), ['AnswerQuit', 1, false])
   await button('Discard').click()
   await page.getByRole('dialog').waitFor({state:'hidden'})
-  await page.evaluate(() => window.callbacks['sing-man:quit-request']())
-  await page.waitForFunction(() => window.hostCalls.some(([name, quit]) => name === 'ResolveClose' && quit))
+  await page.evaluate(() => window.callbacks['sing-man:quit-request']({data: 1}))
+  await page.waitForFunction(() => window.hostCalls.some(([name, , allowed]) => name === 'AnswerQuit' && allowed))
   console.log('PASS Windows close intent, tray draft, cancel quit and discard')
   await page.close()
   console.log('PASS Windows tray acknowledgement, deduplication, idle and hidden polling')
@@ -413,14 +452,16 @@ async function checkVersionRows(browser) {
     ['installError', ['Retry update', 'Retry download'], true],
     ['updating', states.updating, true],
     ['updating', states.updating, true, 100],
+    ['updating', states.updating, false, 100, true],
   ]
-  for (const [state, labels, missingKernel, progress = 36] of cases) {
+  for (const [state, labels, missingKernel, progress = 36, awaitingInstaller] of cases) {
     const page = await browser.newPage({ viewport: { width: 1040, height: 720 }, locale: 'en-US' })
+    page.on('pageerror', reportError)
     const update = { state, version: '9.9.9', progress, notes: '[Fixture release notes](https://example.test/notes)\n\n[Unsafe](javascript:alert(1)) <img src=x onerror=alert(1)>' }
     const snapshot = {
       status: 'stopped', coreVersion: '1.14.7', appVersion: '0.1.0-test.1',
       profiles: [], logs: [], settings: {}, canManageProfiles: true, canRemoveCore: true, dashboard: { state: 'disabled' },
-      updates: { app: update, core: update },
+      updates: { app: { ...update, awaitingInstaller }, core: update },
     }
     let grants = 0
     if (state === 'checkError') snapshot.updates.app = { ...update, error: 'No stable release available' }
@@ -564,7 +605,8 @@ async function checkVersionRows(browser) {
       })
       const expectClosed = async () => {
         await flyout.waitFor({ state: 'detached' })
-        assert.equal(await trigger.getAttribute('aria-expanded'), 'false')
+        // A modal may already have hidden the trigger from accessibility queries.
+        assert.equal(await page.locator('button[aria-label="Control panel"]').getAttribute('aria-expanded'), 'false')
         assert.equal(await page.evaluate(() => Boolean(window.staleFlyout)), false, 'flyout outlived its open state')
       }
       const checkProfileDialog = async (name, action) => {
@@ -639,6 +681,11 @@ async function checkVersionRows(browser) {
       const row = rows.nth(i)
       if (state === 'checkError') assert.equal(await row.locator('.version-announcement').textContent(), i ? 'Update check failed' : 'No stable release available')
       assert.equal(await row.locator('.version-details > span:not(.version-announcement):not([hidden])').count(), 0, state)
+      if (!i && awaitingInstaller) {
+        assert.equal(await row.locator('.version-action').getByRole('status').textContent(), 'Waiting for installer')
+        assert.equal(await row.locator('.version-action').getByRole('button').count(), 0)
+        continue
+      }
       const label = state === 'updating' ? await row.getByRole('progressbar').getAttribute('aria-label') : await row.getByRole('button', { name: labels[i], exact: true }).textContent()
       assert.equal(label, labels[i], state)
       if (state === 'updating') {
@@ -755,9 +802,9 @@ async function checkProfiles(page) {
 }
 
 async function main() {
-  if (process.argv[3]) {
-    const browser = await chromium.launch({ channel: process.platform === 'win32' ? 'msedge' : 'chromium', headless: true })
-    try { await checkFirstSetup(browser, process.argv[3]) }
+  if (process.argv[2]) {
+    const browser = await chromium.launch({ channel: process.platform === 'win32' ? 'msedge' : process.env.CI ? 'chrome' : 'chromium', headless: true })
+    try { await checkFirstSetup(browser, process.argv[2]) }
     finally { await browser.close() }
     return
   }
@@ -775,6 +822,7 @@ async function main() {
   try {
     browser = await chromium.launch({ channel: process.platform === 'win32' ? 'msedge' : 'chromium', headless: true })
     const page = await browser.newPage({ viewport: { width: 1040, height: 720 }, locale: 'en-US' })
+    page.on('pageerror', reportError)
     await page.goto(`http://127.0.0.1:${server.address().port}/`)
     await checkFavicon(page)
     const panel = page.getByRole('button', { name: 'Control panel', exact: true })
@@ -809,6 +857,7 @@ async function main() {
     console.log('PASS standalone toolbar controls at 1040 and 320 px, overflow at 164 px, and keyboard focus return')
     await page.close()
     const desktop = await browser.newPage()
+    desktop.on('pageerror', reportError)
     const guiDist = path.resolve('cmd/gui/frontend/dist')
     await desktop.route('http://sing-man-gui.test/**', route => {
       const pathname = new URL(route.request().url()).pathname
@@ -824,6 +873,7 @@ async function main() {
       { locale: 'zh-CN', settings: '设置', override: '配置覆盖', ports: '代理所有端口' },
     ]) {
       const settingsPage = await browser.newPage({ viewport: { width: 1040, height: 720 }, locale: labels.locale })
+      settingsPage.on('pageerror', reportError)
       await settingsPage.goto(`http://127.0.0.1:${server.address().port}/`)
       await settingsPage.getByRole('button', { name: labels.settings, exact: true }).click()
       const toggle = settingsPage.getByRole('switch', { name: labels.override, exact: true })
@@ -862,9 +912,9 @@ async function main() {
     console.log('PASS configuration override layout, 320–1040 px, English and Chinese, text scaling and keyboard focus')
     await checkSetupErrors(browser)
     await checkSignInLayout(browser)
-    await require('./sync.cjs')(browser, serveAsset)
+    await require('./sync.cjs')(browser, serveAsset, reportError)
     await checkHostRecovery(browser)
-    await require('./profile-copy.cjs')(browser, serveAsset)
+    await require('./profile-copy.cjs')(browser, serveAsset, reportError)
     await checkWindowsHost(browser)
     await checkVersionRows(browser)
   } finally {

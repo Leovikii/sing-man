@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.0-rc.3
+
+- Restore Windows appearance settings and protect profile edits and local files.
+- Keep the WebUI off on first install on both OpenWrt and Debian.
+- Use the signed installer to upgrade a withdrawn Linux build.
+
 ## 0.1.0-rc.2
 
 - Keep WebUI sign-ins across restarts with a 90-day cookie that renews on active use in the final 30 days.
