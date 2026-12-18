@@ -38,20 +38,17 @@ async function run(check, reopen = false) {
     await page.getByRole('tab').nth(1).click()
     await check(page)
     if (reopen) {
+      // CDP can keep document.hidden false while the native window is hidden.
+      const visible = () => execFileSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command',
+        '(Get-Process -Id ' + child.pid + ').MainWindowHandle -ne 0'], { encoding: 'utf8', windowsHide: true }).trim() === 'True'
+      assert(visible())
       await page.locator('.window-caption-close').click()
-      await until(() => page.isClosed())
+      await until(() => !visible())
       assert.equal(child.exitCode, null)
-      await browser.close()
       const show = spawn(exe, [], { env })
-      await until(() => show.exitCode !== null && live())
+      await until(() => show.exitCode !== null && visible())
       assert.equal(show.exitCode, 0)
-      browser = await chromium.connectOverCDP(url)
-      await until(() => browser.contexts()[0].pages().length > 0)
-      const restored = browser.contexts()[0].pages()[0]
-      restored.on('pageerror', error => errors.push(error.message))
-      await restored.getByRole('button', { name: 'Settings', exact: true }).click()
-      await restored.getByRole('tab').nth(1).click()
-      assert.equal(await restored.getByRole('combobox', { name: 'Theme' }).innerText(), 'Dark')
+      assert.equal(await page.getByRole('combobox', { name: 'Theme' }).innerText(), 'Dark')
     }
     assert.deepEqual(errors, [])
     const quit = spawn(exe, ['--request-quit'], { env })
@@ -74,6 +71,7 @@ async function main() {
   execFileSync('go', ['build', '-tags', 'production', '-trimpath', '-ldflags',
     '-s -w -H windowsgui -X main.version=' + version + ' -X main.browserTestArg=--remote-debugging-port=' + port,
     '-o', exe, './cmd/gui'], { stdio: 'inherit' })
+  execFileSync('pwsh.exe', ['-NoProfile', '-File', 'cmd/gui/set-icon.ps1', exe, version, 'Sing Man'], { windowsHide: true })
   fs.mkdirSync(dir)
   const link = path.join(dir, 'update-linked')
   const target = path.join(root, 'outside')
@@ -85,13 +83,20 @@ async function main() {
       await page.getByRole('combobox').nth(index).click()
       await page.getByRole('option', { name: label, exact: true }).click()
       await page.getByRole('listbox').waitFor({ state: 'hidden' })
-      await until(() => config()[section][key] === value)
+      await until(() => page.evaluate(async ({ section, key, value }) => {
+        const { Call } = await import('/wails/runtime.js')
+        if (section === 'appearance') return (await Call.ByName('main.Backend.Preferences'))[key] === value
+        const { settings } = await Call.ByName('main.Backend.Snapshot')
+        return settings[key === 'autoConnectMode' ? 'autoConnect' : key] === value
+      }, { section, key, value }))
+      assert.equal(config()[section][key], value)
       await until(async () => await page.getByRole('combobox').nth(index).innerText() === label)
       await page.locator('#root .app-provider').waitFor()
     }
     const accelerate = page.getByRole('switch', { name: 'Download acceleration' })
     await accelerate.click()
-    await until(() => config().updates?.accelerate === false)
+    await until(async () => await accelerate.isEnabled() && !await accelerate.isChecked())
+    assert.equal(config().updates.accelerate, false)
     for (const [index, label, key, value] of [[0, 'Smart', 'autoConnectMode', 'smart'], [0, 'Off', 'autoConnectMode', 'off'], [1, 'Ask', 'closeAction', 'ask'], [1, 'Minimize to tray', 'closeAction', 'tray']]) {
       await choose(index, label, key, value, 'windows')
     }

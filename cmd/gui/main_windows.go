@@ -211,10 +211,6 @@ func main() {
 			if quitting.Load() {
 				return
 			}
-			if backend.windowClosing.Load() {
-				backend.reopenWindow = true
-				return
-			}
 			if creatingWindow {
 				return
 			}
@@ -234,14 +230,14 @@ func main() {
 			})
 			backend.window.Store(window)
 			window.RegisterHook(events.Common.WindowClosing, func(event *application.WindowEvent) {
-				if !quitting.Load() && !backend.windowClosing.Load() && backend.window.Load() == window {
+				if !quitting.Load() {
 					event.Cancel()
 					app.Event.Emit("sing-man:window-close-request")
 				}
 			})
 			var ready atomic.Bool
 			rememberBounds := func(*application.WindowEvent) {
-				if ready.Load() && backend.window.Load() == window && !quitting.Load() {
+				if ready.Load() && !quitting.Load() {
 					backend.rememberWindowBounds(window)
 				}
 			}
@@ -255,18 +251,14 @@ func main() {
 				{events.Windows.WindowHide, false}, {events.Windows.WindowShow, true},
 			} {
 				window.OnWindowEvent(change.event, func(*application.WindowEvent) {
-					if backend.window.Load() == window {
-						backend.setDashboardVisible(change.visible)
-					}
+					backend.setDashboardVisible(change.visible)
 				})
 			}
 			window.OnWindowEvent(events.Common.WindowRuntimeReady, func(event *application.WindowEvent) {
-				if backend.window.Load() == window {
-					backend.setDashboardVisible(!window.IsMinimised())
-					backend.restoreWindowPlacement(window)
-					ready.Store(true)
-					rememberBounds(event)
-				}
+				backend.setDashboardVisible(!window.IsMinimised())
+				backend.restoreWindowPlacement(window)
+				ready.Store(true)
+				rememberBounds(event)
 			})
 		})
 	}
@@ -307,7 +299,7 @@ func main() {
 		if quitting.Load() || confirming.Load() {
 			return
 		}
-		if backend.window.Load() == nil || backend.windowClosing.Load() {
+		if backend.window.Load() == nil {
 			backend.quit()
 			return
 		}
@@ -315,7 +307,6 @@ func main() {
 		if !backend.pendingQuit.CompareAndSwap(0, id) {
 			return
 		}
-		show()
 		time.AfterFunc(3*time.Second, func() {
 			if !confirming.CompareAndSwap(false, true) {
 				return

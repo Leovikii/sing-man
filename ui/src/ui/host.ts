@@ -118,12 +118,10 @@ export interface FrontendHost {
   }
   windowControls?: {
     minimize(): Promise<void>
-    close(): Promise<void>
     onNativeClose?(listener: () => void): () => void
     onQuitRequest?(canQuit: () => boolean): () => void
-    hideEditor?(): Promise<void>
-    onCloseRequest?(listener: () => void): () => void
-    resolveClose?(quit: boolean): Promise<void>
+    onSleep(listener: (sleeping: boolean) => void): () => void
+    resolveClose(quit: boolean): Promise<void>
   }
 }
 

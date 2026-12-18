@@ -139,7 +139,7 @@ func (b *Backend) watchDashboard(process *coreProcess, data []byte) {
 	defer timer.Stop()
 	pid := process.pid
 	for {
-		for !b.dashboardVisible.Load() {
+		for !b.dashboardActive() {
 			select {
 			case <-b.context.Done():
 				return
@@ -211,14 +211,17 @@ func (b *Backend) watchDashboard(process *coreProcess, data []byte) {
 	}
 }
 
+func (b *Backend) dashboardActive() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.dashboardVisible.Load() && !b.sleeping
+}
+
 func (b *Backend) setDashboardVisible(visible bool) {
 	if b.dashboardVisible.Swap(visible) == visible {
 		return
 	}
 	b.wakeDashboard()
-	if visible {
-		b.notifyFrontend()
-	}
 }
 
 func (b *Backend) wakeDashboard() {

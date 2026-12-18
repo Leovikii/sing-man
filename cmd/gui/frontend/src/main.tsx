@@ -4,7 +4,7 @@ import './window.css'
 
 type WailsRuntime = {
   Call: { ByName<T>(method: string, ...args: unknown[]): Promise<T> }
-  Events: { On(name: string, listener: (event?: { data?: number }) => void): () => void }
+  Events: { On<T = number>(name: string, listener: (event?: { data?: T }) => void): () => void }
 }
 
 const runtimePath = '/wails/runtime.js'
@@ -38,13 +38,11 @@ const client: FrontendHost = {
   subscribe: invalidate => runtime.Events.On('sing-man:snapshot', event => invalidate(event?.data)),
   windowControls: {
     minimize: () => call('Minimize'),
-    close: () => call('CloseWindow'),
     onNativeClose: listener => runtime.Events.On('sing-man:window-close-request', listener),
     onQuitRequest: canQuit => runtime.Events.On('sing-man:quit-request', event => {
       if (event?.data) void call('AnswerQuit', event.data, canQuit()).catch(() => {})
     }),
-    hideEditor: () => call('HideEditor'),
-    onCloseRequest: listener => runtime.Events.On('sing-man:close', listener),
+    onSleep: listener => runtime.Events.On<boolean>('sing-man:sleep', event => listener(!!event?.data)),
     resolveClose: quit => call('ResolveClose', quit),
   },
 }

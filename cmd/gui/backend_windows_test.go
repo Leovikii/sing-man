@@ -26,6 +26,41 @@ import (
 	"golang.org/x/sys/windows/registry"
 )
 
+func TestSettingsReplacement(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "settings.json")
+	if err := os.WriteFile(path, []byte("original"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Windows readers without FILE_SHARE_DELETE prevent replacement.
+	for _, held := range []bool{true, false} {
+		reader, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !held {
+			time.AfterFunc(5*time.Millisecond, func() { reader.Close() })
+		}
+		err = replaceFile(path, []byte("updated"))
+		if held {
+			reader.Close()
+		}
+		if (err != nil) != held {
+			t.Fatalf("held=%t: %v", held, err)
+		}
+		want := "updated"
+		if held {
+			want = "original"
+		}
+		if raw, err := os.ReadFile(path); err != nil || string(raw) != want {
+			t.Fatalf("got %q: %v", raw, err)
+		}
+		if files, err := os.ReadDir(dir); err != nil || len(files) != 1 {
+			t.Fatalf("unexpected temporary files: %v, %v", files, err)
+		}
+	}
+}
+
 func TestLatestIgnoresReleaseNotes(t *testing.T) {
 	b := &Backend{updates: make(map[string]map[string]any)}
 	b.setUpdate("core", "latest", "1.0.0", "release notes", 0)

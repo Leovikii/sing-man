@@ -143,8 +143,16 @@ func followDefaultRoutes(ctx context.Context, delay time.Duration, snapshot func
 
 func (b *Backend) suspendAutomaticConnection() {
 	b.mu.Lock()
+	if b.sleeping {
+		b.mu.Unlock()
+		return
+	}
 	b.sleeping = true
 	b.mu.Unlock()
+	b.wakeDashboard()
+	if b.window.Load() != nil {
+		b.app.Event.Emit("sing-man:sleep", true)
+	}
 }
 
 func (b *Backend) resumeAutomaticConnection() {
@@ -154,6 +162,7 @@ func (b *Backend) resumeAutomaticConnection() {
 		b.mu.Unlock()
 		return
 	}
+	wasSleeping := b.sleeping
 	b.sleeping = false
 	b.lastResume = now
 	process, client := b.core, b.service
@@ -166,6 +175,9 @@ func (b *Backend) resumeAutomaticConnection() {
 	}
 	b.mu.Unlock()
 	b.wakeDashboard()
+	if wasSleeping && b.window.Load() != nil {
+		b.app.Event.Emit("sing-man:sleep", false)
+	}
 	if process != nil && client != nil {
 		go func() {
 			probe, cancel := context.WithTimeout(b.context, 3*time.Second)

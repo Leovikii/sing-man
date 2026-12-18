@@ -16,6 +16,7 @@ import (
 	"github.com/Leovikii/sing-man/internal/dashboard"
 	"github.com/Leovikii/sing-man/internal/winservice"
 	"github.com/wailsapp/wails/v3/pkg/application"
+	"golang.org/x/sys/windows"
 )
 
 type Preferences = configuration.Preferences
@@ -96,9 +97,7 @@ type Backend struct {
 	proxyKey           string
 	app                *application.App
 	window             atomic.Pointer[application.WebviewWindow]
-	windowClosing      atomic.Bool
 	autostart          atomic.Bool
-	reopenWindow       bool // Main thread.
 	showWindow         func()
 	normalWindow       atomic.Pointer[windowPlacement]
 	quit               func()
@@ -149,7 +148,15 @@ func replaceFile(name string, data []byte) error {
 	if err := errors.Join(writeErr, file.Sync(), file.Close()); err != nil {
 		return err
 	}
-	return os.Rename(file.Name(), name)
+	// A reader can briefly deny replacement on Windows. Retry only the rename.
+	for attempt := 0; ; attempt++ {
+		err := os.Rename(file.Name(), name)
+		if err == nil || attempt == 2 || !(errors.Is(err, windows.ERROR_ACCESS_DENIED) ||
+			errors.Is(err, windows.ERROR_SHARING_VIOLATION) || errors.Is(err, windows.ERROR_LOCK_VIOLATION)) {
+			return err
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 func (b *Backend) save(name string, value any) error {
@@ -197,7 +204,23 @@ func (b *Backend) Minimize() {
 	}
 }
 
-func (b *Backend) HideEditor() {
+// A draft refusal is a reply too. Ignore late replies after native confirmation.
+func (b *Backend) AnswerQuit(id uint32, allowed bool) {
+	if id == 0 || !b.pendingQuit.CompareAndSwap(id, 0) {
+		return
+	}
+	if allowed {
+		go b.quit()
+	} else {
+		b.showWindow()
+	}
+}
+
+func (b *Backend) ResolveClose(quit bool) {
+	if quit {
+		go b.quit()
+		return
+	}
 	application.InvokeAsync(func() {
 		if window := b.window.Load(); window != nil {
 			b.saveWindowPlacement()
@@ -205,76 +228,6 @@ func (b *Backend) HideEditor() {
 			window.Hide()
 		}
 	})
-}
-
-func (b *Backend) closeToTray() {
-	application.InvokeAsync(func() {
-		window := b.window.Load()
-		if window == nil {
-			return
-		}
-		if b.windowClosing.Swap(true) {
-			return
-		}
-		b.saveWindowPlacement()
-		b.setDashboardVisible(false)
-		window.Close()
-		go func() {
-			// Wails removes the window from its registry after closing the native window.
-			delay := 20 * time.Millisecond
-			timer := time.NewTimer(delay)
-			defer timer.Stop()
-			for {
-				if _, exists := b.app.Window.GetByID(window.ID()); !exists {
-					application.InvokeAsync(func() {
-						b.window.Store(nil)
-						b.windowClosing.Store(false)
-						if b.reopenWindow {
-							b.reopenWindow = false
-							b.showWindow()
-						}
-					})
-					return
-				}
-				select {
-				case <-b.context.Done():
-					return
-				case <-timer.C:
-					delay = min(2*delay, time.Second)
-					timer.Reset(delay)
-				}
-			}
-		}()
-	})
-}
-
-func (b *Backend) CloseWindow() {
-	b.mu.Lock()
-	action := b.state.CloseAction
-	b.mu.Unlock()
-	switch action {
-	case "ask":
-		b.app.Event.Emit("sing-man:close")
-	case "quit":
-		go b.quit()
-	default:
-		b.closeToTray()
-	}
-}
-
-// A draft refusal is a reply too. Ignore late replies after native confirmation.
-func (b *Backend) AnswerQuit(id uint32, allowed bool) {
-	if id != 0 && b.pendingQuit.CompareAndSwap(id, 0) && allowed {
-		go b.quit()
-	}
-}
-
-func (b *Backend) ResolveClose(quit bool) {
-	if quit {
-		go b.quit()
-	} else {
-		b.closeToTray()
-	}
 }
 
 func (b *Backend) saveSettings(settings desktopSettings) (result error) {

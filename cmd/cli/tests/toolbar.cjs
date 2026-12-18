@@ -305,7 +305,7 @@ async function checkWindowsHost(browser) {
         switch (method.split('.').pop()) {
           case 'Preferences': return { themeMode: 'system', colorScheme: 'blue', language: 'en' }
           case 'SetPreferences': case 'SetWindowTheme': case 'SetUWPExemptions':
-          case 'Minimize': case 'CloseWindow': case 'HideEditor': case 'ResolveClose': case 'AnswerQuit': return {}
+          case 'Minimize': case 'ResolveClose': case 'AnswerQuit': return {}
           case 'Version': return '0.1.0'
           case 'UWPApps': return [{sid:'1', name:'Mail', exempt:false}]
           case 'AcknowledgeTrayNotice': window.acks.push(id); return
@@ -321,9 +321,10 @@ async function checkWindowsHost(browser) {
             }
             const revision = window.revision
             if (command && !window.autostart) window.invalidate({ data: ++window.revision })
-            return { revision, status: 'stopped', appVersion: '0.1.0', coreVersion: '1.14.7', logs: [], canManageProfiles: true,
+            return { revision, status: window.running ? 'running' : 'stopped', appVersion: '0.1.0', coreVersion: '1.14.7', logs: [], canManageProfiles: true,
               activeProfileId: 'a', profiles: [{ id:'a', name:'Home', source:'local', updatedAt:window.updatedAt }],
-              settings: { closeAction: 'ask', autoConnect: 'smart', autostart: !!window.autostart }, dashboard: { state: 'disabled' },
+              settings: { closeAction: 'ask', autoConnect: 'smart', autostart: !!window.autostart },
+              dashboard: window.running ? { state: 'ready', url: 'http://dashboard.test/' } : { state: 'disabled' },
               trayNotice: { id: window.trayId, intent: 'error', message: { text: 'tray failure' } } }
           }
           default: throw new Error("Unknown host method: " + method)
@@ -406,7 +407,7 @@ async function checkWindowsHost(browser) {
   await draft.fill('Tray draft')
   await page.evaluate(() => window.callbacks['sing-man:window-close-request']())
   await button('Minimize to tray').click()
-  await page.waitForFunction(() => window.hostCalls.some(([name]) => name === 'HideEditor'))
+  await page.waitForFunction(() => window.hostCalls.some(([name, quit]) => name === 'ResolveClose' && quit === false))
   assert.equal(await draft.inputValue(), 'Tray draft')
   await page.evaluate(() => window.callbacks['sing-man:quit-request']({data: 1}))
   await page.getByText('Unsaved changes', { exact: true }).waitFor()
@@ -422,7 +423,7 @@ async function checkWindowsHost(browser) {
   await button('Discard').waitFor()
   await page.evaluate(() => window.callbacks['sing-man:window-close-request']())
   await button('Minimize to tray').click()
-  await page.waitForFunction(() => window.hostCalls.filter(([name]) => name === 'HideEditor').length === 2)
+  await page.waitForFunction(() => window.hostCalls.filter(([name, quit]) => name === 'ResolveClose' && quit === false).length === 2)
   await page.evaluate(() => window.callbacks['sing-man:quit-request']({data: 1}))
   assert.ok(await mail.isChecked())
   assert.deepEqual(await page.evaluate(() => window.hostCalls.filter(([name]) => name === 'AnswerQuit').at(-1)), ['AnswerQuit', 1, false])
@@ -431,6 +432,43 @@ async function checkWindowsHost(browser) {
   await page.evaluate(() => window.callbacks['sing-man:quit-request']({data: 1}))
   await page.waitForFunction(() => window.hostCalls.some(([name, , allowed]) => name === 'AnswerQuit' && allowed))
   console.log('PASS Windows close intent, tray draft, cancel quit and discard')
+
+  let loads = 0
+  await page.route('http://dashboard.test/**', route => {
+    loads++
+    return route.fulfill({ contentType: 'text/html', body: '<main>Connected</main>' })
+  })
+  const panel = page.locator('iframe')
+  const sleep = value => page.evaluate(data => window.callbacks['sing-man:sleep']({ data }), value)
+  await page.evaluate(() => { window.running = true; window.invalidate() })
+  await page.clock.fastForward(100)
+  await button('Back to dashboard').click()
+  await panel.waitFor()
+  await page.frameLocator('iframe').getByText('Connected').waitFor()
+  await sleep(true)
+  await panel.waitFor({ state: 'detached' })
+  const idle = await reads()
+  await visibility(true)
+  await sleep(false)
+  await page.clock.fastForward(360000)
+  assert.equal(await reads(), idle)
+  assert.equal(loads, 1)
+  await visibility(false)
+  await page.clock.fastForward(100)
+  await page.frameLocator('iframe').getByText('Connected').waitFor()
+  assert.equal(await reads(), idle + 1)
+  await button('Settings').click()
+  await visibility(true)
+  await panel.waitFor({ state: 'detached' })
+  await visibility(false)
+  await page.clock.fastForward(100)
+  await button('Back to dashboard').waitFor()
+  assert.equal(await panel.count(), 0)
+  assert.equal(loads, 2)
+  await button('Back to dashboard').click()
+  await page.frameLocator('iframe').getByText('Connected').waitFor()
+  assert.equal(loads, 3)
+  console.log('PASS Windows sleep, hidden resume and lazy dashboard reconnect')
   await page.close()
   console.log('PASS Windows tray acknowledgement, deduplication, idle and hidden polling')
 }
