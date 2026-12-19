@@ -100,6 +100,8 @@
 
 ### 候选提交验收
 
+- [首次发布任务](https://github.com/Leovikii/sing-man/actions/runs/50492028748)两次在 WebView2 页面创建前读取首个页面，均止于签名前。本地另复现前一实例退出后调试端口短暂存活。测试脚本等待页面创建及端口释放后，连续两轮原生回归通过，产品代码未改。
+
 [PR #43](https://github.com/Leovikii/sing-man/pull/43) 候选 `7774569`，GitHub 合并测试提交 `b6a7783` 与候选文件树相同。2026-12-18 复核版本为 0.1.0-rc.3，远端无发行和标签，`release-metadata` 文件树为空，发行可编辑。
 
 - K。[CI 首轮](https://github.com/Leovikii/sing-man/actions/runs/50308899569/attempts/1) 8 项通过。创建至完成 4 分 32 秒，Windows 242 秒、Linux 213 秒、Edge 132 秒并行。OpenWrt 镜像首次未命中，Windows 两任务竞争写同一 pnpm 缓存。[复跑](https://github.com/Leovikii/sing-man/actions/runs/50308899569/attempts/2) 8 项通过，4 分 22 秒。镜像与 pnpm 校验缓存命中，告警未再现，Windows 230 秒、Linux 160 秒、Edge 133 秒。另在本地执行原门禁脚本，18 种必选任务失败、取消或跳过组合均被拒绝。
