@@ -3,6 +3,8 @@
 ## 0.1.0-rc.3
 
 - Restore Windows appearance settings and protect profile edits and local files.
+- Reuse the Windows tray window and pause dashboard updates while hidden.
+- Check for updates directly and use optional acceleration only for package downloads.
 - Keep the WebUI off on first install on both OpenWrt and Debian.
 - Use the signed installer to upgrade a withdrawn Linux build.
 
