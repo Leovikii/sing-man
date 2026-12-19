@@ -34,7 +34,7 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
 }) {
   const { t } = useLanguage()
   const text = uiText[locale]
-  const { snapshot, status, pending, execute, notice, noticeProfile, setNotice } = useHost(client)
+  const { snapshot, dashboardReady, status, pending, execute, notice, noticeProfile, setNotice } = useHost(client)
   const [settings, setSettings] = useState<SettingsTab | null>(null)
   const [serviceControlsOpen, setServiceControlsOpen] = useState(false)
   const [clearedLogs, setClearedLogs] = useState<{ lines: string[]; sequence?: number; errors: string[] }>({ lines: [], errors: [] })
@@ -100,26 +100,22 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
   }
   const windowControls = client.windowControls
   const [confirmClose, setConfirmClose] = useState(false)
-  useEffect(() => windowControls?.onCloseRequest?.(() => setConfirmClose(true)), [windowControls])
   const reportWindowError = () => setNotice({ intent: 'error', message: { key: 'operationFailed' } })
   const pendingDraft = () => document.querySelector('[data-pending-draft]') !== null
-  const editorOpen = () => configuration.request?.open || pendingDraft()
   const requestQuit = useEventCallback(() => {
     setConfirmClose(false)
-    if (!pendingDraft()) void windowControls?.resolveClose?.(true).catch(reportWindowError)
+    if (!pendingDraft()) void windowControls?.resolveClose(true).catch(reportWindowError)
   })
   const minimizeToTray = () => {
     setConfirmClose(false)
-    if (editorOpen() && windowControls?.hideEditor) void windowControls.hideEditor().catch(reportWindowError)
-    else void windowControls?.resolveClose?.(false).catch(reportWindowError)
+    void windowControls?.resolveClose(false).catch(reportWindowError)
   }
   const closeWindow = useEventCallback(() => {
-    if (!editorOpen()) void windowControls?.close().catch(reportWindowError)
-    else if (snapshot.settings.closeAction === 'quit') requestQuit()
+    if (snapshot.settings.closeAction === 'quit') requestQuit()
     else if (snapshot.settings.closeAction === 'tray') minimizeToTray()
     else setConfirmClose(true)
   })
-  useEffect(() => windowControls?.onQuitRequest?.(requestQuit), [windowControls, requestQuit])
+  useEffect(() => windowControls?.onQuitRequest?.(() => !pendingDraft()), [windowControls])
   useEffect(() => windowControls?.onNativeClose?.(closeWindow), [windowControls, closeWindow])
   const { inboundOverride } = snapshot
   const offeredMode = snapshot.modeControl ?? client.modeControl
@@ -183,7 +179,7 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
       checkError: target === 'app' ? appCheckError : undefined,
       state: pending?.kind === 'checkUpdate' && pending.target === target ? 'checking'
         : update.state,
-      progress: update.progress ?? 0, remoteVersion: update.version ?? '', onUpdate: target === 'app' ? updatePrompt.show : install,
+      awaitingInstaller: update.awaitingInstaller, progress: update.progress ?? 0, remoteVersion: update.version ?? '', onUpdate: target === 'app' ? updatePrompt.show : install,
       onRetry: target === 'app' ? () => {
         updatePrompt.allowRetry()
         runUpdate(target, 'checkUpdate')
@@ -285,7 +281,7 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
     caption={windowControls && <WindowCaptionButtons label={t('Window controls')}
       minimize={{ label: t('Minimize'), onClick: () => void windowControls.minimize().catch(reportWindowError) }}
       close={{ label: t('Close'), onClick: closeWindow }} />}
-    dashboard={<ServiceDashboard active={!settings} status={service} panel={snapshot.dashboard} action={action} notice={statusNotice}
+    dashboard={dashboardReady && <ServiceDashboard active={!settings} status={service} panel={snapshot.dashboard} action={action} notice={statusNotice}
         onOpenLogs={() => setSettings('logs')}
         description={status === 'coreMissing' && coreUpdate?.state === 'installError' ? 'Download failed' : undefined}
         preservePanel={activity === 'general' || activity === 'overrides' || pending?.kind === 'setUpdatePreview' || pending?.kind === 'mode' || pending?.kind === 'restart' || pending?.kind === 'update'}
@@ -316,7 +312,7 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
             </>}
           </>}
           general={(snapshot.settings.accelerate !== undefined || autoConnect !== undefined || closeAction !== undefined || client.loopbackExemptions || client.signOut || snapshot.directories) && <>
-            <SettingsSwitch label={t('Download acceleration')} checked={snapshot.settings.accelerate ?? true} disabled={generalBusy || updateBusy}
+            <SettingsSwitch label={t('Download acceleration')} checked={snapshot.settings.accelerate ?? false} disabled={generalBusy || updateBusy}
               onChange={(_, data) => void execute({ kind: 'setAccelerate', accelerate: data.checked })} />
             {autoConnect !== undefined && <>
               {autostart !== undefined && <StartupSettings enabled={autostart} disabled={generalBusy} onChange={autostart => saveSettings({ autostart })} />}

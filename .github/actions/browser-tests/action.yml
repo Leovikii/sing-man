@@ -1,0 +1,16 @@
+name: Verify the shared frontend
+description: Run unit tests, strict builds and the Edge matrix
+runs:
+  using: composite
+  steps:
+    - uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
+      with:
+        runtime: node@26.15.0
+        cache: true
+        require-lockfile: true
+    - name: Run frontend unit tests
+      shell: pwsh
+      run: pnpm test
+    - name: Build and exercise browser fixtures
+      shell: pwsh
+      run: pnpm test:browser

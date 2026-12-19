@@ -43,8 +43,15 @@ func templateName(desktop bool) string {
 	return "linux"
 }
 
+func (p Profile) ValidSource() bool {
+	return p.Source == "local" || p.Source == "subscription" || p.Source == "nodes"
+}
+
 // Retain the saved template on the same platform, even after an application update.
 func (p *Profile) PreparePlatform(desktop bool) error {
+	if !p.ValidSource() {
+		return errors.New("invalid profile source")
+	}
 	if p.Source != "nodes" || p.Template == templateName(desktop) {
 		return nil
 	}
@@ -104,7 +111,20 @@ func (idx ProfileIndex) Find(id string) (Profile, int) {
 	return Profile{}, -1
 }
 
+// A form can outlive changes made by another client.
+type ProfileMetadata struct {
+	Name      string `json:"name"`
+	Source    string `json:"source"`
+	Address   string `json:"address"`
+	UpdatedAt string `json:"updatedAt"`
+}
+
+func (p Profile) Metadata() *ProfileMetadata {
+	return &ProfileMetadata{p.Name, p.Source, p.Address, p.UpdatedAt}
+}
+
 type ProfileRequest struct {
+	ExpectedProfile                            *ProfileMetadata
 	Previews                                   *PreviewCache
 	PreviewDigest                              string
 	Kind, ID, RequestID, Name, Address, Source string
@@ -131,6 +151,12 @@ func (idx ProfileIndex) Change(ctx context.Context, r ProfileRequest, desktop, r
 	var change ProfileChange
 	if r.ID != "" && i < 0 || r.Kind != "saveProfile" && i < 0 {
 		return change, errors.New("profile not found")
+	}
+	if r.ExpectedProfile != nil && (i < 0 || *r.ExpectedProfile != *current.Metadata()) {
+		return change, errors.New("configuration changed outside Sing Man")
+	}
+	if i >= 0 && !current.ValidSource() && r.Kind != "removeProfile" && (r.Kind != "saveProfile" || r.Source == "") {
+		return change, errors.New("invalid profile source")
 	}
 	p := current
 	idx.Profiles = slices.Clone(idx.Profiles)

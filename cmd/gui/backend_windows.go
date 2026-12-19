@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -17,6 +16,7 @@ import (
 	"github.com/Leovikii/sing-man/internal/dashboard"
 	"github.com/Leovikii/sing-man/internal/winservice"
 	"github.com/wailsapp/wails/v3/pkg/application"
+	"golang.org/x/sys/windows"
 )
 
 type Preferences = configuration.Preferences
@@ -40,22 +40,23 @@ type desktopSettings struct {
 }
 
 type Command struct {
-	PreviewDigest    string          `json:"previewDigest"`
-	Source           string          `json:"source"`
-	ExpectedRevision *string         `json:"expectedRevision"`
-	ExpectedVersion  string          `json:"expectedVersion"`
-	Kind             string          `json:"kind"`
-	ID               string          `json:"id"`
-	Name             string          `json:"name"`
-	Address          string          `json:"address"`
-	Content          string          `json:"content"`
-	RequestID        string          `json:"requestId"`
-	Value            string          `json:"value"`
-	Target           string          `json:"target"`
-	Enabled          bool            `json:"enabled"`
-	Accelerate       *bool           `json:"accelerate"`
-	CorePreview      *bool           `json:"corePreview"`
-	Settings         desktopSettings `json:"settings"`
+	PreviewDigest    string                         `json:"previewDigest"`
+	Source           string                         `json:"source"`
+	ExpectedProfile  *configuration.ProfileMetadata `json:"expectedProfile"`
+	ExpectedRevision *string                        `json:"expectedRevision"`
+	ExpectedVersion  string                         `json:"expectedVersion"`
+	Kind             string                         `json:"kind"`
+	ID               string                         `json:"id"`
+	Name             string                         `json:"name"`
+	Address          string                         `json:"address"`
+	Content          string                         `json:"content"`
+	RequestID        string                         `json:"requestId"`
+	Value            string                         `json:"value"`
+	Target           string                         `json:"target"`
+	Enabled          bool                           `json:"enabled"`
+	Accelerate       *bool                          `json:"accelerate"`
+	CorePreview      *bool                          `json:"corePreview"`
+	Settings         desktopSettings                `json:"settings"`
 }
 
 type Backend struct {
@@ -70,6 +71,8 @@ type Backend struct {
 	proxyMu            sync.Mutex
 	sessionEnding      bool // Protected by proxyMu.
 	state              State
+	indexRevision      string
+	recoveryRequired   bool
 	prefs              Preferences
 	core               *coreProcess
 	service            *winservice.Client
@@ -94,12 +97,12 @@ type Backend struct {
 	proxyKey           string
 	app                *application.App
 	window             atomic.Pointer[application.WebviewWindow]
-	windowClosing      atomic.Bool
 	autostart          atomic.Bool
-	reopenWindow       bool // Main thread.
 	showWindow         func()
 	normalWindow       atomic.Pointer[windowPlacement]
 	quit               func()
+	quitSequence       atomic.Uint32
+	pendingQuit        atomic.Uint32
 	refreshTray        func()
 	context            context.Context
 	cancel             context.CancelFunc
@@ -126,17 +129,6 @@ func newBackend(dir string) (*Backend, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	if entries, err := os.ReadDir(dir); err == nil {
-		for _, entry := range entries {
-			if entry.IsDir() && (strings.HasPrefix(entry.Name(), "update-") || strings.HasPrefix(entry.Name(), "removed-core-")) {
-				_ = os.RemoveAll(filepath.Join(dir, entry.Name()))
-			} else if entry.IsDir() && strings.HasPrefix(entry.Name(), "core-rollback-") {
-				_ = os.Remove(filepath.Join(dir, entry.Name())) // Remove only empty backups.
-			} else if !entry.IsDir() && filepath.Ext(entry.Name()) == ".json" && (strings.HasPrefix(entry.Name(), "uwp-") || strings.HasPrefix(entry.Name(), "check-")) {
-				_ = os.Remove(filepath.Join(dir, entry.Name()))
-			}
-		}
-	}
 	if err := b.loadDesktop(); err != nil {
 		return nil, err
 	}
@@ -156,7 +148,15 @@ func replaceFile(name string, data []byte) error {
 	if err := errors.Join(writeErr, file.Sync(), file.Close()); err != nil {
 		return err
 	}
-	return os.Rename(file.Name(), name)
+	// A reader can briefly deny replacement on Windows. Retry only the rename.
+	for attempt := 0; ; attempt++ {
+		err := os.Rename(file.Name(), name)
+		if err == nil || attempt == 2 || !(errors.Is(err, windows.ERROR_ACCESS_DENIED) ||
+			errors.Is(err, windows.ERROR_SHARING_VIOLATION) || errors.Is(err, windows.ERROR_LOCK_VIOLATION)) {
+			return err
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 func (b *Backend) save(name string, value any) error {
@@ -180,9 +180,7 @@ func (b *Backend) Preferences() Preferences {
 }
 
 func (b *Backend) SetPreferences(prefs Preferences) error {
-	if !slices.Contains([]string{"system", "light", "dark"}, prefs.Theme) ||
-		!slices.Contains([]string{"pink", "mauve", "blue"}, prefs.Color) ||
-		!slices.Contains([]string{"system", "zh-Hans", "en"}, prefs.Language) {
+	if !prefs.Valid() {
 		return errors.New("invalid appearance preferences")
 	}
 	b.prefsWrite.Lock()
@@ -206,7 +204,23 @@ func (b *Backend) Minimize() {
 	}
 }
 
-func (b *Backend) HideEditor() {
+// A draft refusal is a reply too. Ignore late replies after native confirmation.
+func (b *Backend) AnswerQuit(id uint32, allowed bool) {
+	if id == 0 || !b.pendingQuit.CompareAndSwap(id, 0) {
+		return
+	}
+	if allowed {
+		go b.quit()
+	} else {
+		b.showWindow()
+	}
+}
+
+func (b *Backend) ResolveClose(quit bool) {
+	if quit {
+		go b.quit()
+		return
+	}
 	application.InvokeAsync(func() {
 		if window := b.window.Load(); window != nil {
 			b.saveWindowPlacement()
@@ -214,69 +228,6 @@ func (b *Backend) HideEditor() {
 			window.Hide()
 		}
 	})
-}
-
-func (b *Backend) closeToTray() {
-	application.InvokeAsync(func() {
-		window := b.window.Load()
-		if window == nil {
-			return
-		}
-		if b.windowClosing.Swap(true) {
-			return
-		}
-		b.saveWindowPlacement()
-		b.setDashboardVisible(false)
-		window.Close()
-		go func() {
-			// Wails removes the window from its registry after closing the native window.
-			delay := 20 * time.Millisecond
-			timer := time.NewTimer(delay)
-			defer timer.Stop()
-			for {
-				if _, exists := b.app.Window.GetByID(window.ID()); !exists {
-					application.InvokeAsync(func() {
-						b.window.Store(nil)
-						b.windowClosing.Store(false)
-						if b.reopenWindow {
-							b.reopenWindow = false
-							b.showWindow()
-						}
-					})
-					return
-				}
-				select {
-				case <-b.context.Done():
-					return
-				case <-timer.C:
-					delay = min(2*delay, time.Second)
-					timer.Reset(delay)
-				}
-			}
-		}()
-	})
-}
-
-func (b *Backend) CloseWindow() {
-	b.mu.Lock()
-	action := b.state.CloseAction
-	b.mu.Unlock()
-	switch action {
-	case "ask":
-		b.app.Event.Emit("sing-man:close")
-	case "quit":
-		go b.quit()
-	default:
-		b.closeToTray()
-	}
-}
-
-func (b *Backend) ResolveClose(quit bool) {
-	if quit {
-		go b.quit()
-	} else {
-		b.closeToTray()
-	}
 }
 
 func (b *Backend) saveSettings(settings desktopSettings) (result error) {
@@ -641,6 +592,9 @@ func (b *Backend) Execute(input Command) (map[string]any, error) {
 }
 
 func (b *Backend) configure(ctx context.Context, input Command) error {
+	if b.recoveryRequired {
+		return errors.New("configuration recovery required; restart Sing Man")
+	}
 	b.mu.Lock()
 	previous, running, ready := b.state, b.core != nil, b.coreVersion != ""
 	b.mu.Unlock()
@@ -660,7 +614,7 @@ func (b *Backend) configure(ctx context.Context, input Command) error {
 			id = input.RequestID
 		}
 		request := configuration.ProfileRequest{
-			Previews: &b.previews, PreviewDigest: input.PreviewDigest,
+			ExpectedProfile: input.ExpectedProfile, Previews: &b.previews, PreviewDigest: input.PreviewDigest,
 			Kind: input.Kind, ID: input.ID, RequestID: input.RequestID, Name: input.Name,
 			Address: input.Address, Source: input.Source, Content: []byte(input.Content),
 		}

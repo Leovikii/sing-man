@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -70,6 +72,38 @@ func Installed(ctx context.Context, name string) bool {
 func Arch(ctx context.Context) (string, error) {
 	output, err := Run(ctx, "/usr/bin/apk", "--print-arch")
 	return strings.TrimSpace(string(output)), err
+}
+
+// Cache only successful status probes. Candidate validation always runs Version.
+type versionProbe struct {
+	file    os.FileInfo
+	version string
+}
+
+var installed atomic.Pointer[versionProbe]
+
+func InstalledVersion(ctx context.Context) (string, error) {
+	return installedVersion(ctx, Binary)
+}
+
+func installedVersion(ctx context.Context, path string) (string, error) {
+	file, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		installed.Store(nil)
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if last := installed.Load(); last != nil && os.SameFile(last.file, file) && last.file.Size() == file.Size() &&
+		last.file.Sys().(*syscall.Stat_t).Ctim == file.Sys().(*syscall.Stat_t).Ctim {
+		return last.version, nil
+	}
+	version, err := Version(ctx, path)
+	if err == nil {
+		installed.Store(&versionProbe{file, version})
+	}
+	return version, err
 }
 
 func Version(ctx context.Context, binary string) (string, error) {
@@ -232,13 +266,8 @@ func Read(ctx context.Context) (core Core, err error) {
 		return core, err
 	}
 	core.Package = Installed(ctx, "sing-box")
-	if _, err := os.Stat(Binary); errors.Is(err, os.ErrNotExist) {
-		return core, nil
-	} else if err != nil {
-		return core, err
-	}
-	core.Version, err = Version(ctx, Binary)
-	if err != nil {
+	core.Version, err = InstalledVersion(ctx)
+	if err != nil || core.Version == "" {
 		return core, err
 	}
 	core.PID, err = Status(ctx)

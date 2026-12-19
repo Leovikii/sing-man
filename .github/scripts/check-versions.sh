@@ -15,7 +15,7 @@ done
 base=$1
 if git cat-file -e "$base:VERSION" 2>/dev/null; then
     old_version=$(git show "$base:VERSION")
-    [[ "$old_version" == 0.1.0 && "$version" == 0.1.0-rc.2 ]] || version::ge "$version" "$old_version" || { echo 'Product version decreased' >&2; exit 1; }
+    version::ge "$version" "$old_version" || { echo 'Product version decreased' >&2; exit 1; }
 fi
 
 source shell/common/release.sh

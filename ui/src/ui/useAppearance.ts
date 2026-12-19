@@ -3,6 +3,8 @@ import { defaultPreferences, type AppearancePreferences, type ColorScheme, type 
 import { useDisplayLanguage } from './LanguageProvider'
 export { defaultPreferences } from './types'
 
+const saveError = 'Could not save appearance settings'
+
 export function useSystemDark() {
   const [dark, setDark] = useState(() => matchMedia('(prefers-color-scheme: dark)').matches)
   useEffect(() => {
@@ -43,7 +45,7 @@ export function useAppearance(store: PreferenceStore, systemLocale?: Locale, ini
           desired.current = saved.current = value
           setPreferences(value)
           setReady(true)
-          setError('')
+          setError(previous => previous === saveError ? previous : '')
         } catch {
           if (epoch.current !== current || revision.current !== pending) return
           setReady(true)
@@ -79,7 +81,7 @@ export function useAppearance(store: PreferenceStore, systemLocale?: Locale, ini
         if (epoch.current !== current || desired.current !== next) return
         desired.current = saved.current
         setPreferences(saved.current)
-        setError('Could not save appearance settings')
+        setError(saveError)
       }
     })
   }, [ready, store])

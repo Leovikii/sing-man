@@ -89,6 +89,7 @@ type VersionUpdate = {
   state: UpdateState
   checkError?: string
   progress: number
+  awaitingInstaller?: boolean
   onCheck: () => void
   onUpdate: () => void
   onRetry: () => void
@@ -134,7 +135,7 @@ export function VersionRow({ label, version, update, unavailableReason, actions 
     </div>
     {(update || actions) && <div className="version-action">
       {actions}
-      {update && (state === 'updating' ? <UpdateProgress kind={update.kind} progress={update.progress} />
+      {update && (update.awaitingInstaller ? <span role="status">{t('Waiting for installer')}</span> : state === 'updating' ? <UpdateProgress kind={update.kind} progress={update.progress} />
         : <SettingsAction
           aria-describedby={remoteVersion ? undefined : checkAgain ? `${statusId} ${statusId}-check` : statusId} title={checkAgain}
           disabled={update.disabled && !working} disabledFocusable={working} aria-busy={working || undefined}

@@ -75,7 +75,7 @@ func readTUISnapshot(ctx context.Context) tuiSnapshot {
 	}
 	if state.web {
 		panel, panelErr := platform.ReadPanelStatus(ctx)
-		settings, overrideErr := manager.ReadOverrideSettings(ctx)
+		settings, overrideErr := local.OverrideSettings(core)
 		state.panel, state.override = panel, settings
 		state.err = errors.Join(state.err, panelErr, overrideErr)
 	}
@@ -301,20 +301,20 @@ func (s *tui) activateProfile(id string) {
 }
 
 func (s *tui) profileForm(profile tuiProfile) {
-	title := "New profile"
-	if profile.ID != "" {
-		title = "Edit profile"
+	if !profile.ValidSource() {
+		s.chooseProfileSource("Edit profile", profile)
+		return
 	}
 	fields := []tuiField{{label: "Profile name", value: profile.Name}, {label: "Subscription URL", value: profile.Address}}
 	if profile.Source == "local" {
 		fields[1] = tuiField{label: "Replacement file (optional)", optional: true}
 	}
-	s.form(title, "Saving profile…", fields, func(ctx context.Context, values []string) tuiResult {
+	s.form("Edit profile", "Saving profile…", fields, func(ctx context.Context, values []string) tuiResult {
 		if profile.Source == "local" && strings.TrimSpace(values[1]) != "" {
-			return tuiResult{err: (manager.Manager{Version: version}).SaveLocal(ctx, profile.ID, strings.TrimSpace(values[0]), strings.TrimSpace(values[1]))}
+			return tuiResult{err: (manager.Manager{Version: version}).SaveLocal(ctx, manager.Command{ID: profile.ID, Name: strings.TrimSpace(values[0]), ExpectedProfile: profile.Metadata()}, strings.TrimSpace(values[1]))}
 		}
 		return tuiResult{err: (manager.Manager{Version: version}).RunCommand(ctx, manager.Command{
-			Kind: "saveProfile", Source: profile.Source, ID: profile.ID, Name: strings.TrimSpace(values[0]), Address: strings.TrimSpace(values[1]),
+			Kind: "saveProfile", ExpectedProfile: profile.Metadata(), Source: profile.Source, ID: profile.ID, Name: strings.TrimSpace(values[0]), Address: strings.TrimSpace(values[1]),
 		})}
 	})
 }
@@ -323,16 +323,25 @@ var profileSources = []string{"local", "subscription", "nodes"}
 var sourceLabels = []string{"Local configuration", "Remote configuration", "Remote nodes"}
 
 func (s *tui) newProfile() {
-	s.form("New profile", "Saving profile…", []tuiField{{label: "Source", value: "local", choices: profileSources}, {label: "Profile name", optional: true}, {label: "Configuration file"}}, func(ctx context.Context, values []string) tuiResult {
+	s.chooseProfileSource("New profile", tuiProfile{})
+}
+
+func (s *tui) chooseProfileSource(title string, profile tuiProfile) {
+	s.form(title, "Saving profile…", []tuiField{{label: "Source", value: "local", choices: profileSources}, {label: "Profile name", value: profile.Name, optional: true}, {label: "Configuration file"}}, func(ctx context.Context, values []string) tuiResult {
 		m := manager.Manager{Version: version}
 		name, input := strings.TrimSpace(values[1]), strings.TrimSpace(values[2])
+		cmd := manager.Command{Kind: "saveProfile", ID: profile.ID, Name: name, Source: values[0]}
+		if profile.ID != "" {
+			cmd.ExpectedProfile = profile.Metadata()
+		}
 		if values[0] == "local" {
 			if name == "" {
-				name = filepath.Base(input)
+				cmd.Name = filepath.Base(input)
 			}
-			return tuiResult{err: m.ImportLocal(ctx, name, input)}
+			return tuiResult{err: m.SaveLocal(ctx, cmd, input)}
 		}
-		return tuiResult{err: m.RunCommand(ctx, manager.Command{Kind: "saveProfile", Name: name, Source: values[0], Address: input})}
+		cmd.Address = input
+		return tuiResult{err: m.RunCommand(ctx, cmd)}
 	})
 }
 
@@ -357,10 +366,10 @@ func (s *tui) configurationRows() []tuiRow {
 		})
 		remove := s.button("Delete", nil)
 		if selected.ID != s.state.active || s.state.coreKnown && !s.state.core.Running {
-			remove = s.confirmed("Delete profile", selected.Name, s.command(manager.Command{Kind: "removeProfile", ID: selected.ID}))
+			remove = s.confirmed("Delete profile", selected.Name, s.command(manager.Command{Kind: "removeProfile", ID: selected.ID, ExpectedProfile: selected.Metadata()}))
 		}
 		actions = append(actions, preview)
-		if selected.Address != "" {
+		if selected.ValidSource() && selected.Source != "local" && selected.Address != "" {
 			actions = append(actions, s.button("Update", s.command(manager.Command{Kind: "update", ID: selected.ID})))
 		}
 		actions = append(actions, edit, remove)

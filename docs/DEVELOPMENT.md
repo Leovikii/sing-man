@@ -2,7 +2,9 @@
 
 `ui/` 维护共享界面及契约。`cmd/gui` 承载 Windows GUI，`cmd/cli` 承载 Debian 和 OpenWrt 的 CLI、TUI 与 WebUI。宿主共用根 Go 模块中的业务规则，平台适配器负责差异。[前端设计](UI_DESIGN.md)
 
-**0.1.0-rc.2**　[验收状态](RC_2_PROGRESS.md) | [剩余验收](RC_2_PROGRESS.md#剩余验收) | [开发方案](RC_2_PLAN.md) | [变更日志](CHANGELOG.md)
+**0.1.0-rc.3**　[版本方案](RC_3_PLAN.md) · [验收台账](RC_3_PROGRESS.md) · [变更日志](CHANGELOG.md)
+
+[构建](#构建与验收) · [服务端](#服务端) · [下载](#内核下载与更新) · [脚本](#脚本开发) · [发行基础验收](#发行基础验收) · [发布](#发布)
 
 ## 前端宿主接入
 
@@ -12,6 +14,7 @@
 - 能力字段控制入口可见性（`false` 关闭，缺省不提供）。应用与内核分别报告更新状态；日志为纯文本，主题和语言默认跟随系统。
 - Windows 由安装器注册按需服务，GUI 随启动令牌运行并通过服务管理连接；服务不可用时提示修复。UWP 环回豁免有实际变更时才写入，普通 GUI 使用同用户提权助手，已提权的 GUI 直接保存并回读确认。
 
+[useHost](../ui/src/ui/useHost.ts) 合并 Wails 与 SSE 通知，按可见性和快照序号校准。日志与进度不刷新托盘。Linux 提交后调用 `change.Notify(change.State)` 更新受限目录中的 8 字节计数，快照前采样，SSE 发送 `state:<序号>`。锁冲突立即通知全量校准，无可信序号时补读。
 共享界面的文本选择遵循[前端设计](UI_DESIGN.md)。标题、菜单和控件说明默认不可选，编辑和可复制的内容区单独开放。更新说明仅用于可用版本，日志只从检查失败和安装失败状态读取错误。
 
 ### Windows Mica
@@ -34,25 +37,30 @@ Go 按档案原文判定可用项，剔除逻辑规则中针对 `direct` / Windo
 
 ## 构建与验收
 
-`main` 的 PR 由 `Main branch gate` 汇总检查，共享 UI、根锁文件或发布流程变更跑完整矩阵。PR 使用未签名 Windows 评审件和临时签名密钥。[CI](../.github/workflows/ci.yml)
-
 两端统一使用 Go 1.27.5、Node.js 26.15.0 LTS、pnpm 12.29.0 和 TypeScript 7.0.2。CI 从 go.mod 和 package.json 读取 Go 与 pnpm 版本。更新依赖后同步锁文件，在 Windows 和 Linux 验证冻结安装。
 
 发行脚本在 Vite 构建后用 [compress.mjs](../ui/compress.mjs) 压缩内嵌 JS 和 CSS。[共享资源处理](../ui/assets.go) 对支持 gzip 的请求直接返回压缩内容，其他请求按需解压。单独运行前端构建仍生成常规静态文件。[性能与体积记录](RC_2_PROGRESS.md#依赖与性能复核清单)
+
+在仓库根目录运行 `pnpm install --frozen-lockfile`。Playwright Core 随锁文件安装，使用系统浏览器。按阶段选择检查，命令输出各阶段耗时。
+
+| 阶段 | 入口 | 范围 |
+| --- | --- | --- |
+| 日常 | `pnpm test:quick` | 默认对比 HEAD，包含未跟踪文件。检查分支可追加基线提交。按[变更路径](../.github/scripts/checks.mjs)选择本机测试，干净工作区默认只检查差异 |
+| 合并前 | Windows、Linux 各跑 `pnpm test:full` | 两端前端单测与类型检查。Windows 跑 Edge、GUI 构建、Go 测试和 WebView2。Linux 跑 WebUI 构建、Go 普通与竞态测试、vet 和安装脚本 |
+| 发行候选 | [CI](../.github/workflows/ci.yml) 与[发行基础验收](#发行基础验收) | 另验安装升级、回退、签名、虚拟机和独立真机，记录提交、平台、缓存命中和总耗时 |
+
+向 `main` 提交 PR 时，Windows 原生、Edge、Linux 和脚本任务按路径并行。共享 UI、根锁文件或工作流改动跑完整矩阵。`Main branch gate` 拒绝选中任务失败或跳过。PR 使用未签名 Windows 评审件和临时签名密钥。Go、pnpm 复用缓存，OpenWrt SDK 和镜像每次校验摘要，测试结果不复用。Windows 优先复用 NSIS 3.11。
 
 ### Windows
 
 Windows 使用 [Wails v3.1.0 正式版](https://github.com/wailsapp/wails/releases/tag/v3.1.0)。真实内核测试需在隔离安装中先经 GUI 下载官方内核，关闭 GUI 后设置 `SING_MAN_TEST_INSTALLED_SERVICE=1` 运行。涉及服务生命周期的改动须在物理机验证系统代理恢复与睡眠唤醒；稳态服务私有工作集目标 ≤ 10 MB、空闲 CPU 接近 0%、无周期性定时器唤醒。
 
-GUI 与 WebUI 由 [useHost](../ui/src/ui/useHost.ts) 统一处理快照读取、事件合并、可见性和空闲计时。宿主仅接入 Wails 或 SSE 等通知来源和平台所需的时限。后台变化需通知前端，GUI 与 WebUI 用快照序号去重，日志和进度不刷新托盘。Linux 写入完成后调用 `change.Notify(change.State)`，在组权限受限的运行目录更新 8 字节计数。生成快照前采样，SSE 发送 `state:<序号>`。锁冲突时不等待，通知所有订阅者校准。缺少可信序号时保留补读。
+GUI 记录 Sing Man 事件，Dashboard 提供内核日志。开启自动连接后，运行时服务监听物理默认路由和电源，确认代理交接与策略后才暂停。停核后 GUI 等待恢复，智能模式同时监听连通性，换网或唤醒时重检。智能与始终互切保留等待。启动成功、手动停止或关闭自动连接后释放 GUI 监听。手动停止后须再次手动启动或重启成功才恢复策略。
 
-GUI 日志页记录 Sing Man 事件，sing-box 日志由 Dashboard 提供。启用自动连接时，服务在内核运行期间按需监听物理默认路由与电源事件。停核后由 GUI 监听恢复条件，`smart` 还监听连通性变化，智能待机保留事件监听，换网或唤醒时重新检测。启动成功、手动停止或关闭自动连接后释放 GUI 监听。服务收到 GUI 的代理交接和策略确认后才执行暂停。智能和始终互切保留已有的恢复等待。手动停止取消本次恢复，直到下一次手动启动或重启成功后才重新启用策略。
+以下安装测试仅在可还原的独立 Windows 环境执行。
 
 ```powershell
-pnpm install --frozen-lockfile
 ./cmd/gui/build.ps1
-go test ./ui ./cmd/gui ./cmd/winservice ./internal/apprelease ./internal/configuration ./internal/corefetch ./internal/dashboard ./internal/downloadprogress ./internal/winservice
-pnpm test
 $version = (Get-Content -Raw VERSION).Trim()
 ./.github/scripts/check-windows-install.ps1 "output/windows/sing-man-windows-x64-$version-setup.exe"
 ```
@@ -70,10 +78,8 @@ $version = (Get-Content -Raw VERSION).Trim()
 使用匹配目标固件的 OpenWrt SDK。`cmd/cli/build.sh` 嵌入前端与共享默认值，APK 和 DEB 共用同一 ELF。
 
 ```sh
-pnpm install --frozen-lockfile
 bash cmd/cli/build.sh output/packages /path/to/sdk
-go test ./...
-go vet ./...
+bash .github/scripts/check-server-packages.sh output/packages /path/to/sdk
 ```
 
 容器检查包和 CLI，虚拟机或实机验证原生服务、卸载重装、管理网访问及固件升级。用标准输入传密码执行 `cmd/cli/tests/integration/smoke.sh <http-origin> <expected-version> [OpenWrt|Debian] [username]` 做冒烟验证，并用独立测试密钥验证签名与篡改拒绝。[签名](#签名)
@@ -84,24 +90,19 @@ OpenWrt 经 procd、UCI、ubus 适配，Debian 经 systemd、journalctl 适配�
 
 ### 独立脚本边界
 
-CLI 安装脚本仅负责 Sing Man 的安装与卸载，内核运维、WebUI 与密码管理全部由 Go 后端承担。[脚本开发](#脚本开发)
-
-RC 2 按 `app`、`core`、`webui`、`config`、`override` 整理公开命令，同步调整安装器对 Go 后端的调用。现行命令见[服务端指南](SERVER.md)。[命令分组](RC_2_PLAN.md#rc2-d3-cli-命令体系重构) · [安装脚本方案](RC_2_PLAN.md#rc2-d4-安装脚本与职责收束) · [验收清单](RC_2_PROGRESS.md#cli-验收清单)
+安装脚本只安装和卸载 Sing Man。Go 后端管理内核、WebUI 和凭据。公开命令分为 `app`、`core`、`webui`、`config`、`override`。[命令用法](SERVER.md) · [脚本开发](#脚本开发) · [CLI 验收](RC_2_PROGRESS.md#cli-验收清单)
 
 ### 权限与访问
 
 - 无特权 `serve` 经受限 Unix socket 调用特权 `worker`，校验对端身份与固定消息类型；SSH 与 WebUI 写入共用操作及设备锁。
 - 登录限速并限制请求体。UI/API 校验 Host，写入校验来源与 CSRF。主机专属 Cookie 使用 `HttpOnly` 和 `SameSite=Strict`，以持久密钥验签，有效期 90 天。剩余不足 30 天时，打开 WebUI 或成功的前台写操作续期。退出清除本地 Cookie 并撤销关联事件流和面板授权，改密或重置使所有副本失效。[HTTP 路由](../internal/server)
-- 远程配置和远程节点共用普通 URL 字段。后端管理接口返回完整 `address`，包括路径和查询参数。GUI、WebUI、TUI 直接展示，CLI 交互输入正常回显。日志和错误信息仍不输出完整链接。
-- 订阅仅接受无内嵌凭据的 HTTPS，使用 `User-Agent: sing-box`，逐跳校验重定向、地址与大小，拒绝私网和回环地址，日志与错误不得泄露凭据。[用户指南](SERVER.md)
-- [RC 2 计划](RC_2_PLAN.md#rc2-n2-共享节点转换器)移除 Linux 订阅主机白名单和额外 CA 文件支持，三端统一使用公网 HTTPS 和系统信任库。
+- 管理接口保留完整 `address`，各端明文展示，日志和错误脱敏。订阅仅用无内嵌凭据的公网 HTTPS 和系统信任库，无私网白名单或额外 CA。使用 `User-Agent: sing-box`，逐跳校验重定向、地址与大小。
 
 ### 配置与设备状态
 
-- [RC 2 目录方案](RC_2_PLAN.md#rc2-d1-配置原文与应用数据)统一三端的 `settings.json` 和 `profiles/`，宿主状态与内核工作目录分开管理。[目录验收清单](RC_2_PROGRESS.md#目录验收清单) [目录操作](RC_2_PLAN.md#rc2-d6-目录查看与清理)与[开机启动默认值](RC_2_PLAN.md#rc2-d7-开机启动默认值)按 RC 2 方案实施，验收状态见[台账](RC_2_PROGRESS.md#目录与开机启动)。
-- [RC 2 共享后端重构](RC_2_PLAN.md#rc2-d2-共享后端重构)将配置管理和订阅处理收束到共享 Go 实现，平台适配器负责权限、服务控制和配置交付。[共享后端验收清单](RC_2_PROGRESS.md#共享后端验收清单)
+- 三端共用 [Go 配置与订阅规则](RC_2_PLAN.md#rc2-d2-共享后端重构)，宿主负责权限、服务及配置交付。[数据目录](RC_2_PLAN.md#rc2-d1-配置原文与应用数据)与内核工作目录分离，仅后者允许清理。
 - `/etc/sing-man/` 存配置与档案原文，事务及回退包存于 OpenWrt `/usr/lib/sing-man/state/` 或 Debian `/var/lib/sing-man/`；写入校验归属并用临时文件 + `fsync` + 原子改名。
-- 首次进入 TUI 自动初始化并打开内核页，WebUI 页只保留一个功能开关。OpenWrt 默认启用 WebUI、Debian 默认禁用，默认监听 `[::]:9091`；改密或重置会失效旧会话，修改监听经健康检查提交，失败恢复。[SSH 用法](SERVER.md#webui-management)
+- 首次进入 TUI 自动初始化并打开内核页。WebUI 默认值见[启动规则](RC_2_PLAN.md#rc2-d7-开机启动默认值)，默认监听 `[::]:9091`。监听变更通过健康检查后提交，失败恢复。[SSH 用法](SERVER.md#webui-management)
 - 自动识别既有 sing-box 包、二进制与原生服务；自启与运行状态分离，原生自启链接与延迟任务互斥，卸载时恢复原生自启。配置变更经 `sing-box check`、持锁复核摘要与运行就绪确认后提交，失败回退；删除当前生效档案前须停机。
 
 ### 安装、更新与卸载
@@ -116,15 +117,15 @@ RC 2 按 `app`、`core`、`webui`、`config`、`override` 整理公开命令，�
 - Windows、Debian、OpenWrt 共用同一组件从 SagerNet 官方 GitHub Release 发现、选择、下载并校验 sing-box（默认最新稳定版，开启内核预览纳入预发行），校验文件名、大小及 GitHub SHA-256 后交给平台安装；禁止固定首装版本或调用上游脚本。
 - 验收覆盖稳定/预览、直连/代理、代理失败、错误架构与摘要不符。
 
-### Alpha 8 下载加速
+### 下载加速
 
-[RC 2 全局下载加速](RC_2_PLAN.md#rc2-d8-全局下载加速)统一 Sing Man 公开更新和 sing-box 官方发行下载。三平台共用 Go 端的加速地址处理与 `updates.accelerate`，默认开启。查询、清单、签名和安装包按同一任务策略请求，保留各自的校验流程。私有源不转发，加速失败不自动改用直连。
+三平台共用 Go 下载逻辑，`updates.accelerate` 默认关闭。手动与后台查更、发行说明、清单、签名和校验文件始终直连。仅公开发行的程序与内核安装包（含回退包）按下载任务开始时的设置使用 gh-proxy。私有源、订阅、面板和规则集不走该端点。保留验签和摘要校验，失败不自动切换线路。直连指不经 gh-proxy。
 
-CLI 安装脚本独立于应用设置，默认直连，可在交互提示开启同一端点或传入 `--accelerate`。仅在加速请求遇到非 404 错误时提示改用直连。
+CLI 安装脚本独立于应用设置，默认直连。交互开启或传入 `--accelerate` 仅加速安装包。仅在加速请求遇到非 404 错误时提示改用直连。内核 CLI 的 `--direct` 仅覆盖本次下载。
 
 ## 脚本开发
 
-安装脚本自身输出的菜单、帮助、确认、进度、结果、错误和重试提示统一使用简洁英文。菜单用动词短语，确认提示标明默认选项，错误先说明原因，有恢复办法时给出下一步。保留必要的版本、路径、错误码和数据清除范围。此要求不改变 TUI 和 WebUI 的语言设置。
+安装脚本统一使用简洁英文。菜单用动词短语，确认标明默认选项，错误说明原因和可行的下一步。保留必要的版本、路径、错误码和清除范围。TUI 与 WebUI 共用语言偏好。跟随系统时分别读取终端和浏览器语言。
 
 在线安装和本地包安装共用验签及版本检查。包校验通过后取得设备锁，在调用包管理器前读取已装版本，允许同版重装，拒绝降级。发布流程按元数据提交 SHA 回读并逐字节核验。
 
@@ -140,9 +141,22 @@ go test ./cmd/sign ./internal/apprelease
 
 脚本版本独立维护于 `shell/installer/VERSION`。修改后运行 `bash shell/build.sh` 并将 `output/shell/install-sing-man.sh` 同步至 `shell/downloads/`，CI 校验一致性并随 `shell-downloads` 产物交付签名版。
 
+## 发行基础验收
+
+每次发行（含预发行、重发）重新填写[基础验收表](RC_3_PROGRESS.md#发行基础验收)。共享逻辑、组件或契约变更须回归全部受影响宿主。记录提交、产物、平台、步骤和证据。模拟与真实结果分列，历史结论不继承。未验证标待验，不适用注明原因。
+
+| 项目 | 要求 |
+| --- | --- |
+| 契约 | 对照原生桥接与 HTTP 的类型、字段、空值和失败语义。适配器丢弃无业务含义的返回值。模拟按真实行为返回，未定义调用报错。 |
+| 宿主 | GUI 使用生产前端、WebView2、Wails 和 Go 后端。WebUI 连接真实 HTTP 后端。TUI 在终端或伪终端运行实际程序。复用 Playwright 和隔离环境。 |
+| 操作 | 每步等待完成，核对界面、后端和后续交互。捕获未处理异常、Promise 拒绝与空白根节点。验证失败恢复、重启持久化及退出清理。 |
+| 发布门槛 | 单元测试、静态检查、契约、三端适用基础回归和安装卸载须通过，已知 P0、P1 故障清零。缺必验环境阻断发布。特殊硬件和长期能耗等扩展项列明后可在预发行后继续。 |
+
+CI 和发布工作流复用[宿主测试](../.github/actions/host-tests/action.yml)。[Edge 回归](../.github/actions/browser-tests/action.yml)可用 `pnpm test:browser` 单跑。八组独立用例双并发，真实窗口操作串行。Windows 完整测试使用独立调试程序、临时数据目录和本机端口 19783，先退出其他实例。Linux 打包后运行 `CI=true bash .github/scripts/check-openwrt.sh output/packages/*.apk node cmd/cli/tests/toolbar.cjs`，使用 QEMU、Chrome 和本机端口 19784，[脚本](../.github/scripts/check-openwrt.sh)校验镜像摘要，在临时 OpenWrt 中安装本次 APK、运行 TUI、验证默认关闭、显式开启 WebUI、完成浏览器回归并卸载。仍须按表补齐未覆盖的操作和平台。
+
 ## 发布
 
-`VERSION` 对应标签 `v<version>`，合入 `main` 后由 CD 从同一提交构建、签名、验收草稿并发布（Alpha/Beta/RC 标为预发行）。所有新发行使用可编辑 GitHub Release（关闭 Release immutability），工作流默认只读、仅发布任务授予 `contents: write`。续跑草稿或同版本重发时从 `main` 手动触发并指定标签、源提交 SHA（重发另填 `replace_release_id`）。[发布工作流](../.github/workflows/release.yml)
+`VERSION` 对应标签 `v<version>`，合入 `main` 后由 CD 从同一提交并行执行 Windows、Linux 和 Edge 任务。全部通过后汇总产物，单独签署并验证 Ed25519 清单，再验收草稿并发布（Alpha/Beta/RC 标为预发行）。所有新发行使用可编辑 GitHub Release（关闭 Release immutability），工作流默认只读、仅发布任务授予 `contents: write`。续跑草稿或同版本重发时从 `main` 手动触发并指定标签、源提交 SHA（重发另填 `replace_release_id`）。[发布工作流](../.github/workflows/release.yml)
 
 公开附件仅含以下带版本号安装包，更新索引与签名清单存放在 `release-metadata` 分支 `releases/v<version>/`：
 
@@ -160,7 +174,7 @@ go test ./cmd/sign ./internal/apprelease
 
 ## 无限期暂缓
 
-- **内核下载独立可信 Release 元数据**：不依赖单点 API 的独立元数据信任链方案暂缓。[历史方案](https://github.com/Leovikii/sing-man/blob/v0.1.0-alpha.9/docs/ALPHA_9_PLAN.md#1-内核下载信任链与安装包校验)
+- 暂缓建立独立于单一 API 的内核发行元数据信任链。[历史方案](https://github.com/Leovikii/sing-man/blob/c9395437a02a8eabc71599a23c0e4ef91a3094fe/docs/ALPHA_9_PLAN.md#1-内核下载信任链与安装包校验)
 
 ## 资源来源
 

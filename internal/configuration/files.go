@@ -153,16 +153,28 @@ func syncArchive(root *os.Root) error {
 	return dir.Sync()
 }
 
-func ReadIndex(dir string) (ProfileIndex, error) {
-	var idx ProfileIndex
+func IndexBytes(dir string) ([]byte, error) {
 	data, err := readArchive(dir, "index.json")
 	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	return data, err
+}
+
+func ReadIndex(dir string) (ProfileIndex, error) {
+	data, err := IndexBytes(dir)
+	if err != nil {
+		return ProfileIndex{}, err
+	}
+	return DecodeIndex(data)
+}
+
+func DecodeIndex(data []byte) (ProfileIndex, error) {
+	var idx ProfileIndex
+	if data == nil {
 		return idx, nil
 	}
-	if err != nil {
-		return idx, err
-	}
-	if err = json.Unmarshal(data, &idx); err != nil {
+	if err := json.Unmarshal(data, &idx); err != nil {
 		return idx, err
 	}
 	seen := map[string]bool{}
@@ -178,11 +190,15 @@ func ReadIndex(dir string) (ProfileIndex, error) {
 	return idx, nil
 }
 func (idx ProfileIndex) Save(dir string) error {
+	_, err := idx.Write(dir)
+	return err
+}
+func (idx ProfileIndex) Write(dir string) ([]byte, error) {
 	data, err := json.Marshal(idx)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return writeArchive(dir, "index.json", data)
+	return data, writeArchive(dir, "index.json", data)
 }
 
 // ProfileView keeps edit revisions tied to the original bytes.

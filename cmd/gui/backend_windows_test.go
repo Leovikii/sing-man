@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -24,6 +25,41 @@ import (
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
+
+func TestSettingsReplacement(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "settings.json")
+	if err := os.WriteFile(path, []byte("original"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Windows readers without FILE_SHARE_DELETE prevent replacement.
+	for _, held := range []bool{true, false} {
+		reader, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !held {
+			time.AfterFunc(5*time.Millisecond, func() { reader.Close() })
+		}
+		err = replaceFile(path, []byte("updated"))
+		if held {
+			reader.Close()
+		}
+		if (err != nil) != held {
+			t.Fatalf("held=%t: %v", held, err)
+		}
+		want := "updated"
+		if held {
+			want = "original"
+		}
+		if raw, err := os.ReadFile(path); err != nil || string(raw) != want {
+			t.Fatalf("got %q: %v", raw, err)
+		}
+		if files, err := os.ReadDir(dir); err != nil || len(files) != 1 {
+			t.Fatalf("unexpected temporary files: %v, %v", files, err)
+		}
+	}
+}
 
 func TestLatestIgnoresReleaseNotes(t *testing.T) {
 	b := &Backend{updates: make(map[string]map[string]any)}
@@ -1066,11 +1102,11 @@ func TestDirectoryAndAccelerationCommands(t *testing.T) {
 			t.Fatal("accepted", target)
 		}
 	}
-	if !b.state.Accelerate {
-		t.Fatal("disabled by default")
+	if b.state.Accelerate {
+		t.Fatal("enabled by default")
 	}
-	on, off := true, false
-	for _, input := range []Command{{Kind: "setAccelerate", Accelerate: &off}, {Kind: "setUpdatePreview", Target: "app", CorePreview: &on}} {
+	on := true
+	for _, input := range []Command{{Kind: "setAccelerate", Accelerate: &on}, {Kind: "setUpdatePreview", Target: "app", CorePreview: &on}} {
 		if _, err := b.Execute(input); err != nil {
 			t.Fatal(err)
 		}
@@ -1080,7 +1116,164 @@ func TestDirectoryAndAccelerationCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer next.cancel()
-	if next.state.Accelerate || !next.state.AppPreview || next.state.Preview {
+	if !next.state.Accelerate || !next.state.AppPreview || next.state.Preview {
 		t.Fatal(next.state)
+	}
+}
+
+func TestStartupPreservesUnknownFiles(t *testing.T) {
+	dir := t.TempDir()
+	names := []string{"update-user/file", "removed-core-data/file", "uwp-list.json", "check-test.json"}
+	for _, name := range names {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(name), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	held, err := os.Open(filepath.Join(dir, names[0]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	b, err := newBackend(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.cancel()
+	for _, name := range names {
+		if data, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(data) != name {
+			t.Fatal(name, err)
+		}
+	}
+}
+
+func TestDesktopIndexConflictAndRecovery(t *testing.T) {
+	const id = "baf0f1d1-5555-4000-8000-000000000002"
+	for _, file := range []string{id + ".json", "index.json"} {
+		t.Run(file, func(t *testing.T) {
+			b := Backend{dir: t.TempDir()}
+			old := Profile{ID: id, Name: "old", Source: "local", Raw: []byte("{}")}
+			before := State{Active: id, Profiles: []Profile{old}}
+			if err := b.commitDesktop(State{}, before, id); err != nil {
+				t.Fatal(err)
+			}
+			newer := old
+			newer.Name = "external"
+			next := State{Active: id, Profiles: []Profile{newer}}
+			if err := next.index().Save(b.dir); err != nil {
+				t.Fatal(err)
+			}
+			if err := b.commitDesktop(before, State{}, id); err == nil {
+				t.Fatal("overwrote external change")
+			}
+			if idx, err := configuration.ReadIndex(b.dir); err != nil || idx.Profiles[0].Name != "external" {
+				t.Fatal(idx, err)
+			}
+			if err := b.writeIndex(before.index()); err != nil {
+				t.Fatal(err)
+			}
+			next.Profiles[0].Raw = []byte("{ }")
+			path, err := windows.UTF16PtrFromString(filepath.Join(b.dir, "profiles", file))
+			if err != nil {
+				t.Fatal(err)
+			}
+			h, err := windows.CreateFile(path, windows.GENERIC_READ, windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING, 0, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = b.commitDesktop(before, next, id)
+			windows.CloseHandle(h)
+			if err == nil || !b.recoveryRequired {
+				t.Fatal("missing recovery guard", err)
+			}
+			pending := filepath.Join(b.dir, profilePending)
+			data, err := os.ReadFile(pending)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if b.commitDesktop(before, next, id) == nil || b.checkIndex() == nil {
+				t.Fatal("accepted new transaction")
+			}
+			if got, err := os.ReadFile(pending); err != nil || !bytes.Equal(got, data) {
+				t.Fatal("lost rollback record", err)
+			}
+			restarted := Backend{dir: b.dir}
+			if err := restarted.loadDesktop(); err != nil {
+				t.Fatal(err)
+			}
+			if got := restarted.state.Profiles[0]; got.Name != old.Name || !bytes.Equal(got.Raw, old.Raw) {
+				t.Fatal(got)
+			}
+			if _, err := os.Stat(pending); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal(err)
+			}
+			if err := restarted.commitDesktop(before, next, id); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestInstallerLifetime(t *testing.T) {
+	if code := os.Getenv("SING_MAN_TEST_INSTALLER_EXIT"); code != "" {
+		_, _ = io.ReadAll(os.Stdin)
+		if code == "failure" {
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+	for _, scenario := range []string{"success", "failure", "timeout", "cancel"} {
+		t.Run(scenario, func(t *testing.T) {
+			timeout, stop := context.WithTimeout(t.Context(), 10*time.Second)
+			defer stop()
+			child := exec.CommandContext(timeout, os.Args[0], "-test.run=^TestInstallerLifetime$")
+			child.Env = append(os.Environ(), "SING_MAN_TEST_INSTALLER_EXIT="+scenario)
+			pipe, err := child.StdinPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = child.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer child.Wait()
+			defer pipe.Close()
+			pending := scenario == "timeout" || scenario == "cancel"
+			deadline := 10 * time.Second
+			if scenario == "timeout" {
+				deadline = time.Millisecond
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), deadline)
+			defer cancel()
+			if scenario == "cancel" {
+				cancel()
+			}
+			if !pending {
+				pipe.Close()
+			}
+			reported := false
+			var result error
+			err = child.Process.WithHandle(func(handle uintptr) {
+				result = waitInstaller(ctx, windows.Handle(handle), func() {
+					reported = true
+					pipe.Close()
+				})
+			})
+			if err != nil || reported != pending || timeout.Err() != nil {
+				t.Fatal(err, reported, timeout.Err())
+			}
+			if scenario == "failure" {
+				if result == nil || result.Error() != "elevated application update failed" {
+					t.Fatal(result)
+				}
+			} else if result != nil {
+				t.Fatal(result)
+			}
+		})
+	}
+	if waitInstaller(t.Context(), 0, func() {}) == nil {
+		t.Fatal("invalid handle accepted")
 	}
 }

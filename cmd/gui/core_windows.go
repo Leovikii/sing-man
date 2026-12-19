@@ -167,6 +167,9 @@ func (b *Backend) coreAction(ctx context.Context, action string) (result error) 
 	if action == "stop" {
 		return b.stopCore()
 	}
+	if err := b.checkIndex(); err != nil {
+		return err
+	}
 	if recoveryFailed {
 		return errors.New("restore the system proxy before starting sing-box")
 	}
@@ -277,6 +280,9 @@ func (b *Backend) applyState(ctx context.Context, previous, next State, changedI
 		}
 	}
 	if running && changed {
+		if err := b.checkIndex(); err != nil {
+			return err
+		}
 		if configured {
 			if err := b.startCore(ctx, candidate); err != nil {
 				return err

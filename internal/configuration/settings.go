@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"slices"
 	"strings"
 
 	shared "github.com/Leovikii/sing-man/ui"
@@ -23,6 +24,21 @@ type Preferences struct {
 	Color    string `json:"colorScheme"`
 	Language string `json:"language"`
 }
+
+func (p Preferences) normalized(defaults Preferences) Preferences {
+	if !slices.Contains([]string{"system", "light", "dark"}, p.Theme) {
+		p.Theme = defaults.Theme
+	}
+	if !slices.Contains([]string{"pink", "mauve", "blue"}, p.Color) {
+		p.Color = defaults.Color
+	}
+	if !slices.Contains([]string{"system", "zh-Hans", "en"}, p.Language) {
+		p.Language = defaults.Language
+	}
+	return p
+}
+
+func (p Preferences) Valid() bool { return p == p.normalized(DefaultSettings().Appearance) }
 
 type Settings struct {
 	Appearance Preferences `json:"appearance"`
@@ -48,15 +64,17 @@ type LinuxSettings struct {
 	StartupDelay bool   `json:"startupDelay"`
 }
 
-func DefaultSettings() Settings {
+var defaults = func() Settings {
 	var s Settings
 	s.Overrides.Enabled = true
-	s.Updates.Accelerate = true
 	if err := json.Unmarshal([]byte(shared.DefaultPreferences), &s.Appearance); err != nil {
 		panic(err)
 	}
 	return s
-}
+}()
+
+func DefaultSettings() Settings { return defaults }
+
 func ReadSettings(path string) (Settings, error) {
 	cfg := DefaultSettings()
 	defaults := cfg.Appearance
@@ -70,14 +88,6 @@ func ReadSettings(path string) (Settings, error) {
 	if err = json.Unmarshal(data, &cfg); err != nil {
 		return cfg, err
 	}
-	if cfg.Appearance.Theme == "" {
-		cfg.Appearance.Theme = defaults.Theme
-	}
-	if cfg.Appearance.Color == "" {
-		cfg.Appearance.Color = defaults.Color
-	}
-	if cfg.Appearance.Language == "" {
-		cfg.Appearance.Language = defaults.Language
-	}
+	cfg.Appearance = cfg.Appearance.normalized(defaults)
 	return cfg, nil
 }

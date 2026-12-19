@@ -31,6 +31,7 @@ export interface HostUpdate {
   state: UpdateState
   version?: string
   progress?: number
+  awaitingInstaller?: boolean
   notes?: string
   error?: string
   preview?: boolean
@@ -91,8 +92,9 @@ export type HostCommand = Operation
   | { kind: 'installUpdate'; target: UpdateTarget; expectedVersion?: string; corePreview?: boolean }
   | ProfileCommand
 
-export type ProfileCommand = { kind: 'saveProfile'; previewDigest?: string; source: HostProfile['source']; id: string | null; name: string; address: string; requestId?: string; expectedRevision?: string; content?: string }
-  | { kind: 'removeProfile'; id: string }
+type ProfileMetadata = Pick<HostProfile, 'name' | 'source' | 'address' | 'updatedAt'>
+export type ProfileCommand = { kind: 'saveProfile'; expectedProfile?: ProfileMetadata; previewDigest?: string; source: HostProfile['source']; id: string | null; name: string; address: string; requestId?: string; expectedRevision?: string; content?: string }
+  | { kind: 'removeProfile'; id: string; expectedProfile: ProfileMetadata }
 
 export interface FrontendHost {
   preferences: PreferenceStore
@@ -116,12 +118,10 @@ export interface FrontendHost {
   }
   windowControls?: {
     minimize(): Promise<void>
-    close(): Promise<void>
     onNativeClose?(listener: () => void): () => void
-    onQuitRequest?(listener: () => void): () => void
-    hideEditor?(): Promise<void>
-    onCloseRequest?(listener: () => void): () => void
-    resolveClose?(quit: boolean): Promise<void>
+    onQuitRequest?(canQuit: () => boolean): () => void
+    onSleep(listener: (sleeping: boolean) => void): () => void
+    resolveClose(quit: boolean): Promise<void>
   }
 }
 

@@ -11,7 +11,17 @@ runs:
     - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
         go-version-file: go.mod
-        cache: false
-    - name: Install NSIS
+        cache-dependency-path: |
+          go.mod
+          go.sum
+    - name: Verify or install NSIS 3.11
       shell: pwsh
-      run: choco install nsis --version 3.11 --yes --no-progress
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $nsis = Join-Path ${env:ProgramFiles(x86)} 'NSIS/makensis.exe'
+        if (!(Test-Path -LiteralPath $nsis) -or (& $nsis /VERSION) -ne 'v3.11') {
+          choco install nsis --version 3.11 --yes --no-progress --allow-downgrade
+          if ($LASTEXITCODE -ne 0) { throw 'NSIS installation failed' }
+        }
+        if ((& $nsis /VERSION) -ne 'v3.11') { throw 'Expected NSIS 3.11' }
+        Split-Path -Parent $nsis >> $env:GITHUB_PATH

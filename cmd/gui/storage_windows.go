@@ -36,7 +36,12 @@ func (b *Backend) loadDesktop() error {
 	if err = b.recoverProfiles(); err != nil {
 		return err
 	}
-	idx, err := configuration.ReadIndex(b.dir)
+	data, err := configuration.IndexBytes(b.dir)
+	if err != nil {
+		return err
+	}
+	b.indexRevision = configuration.ProfileRevision(data)
+	idx, err := configuration.DecodeIndex(data)
 	if err != nil {
 		return err
 	}
@@ -114,6 +119,29 @@ type profileUndo struct {
 
 const profilePending = "runtime/profiles.pending"
 
+// The desktop keeps the index in memory. Check the disk copy only on mutations.
+func (b *Backend) checkIndex() error {
+	if b.recoveryRequired {
+		return errors.New("configuration recovery required; restart Sing Man")
+	}
+	data, err := configuration.IndexBytes(b.dir)
+	if err != nil {
+		return err
+	}
+	if configuration.ProfileRevision(data) != b.indexRevision {
+		return errors.New("configuration index changed outside Sing Man; restart Sing Man")
+	}
+	return nil
+}
+
+func (b *Backend) writeIndex(idx configuration.ProfileIndex) error {
+	data, err := idx.Write(b.dir)
+	if err == nil {
+		b.indexRevision = configuration.ProfileRevision(data)
+	}
+	return err
+}
+
 func (b *Backend) recoverProfiles() error {
 	path := filepath.Join(b.dir, profilePending)
 	data, err := os.ReadFile(path)
@@ -130,7 +158,7 @@ func (b *Backend) recoverProfiles() error {
 	if err = configuration.WriteProfile(b.dir, undo.ID, undo.Raw); err != nil {
 		return err
 	}
-	if err = undo.Index.Save(b.dir); err != nil {
+	if err = b.writeIndex(undo.Index); err != nil {
 		return err
 	}
 	return os.Remove(path)
@@ -140,18 +168,21 @@ func (b *Backend) commitDesktop(before, next State, id string) error {
 	if before.Overrides != next.Overrides {
 		return b.saveDesktopSettings(next)
 	}
+	if err := b.checkIndex(); err != nil {
+		return err
+	}
 	prev, idx := before.index(), next.index()
 	if reflect.DeepEqual(prev, idx) {
 		return nil
 	}
 	// A command can change the contents of only its target document.
 	if id == "" {
-		return idx.Save(b.dir)
+		return b.writeIndex(idx)
 	}
 	old, beforeIndex := prev.Find(id)
 	current, afterIndex := idx.Find(id)
 	if beforeIndex >= 0 && afterIndex >= 0 && bytes.Equal(old.Raw, current.Raw) {
-		return idx.Save(b.dir)
+		return b.writeIndex(idx)
 	}
 	undo := profileUndo{Index: prev, ID: id, Raw: old.Raw}
 	disk, err := configuration.ReadProfile(b.dir, undo.ID)
@@ -165,13 +196,15 @@ func (b *Backend) commitDesktop(before, next State, id string) error {
 		return err
 	}
 	if err = configuration.WriteProfile(b.dir, undo.ID, current.Raw); err == nil {
-		err = idx.Save(b.dir)
+		err = b.writeIndex(idx)
 	}
 	if err == nil {
 		err = os.Remove(filepath.Join(b.dir, profilePending))
 	}
 	if err != nil {
-		return errors.Join(err, b.recoverProfiles())
+		rollback := b.recoverProfiles()
+		b.recoveryRequired = rollback != nil
+		return errors.Join(err, rollback)
 	}
 	return nil
 }

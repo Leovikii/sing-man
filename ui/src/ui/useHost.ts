@@ -3,6 +3,8 @@ import { profileFailure, emptySnapshot, HostError, type FrontendHost, type HostC
 
 export function useHost(client: FrontendHost) {
   const [snapshot, setSnapshot] = useState(emptySnapshot)
+  const [dashboardReady, setDashboardReady] = useState(!client.windowControls)
+  const sleeping = useRef(false)
   const [pending, setPending] = useState<HostCommand | null>(null)
   const [unavailable, setUnavailable] = useState(false)
   const [notice, setNotice] = useState<HostNotice | null>(null)
@@ -19,12 +21,13 @@ export function useHost(client: FrontendHost) {
     revision.current = next.revision ?? 0
     if (queued.current <= revision.current) queued.current = 0
     setSnapshot(next)
+    if (client.windowControls && !document.hidden && !sleeping.current) setDashboardReady(true)
     setUnavailable(false)
     retryAfter.current = 0
-  }, [])
+  }, [client])
 
   const refresh = useCallback(async (target = Infinity): Promise<void> => {
-    if (document.hidden || target <= revision.current) return
+    if (document.hidden || sleeping.current || target <= revision.current) return
     if (writing.current || reading.current) {
       queued.current = Math.max(queued.current, target)
       return
@@ -50,7 +53,7 @@ export function useHost(client: FrontendHost) {
 
   useEffect(() => {
     const tray = snapshot.trayNotice
-    if (!tray || document.hidden || !client.acknowledgeTrayNotice) return
+    if (!tray || document.hidden || sleeping.current || !client.acknowledgeTrayNotice) return
     if (tray.id > lastTray.current) {
       lastTray.current = tray.id
       setNoticeProfile(undefined)
@@ -72,7 +75,7 @@ export function useHost(client: FrontendHost) {
     let unsubscribe: (() => void) | undefined
     const arm = () => {
       window.clearTimeout(timer)
-      if (document.hidden) return
+      if (document.hidden || sleeping.current) return
       if (queued.current && !reading.current && !writing.current) {
         const next = queued.current
         queued.current = 0
@@ -87,7 +90,7 @@ export function useHost(client: FrontendHost) {
       }, delay)
     }
     const invalidate = (next = Infinity) => {
-      if (document.hidden || next <= revision.current) return
+      if (document.hidden || sleeping.current || next <= revision.current) return
       target = Math.max(target, next)
       if (batch !== undefined) return
       batch = window.setTimeout(() => {
@@ -105,21 +108,31 @@ export function useHost(client: FrontendHost) {
       batch = undefined
       target = queued.current = 0
     }
-    const visible = (event?: Event) => {
+    const visible = (event?: Event | boolean) => {
+      if (typeof event === 'boolean') sleeping.current = event
       stop()
-      if (document.hidden) return
+      if (document.hidden || sleeping.current) {
+        if (client.windowControls) {
+          setDashboardReady(false)
+          reading.current?.abort()
+          reading.current = null
+        }
+        return
+      }
       unsubscribe = client.subscribe?.(invalidate, arm)
-      if (event) {
+      if (event !== undefined) {
         client.refreshPreferences?.()
         invalidate()
       } else void refresh()
     }
     const online = () => { void refresh() }
     schedule.current = arm
+    const stopSleep = client.windowControls?.onSleep(visible)
     visible()
     document.addEventListener('visibilitychange', visible)
     window.addEventListener('online', online)
     return () => {
+      stopSleep?.()
       schedule.current = undefined
       stop()
       document.removeEventListener('visibilitychange', visible)
@@ -182,6 +195,6 @@ export function useHost(client: FrontendHost) {
     setNotice(value)
   }, [])
 
-  return { snapshot, status: unavailable ? 'unavailable' as const : snapshot.status, pending, notice, noticeProfile,
+  return { snapshot, dashboardReady, status: unavailable ? 'unavailable' as const : snapshot.status, pending, notice, noticeProfile,
     setNotice: reportNotice, execute }
 }

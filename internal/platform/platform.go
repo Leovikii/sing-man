@@ -267,14 +267,8 @@ func Read(ctx context.Context) (core Core, err error) {
 	if err != nil {
 		return core, err
 	}
-	if _, err = os.Stat(Binary); errors.Is(err, os.ErrNotExist) {
-		return core, nil
-	}
-	if err != nil {
-		return core, err
-	}
-	core.Version, err = Version(ctx, Binary)
-	if err != nil {
+	core.Version, err = openwrt.InstalledVersion(ctx)
+	if err != nil || core.Version == "" {
 		return core, err
 	}
 	core.PID = pid

@@ -452,7 +452,7 @@ func (web *Web) forward(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer reply.Body.Close()
-	if (r.Method == http.MethodPost || r.Method == http.MethodPut) && reply.StatusCode < 300 && reply.Header.Get("X-Sing-Man-Background") == "" {
+	if (r.Method == http.MethodPost || r.Method == http.MethodPut) && reply.StatusCode < 300 && reply.Header.Get("X-Sing-Man-Renew") == "1" {
 		renewSession(w, site, id, expires)
 	}
 	w.Header().Set("Content-Type", reply.Header.Get("Content-Type"))

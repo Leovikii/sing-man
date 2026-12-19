@@ -1,7 +1,19 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import test, { after, beforeEach, mock } from 'node:test'
 import { profileFailure } from '../src/ui/host.ts'
 import { createMockHost } from '../src/preview/mockHost.ts'
+
+// Advance preview delays after the caller has had a chance to abort.
+mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() })
+after(() => mock.timers.reset())
+const schedule = setTimeout
+beforeEach(t => {
+  t.mock.method(globalThis, 'setTimeout', (callback, ms, ...args) => {
+    const timer = schedule(callback, ms, ...args)
+    queueMicrotask(() => mock.timers.tick(ms))
+    return timer
+  })
+})
 
 const signal = new AbortController().signal
 

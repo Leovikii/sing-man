@@ -146,7 +146,7 @@ func releaseRead(ctx context.Context, client *http.Client, address string, limit
 		return err
 	}
 	defer response.Body.Close()
-	if response.StatusCode == http.StatusNotFound && (address == releaseAPI+"/latest" || address == configuration.ReleaseURL(releaseAPI+"/latest", true)) {
+	if response.StatusCode == http.StatusNotFound && address == releaseAPI+"/latest" {
 		return errors.New(NoStableRelease)
 	}
 	if response.StatusCode != http.StatusOK {
@@ -208,7 +208,7 @@ func selectRelease(releases []releaseCandidate, preview bool) releaseCandidate {
 	return best
 }
 
-func releaseBase(ctx context.Context, client *http.Client, expected string, source *string, preview, accelerate bool) (string, string, error) {
+func releaseBase(ctx context.Context, client *http.Client, expected string, source *string, preview bool) (string, string, error) {
 	if source != nil {
 		if !validUpdateSource(*source) {
 			return "", "", errors.New("invalid release source")
@@ -225,7 +225,7 @@ func releaseBase(ctx context.Context, client *http.Client, expected string, sour
 	var data strings.Builder
 	lookup, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
-	if err := releaseRead(lookup, client, configuration.ReleaseURL(endpoint, accelerate), 2<<20, &data); err != nil {
+	if err := releaseRead(lookup, client, endpoint, 2<<20, &data); err != nil {
 		return "", "", err
 	}
 	var releases []releaseCandidate
@@ -266,8 +266,11 @@ func Fetch(ctx context.Context, target Target, current, expected, directory stri
 		return Release{}, err
 	}
 	defer client.CloseIdleConnections()
-	accelerate := target.Accelerate && target.Source == nil && len(target.ExtraCA) == 0
-	base, notes, err := releaseBase(ctx, client, expected, target.Source, target.Preview, accelerate)
+	return fetch(ctx, client, target, current, expected, directory)
+}
+
+func fetch(ctx context.Context, client *http.Client, target Target, current, expected, directory string) (Release, error) {
+	base, notes, err := releaseBase(ctx, client, expected, target.Source, target.Preview)
 	if err != nil {
 		return Release{}, err
 	}
@@ -278,8 +281,8 @@ func Fetch(ctx context.Context, target Target, current, expected, directory stri
 	if target.Source == nil {
 		path := strings.TrimPrefix(base, releaseRepository)
 		tag = strings.TrimSuffix(path, "/")
-		metadata = configuration.ReleaseURL(releaseMetadata+path, accelerate)
-		base = configuration.ReleaseURL(base, accelerate)
+		metadata = releaseMetadata + path
+		base = configuration.ReleaseURL(base, target.Accelerate && len(target.ExtraCA) == 0)
 	}
 	if err := releaseDownload(ctx, client, metadata+asset, name, 4096, nil); err != nil {
 		return Release{}, err

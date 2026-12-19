@@ -37,70 +37,80 @@ jobs:
             bash .github/scripts/test-release-draft.sh fresh
             bash .github/scripts/test-release-draft.sh
           fi
-          changed() { ! git diff --quiet "$BASE" HEAD -- "$@"; }
-          shared=false
-          if changed .github .gitattributes VERSION LICENSE package.json pnpm-lock.yaml pnpm-workspace.yaml ui; then
-            shared=true
-          fi
-          for scope in windows server shell; do
-            run=false
-            case "$scope" in
-              windows) if "$shared" || changed cmd/gui cmd/winservice cmd/cli/packaging go.mod go.sum internal/apprelease internal/configuration internal/corefetch internal/dashboard internal/downloadprogress internal/winservice; then run=true; fi ;;
-              server)  if "$shared" || changed cmd/cli cmd/sign internal go.mod go.sum shell; then run=true; fi ;;
-              shell)   if "$shared" || changed shell cmd/cli/packaging internal/apprelease; then run=true; fi ;;
-            esac
-            echo "$scope=$run" >> "$GITHUB_OUTPUT"
-          done
+          bash .github/scripts/test-scope.sh
+          node .github/scripts/checks.mjs scope "$BASE"
+
+  browser:
+    needs: changes
+    if: needs.changes.outputs.windows == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/browser-tests
 
   windows-tests:
     needs: changes
     if: needs.changes.outputs.windows == 'true'
     runs-on: windows-2025
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/windows-tools
-      - name: Build and test the Windows installer and shared frontend
+      - name: Build Windows installers
+        run: ./cmd/gui/build.ps1 -BuildCleanupTest
+      - name: Run Windows Go tests
+        run: pnpm test:windows
+      - name: Verify installation, upgrade and cleanup
         env:
           GH_TOKEN: ${{ github.token }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          ./cmd/gui/build.ps1 -BuildCleanupTest
-          go test ./ui ./cmd/gui ./cmd/winservice ./internal/apprelease ./internal/configuration ./internal/corefetch ./internal/dashboard ./internal/downloadprogress ./internal/winservice
           $version = (Get-Content -Raw -LiteralPath VERSION).Trim()
           $installer = "output/windows/sing-man-windows-x64-$version-setup.exe"
           ./.github/scripts/check-windows-install.ps1 $installer -TestRegisteredUpgrade
           $cleanupTest = @{ Installer = $installer; CleanupTestInstaller = 'output/windows-build/locked-backups.exe' }
           git fetch --no-tags --depth=1 origin $env:BASE_SHA
           $baseVersion = (git show "${env:BASE_SHA}:VERSION").Trim()
-          if ($version -ne '0.1.0-rc.2' -and $baseVersion -ne $version) {
+          if ($baseVersion -ne $version) {
             $name = "sing-man-windows-x64-$baseVersion-setup.exe"
             $tag = "v$baseVersion"
-            $release = gh release view $tag --json assets | ConvertFrom-Json
-            $baseline = $release.assets | Where-Object name -eq $name
-            if ($baseline.digest -notmatch '^sha256:([a-f0-9]{64})$') {
-              throw "Missing verified Windows upgrade baseline for $tag."
-            }
-            $digest = $Matches[1]
-            gh release download $tag --pattern $name --dir $env:RUNNER_TEMP
-            $previous = Join-Path $env:RUNNER_TEMP $name
-            if ((Get-FileHash -LiteralPath $previous -Algorithm SHA256).Hash -ne $digest) {
-              throw "Windows upgrade baseline digest mismatch for $tag."
+            if ($baseVersion -eq '0.1.0-rc.2') {
+              # The withdrawn baseline is never downloaded or republished.
+              $baseline = Join-Path $env:RUNNER_TEMP 'withdrawn'
+              New-Item -ItemType Directory -Path $baseline | Out-Null
+              git archive --format=tar -o "$baseline/source.tar" $env:BASE_SHA
+              tar -xf "$baseline/source.tar" -C $baseline
+              Push-Location $baseline
+              try {
+                pnpm install --frozen-lockfile --ignore-scripts
+                ./cmd/gui/build.ps1
+              } finally { Pop-Location }
+              $previous = Join-Path $baseline "output/windows/$name"
+            } else {
+              $release = gh release view $tag --json assets | ConvertFrom-Json
+              $baseline = $release.assets | Where-Object name -eq $name
+              if ($baseline.digest -notmatch '^sha256:([a-f0-9]{64})$') {
+                throw "Missing verified Windows upgrade baseline for $tag."
+              }
+              $digest = $Matches[1]
+              gh release download $tag --pattern $name --dir $env:RUNNER_TEMP
+              $previous = Join-Path $env:RUNNER_TEMP $name
+              if ((Get-FileHash -LiteralPath $previous -Algorithm SHA256).Hash -ne $digest) {
+                throw 'Windows upgrade baseline digest mismatch.'
+              }
             }
             ./.github/scripts/check-windows-install.ps1 $previous -UpgradeInstaller $installer -TestRegisteredUpgrade
             $cleanupTest.Installer = $previous
             $cleanupTest.UpgradeInstaller = $installer
           }
           ./.github/scripts/check-windows-install.ps1 @cleanupTest -TestRegisteredUpgrade
-          pnpm test
-          pnpm --filter sing-ui build
-          pnpm build:webui
-          $tools = Join-Path $env:RUNNER_TEMP 'browser-tests'
-          npm.cmd install --prefix $tools --no-audit --no-fund --ignore-scripts --no-package-lock playwright-core@1.66.0
-          node cmd/cli/tests/toolbar.cjs (Join-Path $tools 'node_modules/playwright-core')
+      - uses: ./.github/actions/host-tests
 
   server:
     needs: changes
@@ -114,11 +124,9 @@ jobs:
       - uses: ./.github/actions/server-tools
       - name: Build server packages
         run: bash cmd/cli/build.sh output/server "$OPENWRT_SDK"
-      - name: Check server code and installers
-        run: |
-          go test ./...
-          go test -race ./...
-          go vet ./...
+      - name: Run Go tests, race detector and vet
+        run: pnpm test:linux
+      - uses: ./.github/actions/host-tests
       - name: Exercise package signing and inspect packages
         run: |
           set -euo pipefail
@@ -157,7 +165,7 @@ jobs:
         run: |
           bash shell/build.sh output/shell-lint
           cmp output/shell-lint/install-sing-man.sh shell/downloads/install-sing-man.sh
-          shellcheck -S warning output/shell-lint/install-sing-man.sh shell/build.sh cmd/cli/build.sh shell/tests/*.sh
+          shellcheck -S warning output/shell-lint/install-sing-man.sh shell/build.sh cmd/cli/build.sh .github/scripts/check-openwrt.sh .github/scripts/test-scope.sh shell/tests/*.sh
 
   shell-compatibility:
     needs: changes
@@ -187,12 +195,13 @@ jobs:
   main-gate:
     name: Main branch gate
     if: always()
-    needs: [changes, windows-tests, server, shell, shell-compatibility]
+    needs: [changes, windows-tests, browser, server, shell, shell-compatibility]
     runs-on: ubuntu-24.04
     steps:
       - name: Require all selected checks
         env:
           CHANGES: ${{ needs.changes.result }}
+          BROWSER: ${{ needs.browser.result }}
           WINDOWS_TESTS: ${{ needs.windows-tests.result }}
           SERVER: ${{ needs.server.result }}
           SHELL: ${{ needs.shell.result }}
@@ -211,6 +220,7 @@ jobs:
           }
           [[ "$CHANGES" == success ]]
           check "$EXPECT_WINDOWS" "$WINDOWS_TESTS"
+          check "$EXPECT_WINDOWS" "$BROWSER"
           check "$EXPECT_SERVER" "$SERVER"
           check "$EXPECT_SHELL" "$SHELL"
           check "$EXPECT_SHELL" "$COMPATIBILITY"

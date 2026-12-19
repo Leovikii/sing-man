@@ -82,7 +82,6 @@ func Validate(options Options) error {
 func (client *Client) Close() { client.http.CloseIdleConnections() }
 
 func (client *Client) open(ctx context.Context, address string) (*http.Response, error) {
-	address = configuration.ReleaseURL(address, client.options.Accelerate)
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil || request.URL.Hostname() == "" {
 		return nil, errors.New("invalid release request")
@@ -221,7 +220,7 @@ func (client *Client) Download(ctx context.Context, asset Asset, path string, pr
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	response, err := client.open(ctx, asset.link)
+	response, err := client.open(ctx, configuration.ReleaseURL(asset.link, client.options.Accelerate))
 	if err != nil {
 		return fmt.Errorf("download sing-box package: %w", err)
 	}

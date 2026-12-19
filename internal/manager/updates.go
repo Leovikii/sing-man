@@ -258,7 +258,7 @@ func (m Manager) checkUpdate(ctx context.Context, target string, background bool
 		return errors.New("unsupported update target")
 	}
 	previous := readUpdate(target)
-	accelerate, preview := previous.Accelerate, previous.Preview
+	preview := previous.Preview
 	if previous.State == "updating" {
 		return nil
 	}
@@ -286,7 +286,7 @@ func (m Manager) checkUpdate(ctx context.Context, target string, background bool
 				return errors.New("installed sing-box version could not be verified")
 			}
 			var release corefetch.Asset
-			release, err = coreLatest(ctx, accelerate, preview)
+			release, err = coreLatest(ctx, preview)
 			version, notes, current = release.Version, release.Notes, core.Version
 		}
 	default:
@@ -301,12 +301,17 @@ func (m Manager) checkUpdate(ctx context.Context, target string, background bool
 		return lockErr
 	}
 	defer lock.Close()
-	if CheckMaintenance() != nil || readUpdate(target) != previous {
+	if err := CheckMaintenance(); err != nil {
+		return errBusy
+	}
+	latest := readUpdate(target)
+	previous.Accelerate = latest.Accelerate
+	if latest != previous {
 		return errBusy
 	}
 	if err != nil {
 		if target == "core" {
-			return setUpdate("core", updateState{State: "checkError", Error: err.Error(), Accelerate: accelerate, Preview: preview})
+			return setUpdate("core", updateState{State: "checkError", Error: err.Error(), Accelerate: previous.Accelerate, Preview: preview})
 		}
 		previous.State, previous.Error = "checkError", err.Error()
 		return setUpdate(target, previous)
@@ -316,12 +321,12 @@ func (m Manager) checkUpdate(ctx context.Context, target string, background bool
 		if current != "" && corefetch.Compare(version, current) <= 0 {
 			availability = "latest"
 		}
-		return setUpdate("core", updateState{State: availability, Version: version, Notes: notes, Accelerate: accelerate, Preview: preview})
+		return setUpdate("core", updateState{State: availability, Version: version, Notes: notes, Accelerate: previous.Accelerate, Preview: preview})
 	}
 	if current != "" && apprelease.Compare(version, current) <= 0 {
 		availability = "latest"
 	}
-	return setUpdate(target, updateState{State: availability, Version: version, Notes: notes, Preview: preview, Accelerate: accelerate, CheckedAt: time.Now().Unix()})
+	return setUpdate(target, updateState{State: availability, Version: version, Notes: notes, Preview: preview, Accelerate: previous.Accelerate, CheckedAt: time.Now().Unix()})
 }
 
 func RequestAppUpdate(current, version string) error {
@@ -368,7 +373,7 @@ func UpdateExistingCore(ctx context.Context) error {
 		return err
 	}
 	options := readUpdate("core")
-	release, lookupErr := coreLatest(ctx, options.Accelerate, options.Preview)
+	release, lookupErr := coreLatest(ctx, options.Preview)
 
 	lock, err := Lock()
 	if err != nil {
@@ -379,7 +384,7 @@ func UpdateExistingCore(ctx context.Context) error {
 		return err
 	}
 	next := readUpdate("core")
-	if next.Accelerate != options.Accelerate || next.Preview != options.Preview {
+	if next.Preview != options.Preview {
 		return nil
 	}
 	if lookupErr != nil {
@@ -516,17 +521,11 @@ func RunUpdate(ctx context.Context, target, id, appVersion string) error {
 		if err == nil {
 			if !canInstallCore(core) {
 				err = errors.New("installed sing-box version could not be verified")
-			} else if core.Version != "" && job.Version == "" {
-				var release corefetch.Asset
-				release, err = coreLatest(ctx, job.Accelerate, job.Preview)
-				job.Version = release.Version
-			}
-			if err == nil {
-				if core.Version != "" && corefetch.Compare(job.Version, core.Version) <= 0 {
-					job.State = "latest"
+			} else {
+				err = installCorePackage(ctx, core, &job)
+				if err == nil && job.State == "latest" {
 					return setUpdate(target, job)
 				}
-				err = installCorePackage(ctx, job.Version, job.Accelerate, job.Preview, &job)
 			}
 		}
 	} else if target == "remove-core" {

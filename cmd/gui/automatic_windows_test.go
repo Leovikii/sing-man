@@ -104,6 +104,31 @@ func TestSmartRetryBound(t *testing.T) {
 	}
 }
 
+func TestDashboardRequiresVisibleAwakeWindow(t *testing.T) {
+	b, err := newBackend(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.cancel()
+	b.setDashboardVisible(true)
+	if !b.dashboardActive() {
+		t.Fatal("visible window should probe")
+	}
+	b.suspendAutomaticConnection()
+	if b.dashboardActive() {
+		t.Fatal("asleep")
+	}
+	b.setDashboardVisible(false)
+	b.resumeAutomaticConnection()
+	if b.dashboardActive() {
+		t.Fatal("resume in tray")
+	}
+	b.setDashboardVisible(true)
+	if !b.dashboardActive() {
+		t.Fatal("restore")
+	}
+}
+
 func TestDuplicateWakeCoalesces(t *testing.T) {
 	b, err := newBackend(t.TempDir())
 	if err != nil {

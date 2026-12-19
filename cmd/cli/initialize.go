@@ -22,7 +22,7 @@ import (
 
 func initialize(args []string) error {
 	options := commandFlags("init")
-	web := options.Bool("webui", !platform.Debian(), "enable the management WebUI")
+	web := options.Bool("webui", false, "enable the management WebUI")
 	names := options.String("names", "", "allowed management host names")
 	bind := options.String("bind", "", "WebUI management IP and HTTP port (default "+server.DefaultBind+")")
 	customPassword := options.Bool("password-stdin", false, "read the initial WebUI password from standard input")

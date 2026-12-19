@@ -35,6 +35,9 @@ func SaveCLIMode(mode CLIMode) error {
 }
 
 func SavePreferences(prefs Preferences) error {
+	if !prefs.Valid() {
+		return os.ErrInvalid
+	}
 	cfg, err := configuration.ReadSettings(SettingsPath)
 	if err != nil {
 		return err

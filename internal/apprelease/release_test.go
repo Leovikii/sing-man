@@ -1,6 +1,7 @@
 package apprelease
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -8,6 +9,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,8 +17,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-
-	"github.com/Leovikii/sing-man/internal/configuration"
 )
 
 type missingRelease struct{}
@@ -29,7 +29,6 @@ func TestMissingStableRelease(t *testing.T) {
 	client := &http.Client{Transport: missingRelease{}}
 	for _, test := range []struct{ url, want string }{
 		{releaseAPI + "/latest", NoStableRelease},
-		{configuration.ReleaseURL(releaseAPI+"/latest", true), NoStableRelease},
 		{releaseAPI + "?per_page=20", "release download returned HTTP 404"},
 		{releaseRepository + "v0.1.0/package.deb", "release download returned HTTP 404"},
 	} {
@@ -73,6 +72,10 @@ func TestReleaseOrdering(t *testing.T) {
 	}
 }
 
+type releaseTransport func(*http.Request) (*http.Response, error)
+
+func (f releaseTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
 func TestFetchAndDownloadWindowsInstaller(t *testing.T) {
 	pub, private, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -108,6 +111,35 @@ func TestFetchAndDownloadWindowsInstaller(t *testing.T) {
 	root := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
 	target := Target{Arch: "x64", BaseAsset: base, Extension: "-setup.exe", PublicKey: publicPEM(t, pub), ExtraCA: root, Source: &server.URL, Accelerate: true}
 	dir := t.TempDir()
+	t.Run("public preview", func(t *testing.T) {
+		public := target
+		public.Source, public.ExtraCA, public.Preview = nil, nil, true
+		metadata := releaseMetadata + "v" + version + "/" + base + ".manifest"
+		requests := []struct {
+			url  string
+			body []byte
+		}{
+			{releaseAPI + "?per_page=20", []byte(`[{"tag_name":"v` + version + `","prerelease":true}]`)},
+			{metadata, manifest},
+			{metadata + ".ed25519", ed25519.Sign(private, manifest)},
+			{"https://gh-proxy.org/" + releaseRepository + "v" + version + "/" + asset, packageData},
+		}
+		client := &http.Client{Transport: releaseTransport(func(req *http.Request) (*http.Response, error) {
+			if len(requests) == 0 || req.URL.String() != requests[0].url {
+				t.Fatal(req.URL)
+			}
+			body := requests[0].body
+			requests = requests[1:]
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body)), ContentLength: int64(len(body))}, nil
+		})}
+		installer, err := fetch(t.Context(), client, public, "", "", t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := installer.Download(t.Context(), filepath.Join(t.TempDir(), asset), nil); err != nil || len(requests) != 0 {
+			t.Fatal(err, len(requests))
+		}
+	})
 	if _, err := Fetch(t.Context(), target, "0.1.0-alpha.7", version, dir); err == nil || !strings.Contains(err.Error(), "prerelease") {
 		t.Fatalf("stable channel accepted a signed prerelease: %v", err)
 	}

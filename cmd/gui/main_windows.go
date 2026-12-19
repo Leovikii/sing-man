@@ -53,6 +53,16 @@ func trayModeIcon(mode string) []byte {
 	}
 }
 
+func displayLanguage(language string) string {
+	if language == "system" {
+		languages, _ := windows.GetUserPreferredUILanguages(windows.MUI_LANGUAGE_NAME)
+		if len(languages) > 0 {
+			language = languages[0]
+		}
+	}
+	return strings.ToLower(language)
+}
+
 var version = "dev"
 var browserTestArg string
 
@@ -201,10 +211,6 @@ func main() {
 			if quitting.Load() {
 				return
 			}
-			if backend.windowClosing.Load() {
-				backend.reopenWindow = true
-				return
-			}
 			if creatingWindow {
 				return
 			}
@@ -224,14 +230,14 @@ func main() {
 			})
 			backend.window.Store(window)
 			window.RegisterHook(events.Common.WindowClosing, func(event *application.WindowEvent) {
-				if !quitting.Load() && !backend.windowClosing.Load() && backend.window.Load() == window {
+				if !quitting.Load() {
 					event.Cancel()
 					app.Event.Emit("sing-man:window-close-request")
 				}
 			})
 			var ready atomic.Bool
 			rememberBounds := func(*application.WindowEvent) {
-				if ready.Load() && backend.window.Load() == window && !quitting.Load() {
+				if ready.Load() && !quitting.Load() {
 					backend.rememberWindowBounds(window)
 				}
 			}
@@ -245,18 +251,14 @@ func main() {
 				{events.Windows.WindowHide, false}, {events.Windows.WindowShow, true},
 			} {
 				window.OnWindowEvent(change.event, func(*application.WindowEvent) {
-					if backend.window.Load() == window {
-						backend.setDashboardVisible(change.visible)
-					}
+					backend.setDashboardVisible(change.visible)
 				})
 			}
 			window.OnWindowEvent(events.Common.WindowRuntimeReady, func(event *application.WindowEvent) {
-				if backend.window.Load() == window {
-					backend.setDashboardVisible(!window.IsMinimised())
-					backend.restoreWindowPlacement(window)
-					ready.Store(true)
-					rememberBounds(event)
-				}
+				backend.setDashboardVisible(!window.IsMinimised())
+				backend.restoreWindowPlacement(window)
+				ready.Store(true)
+				rememberBounds(event)
 			})
 		})
 	}
@@ -292,13 +294,38 @@ func main() {
 	start := menu.Add("Start").OnClick(trayAction("start"))
 	stop := menu.Add("Stop").OnClick(trayAction("stop"))
 	restart := menu.Add("Restart").OnClick(trayAction("restart"))
+	var confirming atomic.Bool
 	requestExit := func() {
-		if backend.window.Load() == nil || backend.windowClosing.Load() {
+		if quitting.Load() || confirming.Load() {
+			return
+		}
+		if backend.window.Load() == nil {
 			backend.quit()
 			return
 		}
-		show()
-		app.Event.Emit("sing-man:quit-request")
+		id := backend.quitSequence.Add(1)
+		if !backend.pendingQuit.CompareAndSwap(0, id) {
+			return
+		}
+		time.AfterFunc(3*time.Second, func() {
+			if !confirming.CompareAndSwap(false, true) {
+				return
+			}
+			defer confirming.Store(false)
+			if !backend.pendingQuit.CompareAndSwap(id, 0) || quitting.Load() {
+				return
+			}
+			message := "The window is not responding. Quit and discard unsaved changes?"
+			if strings.HasPrefix(displayLanguage(backend.Preferences().Language), "zh") {
+				message = "窗口无响应。要放弃未保存的更改并退出吗？"
+			}
+			body, _ := windows.UTF16PtrFromString(message)
+			title, _ := windows.UTF16PtrFromString("Sing Man")
+			if answer, _ := windows.MessageBox(0, body, title, windows.MB_YESNO|windows.MB_DEFBUTTON2|windows.MB_ICONWARNING|windows.MB_SETFOREGROUND); answer == 6 /* IDYES */ {
+				backend.quit()
+			}
+		})
+		app.Event.Emit("sing-man:quit-request", id)
 	}
 	exit := menu.Add("Exit").OnClick(func(*application.Context) { requestExit() })
 	tray.SetMenu(menu)
@@ -317,14 +344,9 @@ func main() {
 		}
 		language := backend.prefs.Language
 		backend.mu.Unlock()
-		if language == "system" {
-			languages, _ := windows.GetUserPreferredUILanguages(windows.MUI_LANGUAGE_NAME)
-			if len(languages) > 0 {
-				language = languages[0]
-			}
-		}
+		language = displayLanguage(language)
 		translate := func(en, zh string) string {
-			if strings.HasPrefix(strings.ToLower(language), "zh") {
+			if strings.HasPrefix(language, "zh") {
 				return zh
 			}
 			return en

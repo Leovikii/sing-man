@@ -109,7 +109,8 @@ try {
             throw [ComponentModel.Win32Exception]::new()
         }
     }
-    if (![WindowsIconResource]::UpdateResource($handle, [IntPtr]14, [IntPtr]1, 0, $group, $group.Length)) {
+    # Wails loads the window icon from group 3.
+    if (![WindowsIconResource]::UpdateResource($handle, [IntPtr]14, [IntPtr]3, 0, $group, $group.Length)) {
         throw [ComponentModel.Win32Exception]::new()
     }
     if (![WindowsIconResource]::UpdateResource($handle, [IntPtr]16, [IntPtr]1, 1033, $versionInfo, $versionInfo.Length) -or

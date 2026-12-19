@@ -12,7 +12,11 @@ The installer requires OpenSSL 3 and verifies the signed release manifest. An un
 
 The installer allows reinstalling the same version and rejects older versions, including signed local packages. Sing Man automatically rolls back interrupted transactions when it next acquires the device lock. Disabling the WebUI preserves externally modified sing-box configuration files.
 
-The installation script invokes `sing-man` in an interactive terminal and `sing-man init` otherwise. After installing a package manually, run `sing-man` to initialize it. The first-run default enables the WebUI on OpenWrt and disables it on Debian. The TUI opens on **Kernel**. The WebUI switch takes effect immediately.
+The installation script invokes `sing-man` in an interactive terminal and `sing-man init` otherwise. After installing a package manually, run `sing-man` to initialize it. The WebUI is off by default on both platforms. Enable it in the TUI or run `sing-man webui enable`. The TUI opens on **Kernel**. The WebUI switch takes effect immediately.
+
+### Upgrading a withdrawn build
+
+The built-in updater requires a signed rollback package for the installed version. If that release was withdrawn, back up `/etc/sing-man` and the active sing-box configuration. Use the verified installer with `sh install-sing-man.sh install --preview` once a newer preview is published. For offline installation, supply the new package, manifest and signature with `--file`, `--manifest` and `--signature`. Check the installed version and service state before reconnecting. Keep the backup until verified.
 
 ## WebUI management
 

@@ -131,6 +131,7 @@ const chinese: Readonly<Record<string, string>> = {
   "Loading dashboard…": "正在加载面板…",
   "Loading Sing Man…": "正在加载 Sing Man…",
   "Restart and retry": "重启并重试",
+  "Waiting for installer": "等待安装结果",
   "Waiting for dashboard": "等待面板就绪",
   "Could not reach dashboard": "连接面板失败",
   "Dashboard timed out": "面板就绪超时",
