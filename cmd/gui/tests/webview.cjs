@@ -24,13 +24,13 @@ async function until(test) {
 }
 
 async function run(check, reopen = false) {
-  assert.equal(await live(), false)
   const child = spawn(exe, [], { env })
   let browser
   try {
     await until(live)
     browser = await chromium.connectOverCDP(url)
-    const page = browser.contexts()[0].pages()[0]
+    const context = browser.contexts()[0]
+    const page = context.pages()[0] ?? await context.waitForEvent('page', { timeout: 10000 })
     page.setDefaultTimeout(6000)
     const errors = []
     page.on('pageerror', error => errors.push(error.message))
@@ -59,6 +59,7 @@ async function run(check, reopen = false) {
     await browser?.close()
     if (child.exitCode === null) child.kill()
   }
+  await until(async () => !(await live()))
 }
 
 async function main() {
