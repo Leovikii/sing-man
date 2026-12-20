@@ -27,6 +27,7 @@ import (
 )
 
 type updateState struct {
+	download   *download
 	ID         string `json:"id,omitempty"`
 	State      string `json:"state"`
 	Version    string `json:"version,omitempty"`
@@ -366,42 +367,6 @@ func ReadUpdateProgress(target string) UpdateProgress {
 	return UpdateProgress{ID: job.ID, State: job.State, Version: job.Version, Error: job.Error, Percent: job.Progress}
 }
 
-// UpdateExistingCore checks for a newer package at first initialization.
-func UpdateExistingCore(ctx context.Context) error {
-	core, err := platform.Read(ctx)
-	if err != nil || core.Version == "" {
-		return err
-	}
-	options := readUpdate("core")
-	release, lookupErr := coreLatest(ctx, options.Preview)
-
-	lock, err := Lock()
-	if err != nil {
-		return err
-	}
-	defer lock.Close()
-	if err := CheckMaintenance(); err != nil {
-		return err
-	}
-	next := readUpdate("core")
-	if next.Preview != options.Preview {
-		return nil
-	}
-	if lookupErr != nil {
-		next.State, next.Error = "checkError", lookupErr.Error()
-		return setUpdate("core", next)
-	}
-	core, err = platform.Read(ctx)
-	if err != nil || core.Version == "" {
-		return err
-	}
-	if corefetch.Compare(release.Version, core.Version) <= 0 {
-		next.State, next.Version, next.Error = "latest", core.Version, ""
-		return setUpdate("core", next)
-	}
-	return startUpdate("core", release.Version)
-}
-
 func startUpdate(target, version string) error {
 	if !oneOf(target, "app", "core") {
 		return errors.New("unsupported update target")
@@ -509,10 +474,16 @@ func RunUpdate(ctx context.Context, target, id, appVersion string) error {
 	if job.ID != id || job.State != "updating" {
 		return errors.New("unknown update job")
 	}
+	requested := job.Version
 	if target != "remove-core" {
 		defer os.Remove(progressPath(target))
-		if job.Progress < 100 {
-			job.Progress = 0
+		job.Progress = 0
+		var cancel context.CancelCauseFunc
+		ctx, cancel = context.WithCancelCause(ctx)
+		defer cancel(nil)
+		if err = job.listen(cancel); err != nil {
+			job.State, job.Error = "installError", err.Error()
+			return errors.Join(err, setUpdate(target, job))
 		}
 	}
 	if target == "core" {
@@ -523,9 +494,6 @@ func RunUpdate(ctx context.Context, target, id, appVersion string) error {
 				err = errors.New("installed sing-box version could not be verified")
 			} else {
 				err = installCorePackage(ctx, core, &job)
-				if err == nil && job.State == "latest" {
-					return setUpdate(target, job)
-				}
 			}
 		}
 	} else if target == "remove-core" {
@@ -533,11 +501,19 @@ func RunUpdate(ctx context.Context, target, id, appVersion string) error {
 		defer cancel()
 		err = uninstallCoreLocked(ctx, job.Accelerate)
 	} else {
-		job.Version, err = installApp(ctx, appVersion, job)
+		err = installApp(ctx, appVersion, &job)
+	}
+	job.stopListening()
+	if errors.Is(context.Cause(ctx), errDownloadCanceled) {
+		job.State, job.Error, job.Progress, job.Version = "idle", "", 0, requested
+		if requested != "" {
+			job.State = "available"
+		}
+		return setUpdate(target, job)
 	}
 	if err != nil {
 		job.State, job.Error, job.Progress = "installError", err.Error(), 0
-	} else {
+	} else if job.State != "latest" {
 		job.State, job.Progress = "success", 100
 	}
 	return errors.Join(err, setUpdate(target, job))

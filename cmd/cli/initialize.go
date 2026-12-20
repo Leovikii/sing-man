@@ -61,7 +61,6 @@ func initialize(args []string) error {
 		credentials = &server.Credentials{Username: *username, Password: value}
 	}
 	ctx := context.Background()
-	first := !initialized()
 	var extra []string
 	if *names != "" {
 		if !*web {
@@ -69,24 +68,12 @@ func initialize(args []string) error {
 		}
 		extra = strings.Split(*names, ",")
 	}
-	if err := configureWebUITo(ctx, *web, *bind, credentials, os.Stdout, extra...); err != nil {
-		return err
-	}
-	if first {
-		checkExistingCore(ctx)
-	}
-	return nil
+	return configureWebUITo(ctx, *web, *bind, credentials, os.Stdout, extra...)
 }
 
 func initialized() bool {
 	_, err := manager.ReadCLIMode()
 	return err == nil
-}
-
-func checkExistingCore(ctx context.Context) {
-	if err := manager.UpdateExistingCore(ctx); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-	}
 }
 
 func configureWebUI(ctx context.Context, enabled bool, bind string, credentials *server.Credentials) error {

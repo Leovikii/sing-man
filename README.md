@@ -20,7 +20,7 @@ If GitHub is slow, download the script from the CDN.
 wget -O install-sing-man.sh https://cdn.jsdelivr.net/gh/Leovikii/sing-man@main/shell/downloads/install-sing-man.sh && sh install-sing-man.sh
 ```
 
-Choose **Install** for the latest stable release or **Install preview** for the newest eligible stable or preview version. Downloads connect directly to GitHub by default. In scripts, use `install --preview` to include preview versions and `--accelerate` to enable acceleration.
+Choose **Install** for the latest stable release or **Install preview** for the newest eligible stable or preview version. Public package downloads use gh-proxy by default. Use `install --preview` to include preview versions or `--direct` to bypass acceleration. Install sing-box separately from the TUI, WebUI or `sing-man core install`.
 
 Run `sing-man` to open the terminal UI. Use `sing-man -h` for the new `app`, `core`, `webui`, `config` and `override` commands.
 

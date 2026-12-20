@@ -379,12 +379,6 @@ func installCorePackage(ctx context.Context, core platform.Core, job *updateStat
 	if job.State == "latest" {
 		return nil
 	}
-	if job.ID != "" {
-		job.Progress = 100
-		if err := setUpdate("core", *job); err != nil {
-			return err
-		}
-	}
 	extraction := filepath.Join(directory, "extracted")
 	executable, err := coreBinary(ctx, candidate, extraction)
 	if err != nil {
@@ -437,6 +431,9 @@ func installCorePackage(ctx context.Context, core platform.Core, job *updateStat
 		if err := checkCoreProcess(core); err != nil {
 			return err
 		}
+	}
+	if err := job.beginInstall(ctx, "core"); err != nil {
+		return err
 	}
 	undo.NewOrigin = !fileExists(coreOriginPath)
 	if err := store.WriteJSON(corePending, undo); err != nil {
@@ -506,7 +503,9 @@ func installCorePackage(ctx context.Context, core platform.Core, job *updateStat
 	restore, delayed := core, undo.Delayed
 	if core.Version == "" {
 		restore.Boot, restore.Running, delayed = false, false, false
-		if boot := reinstalledCoreBoot(&state, config != nil); boot != nil {
+		hasConfig := state.ActiveProfileID != "" && config != nil && configDigest(config) == state.Hash ||
+			state.ActiveProfileID == "" && externalConfig(core.Config, config)
+		if boot := reinstalledCoreBoot(&state, hasConfig); boot != nil {
 			restore.Boot, delayed = boot.Enabled, boot.Enabled && boot.Delayed
 		}
 	}

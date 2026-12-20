@@ -3,8 +3,10 @@ package manager
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 
 	"github.com/Leovikii/sing-man/internal/configuration"
 	"github.com/Leovikii/sing-man/internal/platform"
@@ -36,6 +38,30 @@ func (input Command) profileRequest() configuration.ProfileRequest {
 
 func (state State) needsConfiguration() bool {
 	return state.Hash == "" && state.ProfileRequired
+}
+
+// Only trust an external configuration captured before taking over sing-box.
+func externalConfig(path string, raw []byte) bool {
+	var doc struct{ Inbounds []json.RawMessage }
+	if json.Unmarshal(raw, &doc) != nil || len(doc.Inbounds) == 0 {
+		return false
+	}
+	origin, err := store.Read[coreOrigin](coreOriginPath)
+	return err == nil && origin.Path == path && bytes.Equal(origin.Content, raw)
+}
+
+func (state State) CanStart(path string) bool {
+	if state.needsConfiguration() || !fileExists(path) {
+		return false
+	}
+	if state.ActiveProfileID != "" {
+		return fileExists(filepath.Join(ConfigDir, "profiles", state.ActiveProfileID+".json"))
+	}
+	if !state.Managed || state.Hash != "" {
+		return false
+	}
+	raw, err := readConfig(path)
+	return err == nil && externalConfig(path, raw)
 }
 
 func loadProfileCache(id string) (profileCache, error) {
@@ -97,7 +123,7 @@ func (m Manager) manageProfile(ctx context.Context, state State, core platform.C
 		state.Profiles, state.ActiveProfileID = change.Profiles, change.Active
 		if before.ActiveProfileID == id {
 			state.Hash, state.ProfileHash, state.ProfileRequired = "", "", true
-			if core.Version != "" {
+			if before.Hash != "" && core.Version != "" {
 				return removeActiveConfiguration(ctx, core, before, state, cache)
 			}
 		}

@@ -4,7 +4,7 @@ The CLI targets Debian 13 amd64 and OpenWrt 25.12.6 x86_64. Run administrative c
 
 ## Install
 
-Run `sh install-sing-man.sh` and choose **Install** for the latest eligible stable release or **Install preview** to include Alpha, Beta and RC releases. The preview option selects the newest eligible version across both channels. Use `sh install-sing-man.sh install --preview` without a terminal. Downloads connect directly to GitHub by default. To enable acceleration, answer yes at the prompt or pass `--accelerate`. The installer checks disk space, verifies the package and then starts Sing Man. [Installer and packages](../README.md#cli-and-webui)
+Run `sh install-sing-man.sh` and choose **Install** for the latest eligible stable release or **Install preview** to include Alpha, Beta and RC releases. The preview option selects the newest eligible version across both channels. Use `sh install-sing-man.sh install --preview` without a terminal. Public package downloads use gh-proxy by default. Answer no or pass `--direct` to bypass it for this installation. The installer checks disk space, verifies the package and then starts Sing Man. [Installer and packages](../README.md#cli-and-webui)
 
 To install a downloaded package, place the matching `.manifest` and `.manifest.ed25519` files beside it and run `sh install-sing-man.sh install --file PACKAGE`. [Packages](https://github.com/Leovikii/sing-man/releases) · [Signed metadata](https://github.com/Leovikii/sing-man/tree/release-metadata/releases)
 
@@ -36,11 +36,11 @@ Use `sing-man webui enable` or `disable` to change availability. Use `sing-man w
 
 ## Manage sing-box
 
-Use `sing-man core install` to install the current eligible sing-box package. Add `--preview` to include preview builds or `--direct` to download directly. Sing Man automatically manages an existing sing-box installation on Debian and OpenWrt. First-time initialization checks for a newer official package and upgrades in place after preflight checks. Use `sing-man config import FILE` to apply a local configuration. With the WebUI enabled, manage HTTPS subscriptions in **Configuration**. [Official sing-box releases](https://github.com/SagerNet/sing-box/releases)
+Use `sing-man core install` to install the current eligible sing-box package. Add `--preview` to include preview builds or `--direct` to download directly. Initialization leaves sing-box installation and updates to you. Apply a profile before starting the kernel. Use `sing-man config import FILE` to apply a local configuration. With the WebUI enabled, manage HTTPS subscriptions in **Configuration**. [Official sing-box releases](https://github.com/SagerNet/sing-box/releases)
 
 Use `sing-man core update` to update or `sing-man core uninstall` to remove a managed core and retain its configuration.
 
-On Debian and OpenWrt, turning on sing-box startup enables a delay by default. While startup is enabled, the TUI **Kernel** tab and the WebUI let you turn the delay off independently. OpenWrt supports this for existing sing-box init scripts, including installations without a `sing-box.main` UCI section.
+On Debian and OpenWrt, a new managed kernel defaults to delayed startup. The first applied profile enables `sing-man-core-boot` unless you turned startup off. This task waits 30 seconds before starting the kernel and keeps native autostart disabled. While startup is enabled, the TUI **Kernel** tab and the WebUI let you turn the delay off independently. OpenWrt supports this for existing sing-box init scripts, including installations without a `sing-box.main` UCI section.
 
 | Command | Action |
 | --- | --- |
@@ -64,6 +64,8 @@ Install sing-box first. Saving checks the candidate with the installed kernel. O
 Back up the entire `/etc/sing-man/profiles/` directory, including `index.json` and each `<ID>.json`. Protect it like a password. Preferences are in `/etc/sing-man/settings.json`. Keep host credentials and device recovery records on their original device.
 
 ## Update and uninstall
+
+To change routes during a download, cancel the program or kernel download, change **Download acceleration**, then retry. Other operations stay locked during downloads. Cancellation ends when installation begins.
 
 - Update the application and kernel in the WebUI or from the TUI **App** and **Kernel** tabs. Turn on each product's preview setting to include its prereleases. To install a specific newer signed application release over SSH, run `sing-man app update --version VERSION` and check `sing-man app update-status`.
 - An application update downloads both the installed and target releases before changing the system. Both must be available and signed. Temporary packages are removed after installation.

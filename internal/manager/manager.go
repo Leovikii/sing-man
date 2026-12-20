@@ -237,6 +237,7 @@ func (m Manager) snapshot(w http.ResponseWriter, ctx context.Context, problem er
 		return
 	}
 	core, err := platform.Read(ctx)
+	canStart := err == nil && core.Version != "" && state.CanStart(core.Config)
 	status := "stopped"
 	switch {
 	case err != nil:
@@ -245,7 +246,7 @@ func (m Manager) snapshot(w http.ResponseWriter, ctx context.Context, problem er
 		status = "coreMissing"
 	case core.Running:
 		status = "running"
-	case !fileExists(core.Config) || state.needsConfiguration():
+	case !canStart:
 		status = "configMissing"
 	}
 	coreLogs := Logs(ctx)
@@ -295,6 +296,7 @@ func (m Manager) snapshot(w http.ResponseWriter, ctx context.Context, problem er
 		"coreVersion": nullable(core.Version), "updatedAt": nullable(active.UpdatedAt), "logs": logs,
 		"settings": settings, "inboundOverride": map[string]bool{"enabled": false, "editable": false},
 		"canManageProfiles":         true,
+		"canRestart":                canStart,
 		"canRemoveCore":             err == nil && core.Version != "" && core.Package,
 		"externalConfigurationEdit": externalEdit,
 		"updates":                   m.updates(core, err == nil, &cfg),
@@ -558,6 +560,9 @@ func (m Manager) SaveLocal(ctx context.Context, input Command, path string) erro
 }
 
 func (m Manager) run(ctx context.Context, input command) error {
+	if input.Kind == "cancelDownload" {
+		return cancelDownload(ctx, input.Target, input.ID)
+	}
 	if input.Kind == "removeCore" {
 		return UninstallCore(ctx, readUpdate("core").Accelerate)
 	}
@@ -707,7 +712,7 @@ func (m Manager) mutate(ctx context.Context, input command) error {
 	}
 	switch input.Kind {
 	case "start", "stop", "restart":
-		if input.Kind != "stop" && state.needsConfiguration() {
+		if input.Kind != "stop" && !state.CanStart(core.Config) {
 			return errors.New("apply a configuration before starting sing-box")
 		}
 		if err := os.MkdirAll(RunDir, 0o750); err != nil {
@@ -739,6 +744,9 @@ func (m Manager) mutate(ctx context.Context, input command) error {
 			enabled = *input.Settings.Autostart
 		}
 		delay := state.startupDelayForChange(core.Boot, helperEnabled, enabled, input.Settings.Delay)
+		if enabled && state.Hash == "" && !state.CanStart(core.Config) {
+			state.ProfileRequired = true
+		}
 		return changeBoot(ctx, state, enabled, delay, platform.CaptureBoot, platform.SetBoot, saveState, readState)
 	case "mode", "setLogLevel":
 		return m.applyConfiguration(ctx, state, core, input, state.ActiveProfileID, nil)
@@ -801,11 +809,11 @@ func Boot(ctx context.Context) error {
 		return err
 	}
 	enabled, err := platform.CoreBootDelayed(ctx)
-	if err != nil || !enabled || !state.Delayed || state.needsConfiguration() || fileExists(bootCancelled) {
+	if err != nil || !enabled || !state.Delayed || fileExists(bootCancelled) {
 		return err
 	}
 	core, err := platform.Read(ctx)
-	if err != nil || core.Version == "" || !fileExists(core.Config) || core.Running {
+	if err != nil || core.Version == "" || core.Running || !state.CanStart(core.Config) {
 		return err
 	}
 	defer change.Notify(change.State)

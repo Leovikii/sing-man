@@ -9,13 +9,18 @@ import (
 )
 
 func bootLock(ctx context.Context) (*os.File, error) {
+	deadline := time.Now().Add(12 * time.Minute)
 	for attempt := 0; ; attempt++ {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
 		lock, err := Lock()
-		if !errors.Is(err, errBusy) || attempt == 8 {
+		if !errors.Is(err, errBusy) {
 			return lock, err
+		}
+		if attempt >= 8 && (!time.Now().Before(deadline) ||
+			readUpdate("app").State != "updating" && readUpdate("core").State != "updating") {
+			return nil, err
 		}
 		select {
 		case <-ctx.Done():

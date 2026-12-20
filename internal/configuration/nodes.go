@@ -511,12 +511,8 @@ func composeNodes(data []byte, desktop bool) ([]byte, int, int, error) {
 	if desktop {
 		template = windowsTemplate
 	}
-	var doc fields
-	if err := json.Unmarshal(template, &doc); err != nil {
-		return nil, 0, 0, err
-	}
 	entries, native := nodeEntries(data)
-	outbounds := doc["outbounds"].([]any)
+	var nodes []fields
 	used := map[string]int{"proxy": 1, "direct": 1, "bridge": 1, "GLOBAL": 1}
 	var tags []string
 	for _, entry := range entries {
@@ -543,20 +539,47 @@ func composeNodes(data []byte, desktop bool) ([]byte, int, int, error) {
 		used[tag] = 1
 		node["tag"] = tag
 		tags = append(tags, tag)
-		outbounds = append(outbounds, node)
+		nodes = append(nodes, node)
 	}
 	if len(tags) == 0 {
 		return nil, 0, len(entries), errors.New("subscription contains no usable nodes")
 	}
-	for _, out := range outbounds {
-		if object(out)["tag"] == "proxy" {
-			object(out)["outbounds"] = tags
-		}
+	// Preserve every byte outside the selector and the end of the outbound list.
+	selector := []byte(`"outbounds": []`)
+	end := []byte("\n  ],\n  \"route\": {")
+	if bytes.Count(template, selector) != 1 || bytes.Count(template, end) != 1 {
+		return nil, 0, 0, errors.New("ambiguous node template")
 	}
-	doc["outbounds"] = outbounds
-	raw, err := json.Marshal(doc)
+	before, rest, _ := bytes.Cut(template, selector)
+	between, after, ok := bytes.Cut(rest, end)
+	if !ok {
+		return nil, 0, 0, errors.New("invalid node template")
+	}
+	names, err := json.MarshalIndent(tags, "      ", "  ")
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	var result bytes.Buffer
+	result.Write(before)
+	result.WriteString(`"outbounds": `)
+	result.Write(names)
+	result.Write(between)
+	for _, node := range nodes {
+		item, err := json.MarshalIndent(node, "    ", "  ")
+		if err != nil {
+			return nil, 0, 0, err
+		}
+		result.WriteString(",\n    ")
+		result.Write(item)
+	}
+	result.Write(end)
+	result.Write(after)
+	raw := result.Bytes()
 	if len(raw) > MaxSize {
 		return nil, 0, len(entries), errors.New("generated configuration is too large")
 	}
-	return raw, len(tags), len(entries) - len(tags), err
+	if !json.Valid(raw) {
+		return nil, 0, 0, errors.New("invalid generated configuration")
+	}
+	return raw, len(tags), len(entries) - len(tags), nil
 }

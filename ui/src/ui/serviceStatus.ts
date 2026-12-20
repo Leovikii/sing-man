@@ -10,7 +10,7 @@ export function settingsActivity(command: HostCommand | null) {
     case 'setConfigOverrides': case 'setInboundOverride': case 'setIPv6Override': case 'setLogLevel': return 'overrides'
     case 'mode': return command.value === 'config' || command.value === 'all' ? 'ports' : 'service'
     case 'saveSettings': case 'setAccelerate': return 'general'
-    case 'setUpdatePreview': case 'checkUpdate': case 'installUpdate': return 'versions'
+    case 'setUpdatePreview': case 'checkUpdate': case 'installUpdate': case 'cancelDownload': return 'versions'
     default: return 'service'
   }
 }

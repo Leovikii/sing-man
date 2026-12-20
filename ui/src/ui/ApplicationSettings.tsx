@@ -27,7 +27,8 @@ export function ApplicationSettings({ appearance, ...settings }: {
     appearance={<AppearanceSettings {...appearance} />} />
 }
 
-export function StartupSettings({ enabled, onChange, disabled = false, busy = false, delay }: {
+export function StartupSettings({ enabled, onChange, disabled = false, busy = false, delay, pendingConfig }: {
+  pendingConfig?: boolean
   enabled: boolean
   onChange(enabled: boolean): void
   disabled?: boolean
@@ -36,7 +37,7 @@ export function StartupSettings({ enabled, onChange, disabled = false, busy = fa
 }) {
   const { t } = useLanguage()
   return <>
-    <SettingsSwitch label={t('Run at startup')} checked={enabled} disabled={disabled || busy}
+    <SettingsSwitch label={enabled && pendingConfig ? t('Run at startup after configuration') : t('Run at startup')} checked={enabled} disabled={disabled || busy}
       aria-busy={busy || undefined} onChange={(_, data) => onChange(data.checked)} />
     {delay && <ExpandMotion visible={enabled} unmountOnExit>
       <div className="expand-content" inert={!enabled} aria-hidden={!enabled}>

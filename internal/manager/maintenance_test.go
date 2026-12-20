@@ -1,11 +1,78 @@
 package manager
 
 import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 )
+
+func TestCancelDownload(t *testing.T) {
+	for _, target := range []string{"app", "core"} {
+		t.Run(target, func(t *testing.T) {
+			isolatedMaintenance(t)
+			lock, err := Lock()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer lock.Close()
+			job := updateState{State: "updating", ID: "1234567890abcdef12345678", QueuedAt: time.Now().Unix()}
+			if err := setUpdate(target, job); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancelCause(t.Context())
+			if err := job.listen(cancel); err != nil {
+				cancel(nil)
+				t.Fatal(err)
+			}
+			defer job.stopListening()
+			started := make(chan struct{})
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				close(started)
+				<-r.Context().Done()
+			}))
+			defer func() { cancel(nil); server.Close() }()
+			req, _ := http.NewRequestWithContext(ctx, "GET", server.URL, nil)
+			done := make(chan error, 1)
+			go func() {
+				_, err := server.Client().Do(req)
+				done <- err
+			}()
+			select {
+			case <-started:
+			case err := <-done:
+				t.Fatal(err)
+			}
+			m := Manager{}
+			input := Command{Kind: "cancelDownload", Target: target, ID: "000000000000000000000000"}
+			if m.run(t.Context(), input) == nil || ctx.Err() != nil {
+				t.Fatal("stale cancellation accepted")
+			}
+			input.ID = job.ID
+			if err := m.run(t.Context(), input); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-done; !errors.Is(err, errDownloadCanceled) {
+				t.Fatal(err)
+			}
+			if job.beginInstall(ctx, target) == nil || job.Progress == 100 {
+				t.Fatal("installation after cancellation")
+			}
+			install, stop := context.WithCancelCause(t.Context())
+			defer stop(nil)
+			if err := job.listen(stop); err != nil {
+				t.Fatal(err)
+			}
+			if err := job.beginInstall(install, target); err != nil || m.run(t.Context(), input) == nil {
+				t.Fatal("installation must reject cancellation", err)
+			}
+		})
+	}
+}
 
 func isolatedMaintenance(t *testing.T) {
 	settings, configDir := SettingsPath, ConfigDir

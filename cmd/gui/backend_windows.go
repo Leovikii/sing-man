@@ -66,6 +66,7 @@ type Backend struct {
 	mu                 sync.Mutex
 	action             sync.Mutex
 	download           sync.Mutex
+	cancelDownload     context.CancelFunc
 	uwpAction          sync.Mutex
 	prefsWrite         sync.Mutex
 	proxyMu            sync.Mutex
@@ -386,7 +387,7 @@ func (b *Backend) Snapshot() map[string]any {
 		"logs": slices.Clone(b.logs), "settings": map[string]any{"accelerate": b.state.Accelerate,
 			"autostart": b.autostart.Load(), "autoConnect": b.state.AutoConnect, "closeAction": b.state.CloseAction,
 		},
-		"dashboard": dashboard, "canManageProfiles": true, "updates": updates,
+		"dashboard": dashboard, "canManageProfiles": true, "canRestart": configured, "updates": updates,
 		"canRemoveCore":   b.coreVersion != "",
 		"configOverrides": b.state.Overrides,
 	}
@@ -446,6 +447,17 @@ func (b *Backend) AcknowledgeTrayNotice(id uint64) {
 }
 
 func (b *Backend) Execute(input Command) (map[string]any, error) {
+	if input.Kind == "cancelDownload" {
+		b.mu.Lock()
+		if input.ID == "" || b.cancelDownload == nil || b.updates[input.Target]["id"] != input.ID {
+			b.mu.Unlock()
+			return nil, errors.New("download is no longer active")
+		}
+		b.cancelDownload()
+		b.cancelDownload = nil
+		b.mu.Unlock()
+		return b.Snapshot(), nil
+	}
 	if !b.action.TryLock() {
 		return nil, errors.New("another operation is in progress")
 	}
@@ -492,6 +504,7 @@ func (b *Backend) Execute(input Command) (map[string]any, error) {
 		}
 		b.mu.Lock()
 		next, currentCore := b.state, b.coreVersion
+		previous := b.updates[input.Target]
 		b.mu.Unlock()
 		if input.Target == "core" && input.CorePreview != nil && *input.CorePreview != next.Preview {
 			b.download.Unlock()
@@ -499,17 +512,29 @@ func (b *Backend) Execute(input Command) (map[string]any, error) {
 			return nil, errors.New("the update channel changed")
 		}
 		working, failed := "checking", "checkError"
+		ctx, cancel := context.WithTimeout(b.context, 5*time.Minute)
 		if input.Kind == "installUpdate" {
 			working, failed = "updating", "installError"
+			b.mu.Lock()
+			b.cancelDownload = cancel
+			b.mu.Unlock()
 		}
 		b.setUpdate(input.Target, working, "", "", 0)
 		result := b.Snapshot()
 		b.action.Unlock()
 		go func() {
 			defer b.download.Unlock()
-			ctx, cancel := context.WithTimeout(b.context, 5*time.Minute)
 			defer cancel()
-			if err := b.update(ctx, input, next, currentCore); err != nil {
+			err := b.update(ctx, input, next, currentCore)
+			if errors.Is(ctx.Err(), context.Canceled) {
+				if previous["state"] == "available" {
+					version, _ := previous["version"].(string)
+					notes, _ := previous["notes"].(string)
+					b.setUpdate(input.Target, "available", version, notes, 0)
+				} else {
+					b.setUpdate(input.Target, "idle", "", "", 0)
+				}
+			} else if err != nil {
 				b.setUpdate(input.Target, failed, "", err.Error(), 0)
 			}
 		}()

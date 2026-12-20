@@ -55,6 +55,9 @@ func (p *Profile) PreparePlatform(desktop bool) error {
 	if p.Source != "nodes" || p.Template == templateName(desktop) {
 		return nil
 	}
+	if p.Template != templateName(!desktop) {
+		return errors.New("unknown node template")
+	}
 	raw, count, _, err := composeNodes(p.Raw, desktop)
 	if err != nil {
 		return err
@@ -133,7 +136,7 @@ type ProfileRequest struct {
 
 func (r ProfileRequest) RenameOnly(p Profile) bool {
 	return r.Kind == "saveProfile" && r.ID != "" && r.ID == p.ID && len(r.Content) == 0 &&
-		(r.Source == "" || r.Source == p.Source) && strings.TrimSpace(r.Address) == p.Address
+		r.Source == p.Source && strings.TrimSpace(r.Address) == p.Address
 }
 
 type ProfileChange struct {
@@ -183,15 +186,6 @@ func (idx ProfileIndex) Change(ctx context.Context, r ProfileRequest, desktop, r
 			p.Name, p.Address, p.Source = strings.TrimSpace(r.Name), strings.TrimSpace(r.Address), r.Source
 			if p.Name == "" || utf8.RuneCountInString(p.Name) > 128 {
 				return change, errors.New("profile name must contain 1 to 128 characters")
-			}
-			if p.Source == "" {
-				if p.Address == "" {
-					p.Source = "local"
-				} else if current.Source == "nodes" {
-					p.Source = "nodes"
-				} else {
-					p.Source = "subscription"
-				}
 			}
 			switch p.Source {
 			case "local":

@@ -107,7 +107,7 @@ func TestDesktopCrashController(t *testing.T) {
 	}
 	defer b.shutdown()
 	config := fmt.Sprintf(`{"inbounds":[{"type":"mixed","listen":"127.0.0.1","listen_port":%s,"set_system_proxy":true}],"outbounds":[{"type":"direct"}]}`, port)
-	for _, input := range []Command{{Kind: "saveProfile", Name: "Crash fixture", Content: config}, {Kind: "start"}} {
+	for _, input := range []Command{{Kind: "saveProfile", Source: "local", Name: "Crash fixture", Content: config}, {Kind: "start"}} {
 		result, err := b.Execute(input)
 		if err != nil || result["notice"] != nil {
 			t.Fatalf("%s: %v %v", input.Kind, result, err)

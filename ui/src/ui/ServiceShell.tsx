@@ -133,7 +133,7 @@ export interface ServiceControlsProps {
   modeLabel?: string
   portOverride?: ConfigPortOverrideProps
   onToggle(): void
-  onRestart(): void
+  onRestart?(): void
   onProfile(id: string): void
   onMode(mode: Mode): void
   onSettings(view: SettingsTab, trigger: HTMLElement | null): void
@@ -343,7 +343,7 @@ export function ServiceControls({ running, busy, powerBusy = busy, pendingMode, 
       <Switch aria-label={t("sing-box service")} aria-describedby={statusId} checked={shownRunning} disabled={powerBusy} onClick={onToggle} />
       <span ref={powerStatus} id={statusId} onMouseEnter={showOverflowTitle} className="service-power-status">{status}</span>
     </div>
-    <IconButton ref={restart} appearance="subtle" icon={<ArrowClockwise16Regular />} disabled={!shownRunning || busy} onClick={onRestart} label={t("Restart")} />
+    <IconButton ref={restart} appearance="subtle" icon={<ArrowClockwise16Regular />} disabled={!shownRunning || busy || !onRestart} onClick={onRestart} label={t("Restart")} />
     {updateAvailable && <span hidden id={titleId + '-update'}>{t('Update available')}</span>}
     {narrow ? (
       <Dialog open={visible} onOpenChange={(_, data) => {

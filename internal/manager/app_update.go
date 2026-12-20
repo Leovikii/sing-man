@@ -30,61 +30,61 @@ func (u appUndo) packagePath() string {
 	return filepath.Join(u.Directory, "previous"+platform.Extension())
 }
 
-func installApp(ctx context.Context, current string, job updateState) (_ string, result error) {
+func installApp(ctx context.Context, current string, job *updateState) (result error) {
 	if err := diskSpace(StateDir, 24<<20); err != nil {
-		return "", err
+		return err
 	}
 	work, err := os.MkdirTemp(StateDir, "app-update-")
 	if err != nil {
-		return "", err
+		return err
 	}
 	defer func() {
 		if !fileExists(appPending) {
 			result = errors.Join(result, os.RemoveAll(work))
 		}
 	}()
-	record, err := fetchRelease(ctx, current, job.Version, work, job)
+	record, err := fetchRelease(ctx, current, job.Version, work, *job)
 	if err != nil {
-		return "", err
+		return err
 	}
+	job.Version = record.Version
 	if apprelease.Compare(record.Version, current) <= 0 {
-		return record.Version, errors.New("no newer release is available")
+		return errors.New("no newer release is available")
 	}
 	if err := diskSpace(StateDir, record.Size*3); err != nil {
-		return record.Version, err
+		return err
 	}
 	candidate := filepath.Join(work, record.Asset)
 	if err := record.Download(ctx, candidate, downloadReporter("app", job.ID, record.Size)); err != nil {
-		return record.Version, err
-	}
-	job.Progress, job.Version = 100, record.Version
-	if err := setUpdate("app", job); err != nil {
-		return record.Version, err
+		return err
 	}
 	// Stage the exact installed release before modifying the package database.
 	undo := appUndo{Version: current, Directory: work}
-	previous, err := fetchRelease(ctx, current, current, work, job)
+	previous, err := fetchRelease(ctx, current, current, work, *job)
 	if err != nil {
-		return record.Version, err
+		return err
 	}
 	if err := previous.Download(ctx, undo.packagePath(), nil); err != nil {
-		return record.Version, err
+		return err
 	}
 	old, err := appPackageVersion(ctx, work, undo.packagePath(), "previous")
 	if err != nil || old != current {
-		return record.Version, errors.New("installed application version mismatch")
+		return errors.New("installed application version mismatch")
 	}
 	next, err := appPackageVersion(ctx, work, candidate, "candidate")
 	if err != nil || next != record.Version {
-		return record.Version, errors.New("new application package version did not match its signed manifest")
+		return errors.New("new application package version did not match its signed manifest")
+	}
+	if err := job.beginInstall(ctx, "app"); err != nil {
+		return err
 	}
 	if err := store.WriteJSON(appPending, undo); err != nil {
-		return next, err
+		return err
 	}
 	if err := applyApp(ctx, candidate, next, false); err != nil {
-		return next, errors.Join(err, recoverApp(context.WithoutCancel(ctx)))
+		return errors.Join(err, recoverApp(context.WithoutCancel(ctx)))
 	}
-	return next, os.Remove(appPending)
+	return os.Remove(appPending)
 }
 
 func appPackageVersion(ctx context.Context, work, packageFile, stage string) (string, error) {

@@ -122,10 +122,10 @@ EOF
         sed "/BEGIN PUBLIC KEY/{n;s|.*|$(sed -n '2p' "$work/release.pub")|;}" "$INSTALLER" > "$work/signed.sh"
         metadata="https://raw.githubusercontent.com/Leovikii/sing-man/release-metadata/releases/v0.1.0/$manifest"
         package="https://github.com/Leovikii/sing-man/releases/download/v0.1.0/$name"
-        check_failure sh "$work/signed.sh" install --version 0.1.0 --accelerate
+        check_failure sh "$work/signed.sh" install --version 0.1.0
         diff -u <(printf '%s\n' "$metadata" "$metadata.ed25519" "$endpoint/$package") "$REQUESTS"
         grep -F 'Disable download acceleration' "$log"
-        check_failure sh "$work/signed.sh" install --version 0.1.0
+        check_failure sh "$work/signed.sh" install --version 0.1.0 --direct
         diff -u <(printf '%s\n' "$metadata" "$metadata.ed25519" "$package") "$REQUESTS"
         check_no_acceleration_hint
     )
@@ -156,7 +156,7 @@ EOF
     grep -F '2. Install preview' "$log"
     grep -F '3. Uninstall' "$log"
     grep -F '0. Exit' "$log"
-    grep -F 'Enable download acceleration? [y/N]' "$log"
+    grep -F 'Enable download acceleration? [Y/n]' "$log"
     [[ $(cat "$REQUESTS") == "$api/latest" ]]
 
     (

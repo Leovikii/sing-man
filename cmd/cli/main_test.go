@@ -560,6 +560,19 @@ func TestTUIPreferencesOverlayDefaults(t *testing.T) {
 	}
 }
 
+func TestTUIRequiresConfigurationExceptStop(t *testing.T) {
+	var screen tui
+	screen.state.coreKnown = true
+	screen.state.core.Version = "fixture"
+	if screen.serviceButton("toggle").action != nil {
+		t.Fatal("start without configuration")
+	}
+	screen.state.core.Running = true
+	if screen.serviceButton("toggle").action == nil || screen.serviceButton("restart").action != nil {
+		t.Fatal("only stop should be available")
+	}
+}
+
 func TestTUIStartupDelayVisibility(t *testing.T) {
 	screen := newTUI(context.Background())
 	defer screen.cancel()
@@ -591,6 +604,23 @@ func TestTUISpinnerIsVisibleOnlyForDisplayedActivity(t *testing.T) {
 	screen.state.coreUpdate.State = "updating"
 	if err := screen.draw(io.Discard, 80, 24); err != nil || screen.spinnerX != 0 {
 		t.Fatalf("download progress should replace the spinner: %v", err)
+	}
+}
+
+func TestTUICancelOnlyDuringDownload(t *testing.T) {
+	s := newTUI(t.Context())
+	defer s.cancel()
+	s.state.preferences.Language = "en"
+	for _, target := range []string{"core", "app"} {
+		for _, percent := range []int{99, 100} {
+			job := manager.UpdateProgress{ID: "job", State: "updating", Percent: percent}
+			s.state.coreUpdate, s.state.appUpdate = job, job
+			cells := s.updateRow(target, target).cells
+			cancel := len(cells) == 1 && cells[0].action != nil && strings.Contains(cells[0].label, "Cancel download")
+			if cancel != (percent < 100) {
+				t.Fatal(target, percent, cells)
+			}
+		}
 	}
 }
 
@@ -743,6 +773,7 @@ func TestTUIControlSemantics(t *testing.T) {
 	s := newTUI(t.Context())
 	defer s.cancel()
 	s.state.coreKnown = true
+	s.state.canStart = true
 	s.state.core.Running = true
 	data, work := s.directory("data"), s.directory("work")
 	if len(data.cells) != 1 || work.cells[0].action != nil {
