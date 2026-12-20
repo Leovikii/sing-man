@@ -1,8 +1,8 @@
 # 0.1.0-rc.4 开发方案
 
-[验收台账](RC_4_PROGRESS.md) | [开发规范](DEVELOPMENT.md#发行基础验收) | [剩余验收](RC_4_PROGRESS.md#剩余验收)
+[验收台账](RC_4_PROGRESS.md) | [开发规范](DEVELOPMENT.md#发行基础验收) | [验收结论](RC_4_PROGRESS.md#验收结论)
 
-**本地候选版。** 基于 dev `b6d5337`，修复前行为见[审计证据](RC_4_PROGRESS.md#审计与基线验证)，实测范围见[验收台账](RC_4_PROGRESS.md)。
+**已发布并关闭。** RC.4 基于 RC.3 `b6d5337`，发行提交 `4c17a17`。下文保留立项时的现象与验证计划，实际覆盖范围和后续问题见[验收结论](RC_4_PROGRESS.md#验收结论)。
 
 ## 修复顺序与取舍
 

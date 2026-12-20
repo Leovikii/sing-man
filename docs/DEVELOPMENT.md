@@ -67,6 +67,14 @@ $version = (Get-Content -Raw VERSION).Trim()
 ./.github/scripts/check-windows-install.ps1 "output/windows/sing-man-windows-x64-$version-setup.exe"
 ```
 
+#### 笔记本节能验收
+
+涉及托盘、后台刷新或电源管理的改动，结合代码审计、历史窗口复用及物理机采样验收长期节能机制。安装、预热、清理另计。电池供电，固定网络、亮度及电源策略。约 15 分钟依次测退出 3 分钟、托盘停核 2 分钟、托盘带核 4 分钟、合盖现代待机 5 分钟、恢复 1 分钟。合盖前停止采样并释放测试用电源请求。
+
+- 排除启停瞬态，GUI、服务各自平均 CPU ≤ 0.1%（进程 CPU 时间除以经过时间及逻辑处理器数），服务私有工作集 ≤ 10 MB。分列 WebView2 与内核。核对托盘面板断连、无持续无效磁盘活动，审计低频任务、重试退出条件和定时器。
+- 核对 SleepStudy、唤醒源及电源请求，确认程序未主动唤醒或持续阻止低功耗。恢复后验证代理可用、无持续重试，结合窗口复用记录判断资源释放。异常或证据缺失只补测对应项。
+- 以上通过即可关闭机制验收。短时整机放电量仅作辅助，不推算应用增量、整夜耗电或续航。量化续航另做同条件长时对照，不作为常规发版门槛。
+
 #### 安装包
 
 - 安装包以管理员权限运行（`RequestExecutionLevel admin`），固定安装至 `%ProgramFiles%\Sing Man`，通过原生 Win32 API 注册按需服务 `sing-man-service` 并初始化受保护目录 `%ProgramData%\Sing Man\`（严禁经 `powershell.exe`/`cmd.exe`/`sc.exe` 注册服务）。[NSIS 安装流程](../cmd/gui/installer.nsi)
