@@ -80,30 +80,16 @@ jobs:
           if ($baseVersion -ne $version) {
             $name = "sing-man-windows-x64-$baseVersion-setup.exe"
             $tag = "v$baseVersion"
-            if ($baseVersion -eq '0.1.0-rc.2') {
-              # The withdrawn baseline is never downloaded or republished.
-              $baseline = Join-Path $env:RUNNER_TEMP 'withdrawn'
-              New-Item -ItemType Directory -Path $baseline | Out-Null
-              git archive --format=tar -o "$baseline/source.tar" $env:BASE_SHA
-              tar -xf "$baseline/source.tar" -C $baseline
-              Push-Location $baseline
-              try {
-                pnpm install --frozen-lockfile --ignore-scripts
-                ./cmd/gui/build.ps1
-              } finally { Pop-Location }
-              $previous = Join-Path $baseline "output/windows/$name"
-            } else {
-              $release = gh release view $tag --json assets | ConvertFrom-Json
-              $baseline = $release.assets | Where-Object name -eq $name
-              if ($baseline.digest -notmatch '^sha256:([a-f0-9]{64})$') {
-                throw "Missing verified Windows upgrade baseline for $tag."
-              }
-              $digest = $Matches[1]
-              gh release download $tag --pattern $name --dir $env:RUNNER_TEMP
-              $previous = Join-Path $env:RUNNER_TEMP $name
-              if ((Get-FileHash -LiteralPath $previous -Algorithm SHA256).Hash -ne $digest) {
-                throw 'Windows upgrade baseline digest mismatch.'
-              }
+            $release = gh release view $tag --json assets | ConvertFrom-Json
+            $baseline = $release.assets | Where-Object name -eq $name
+            if ($baseline.digest -notmatch '^sha256:([a-f0-9]{64})$') {
+              throw "Missing verified Windows upgrade baseline for $tag."
+            }
+            $digest = $Matches[1]
+            gh release download $tag --pattern $name --dir $env:RUNNER_TEMP
+            $previous = Join-Path $env:RUNNER_TEMP $name
+            if ((Get-FileHash -LiteralPath $previous -Algorithm SHA256).Hash -ne $digest) {
+              throw 'Windows upgrade baseline digest mismatch.'
             }
             ./.github/scripts/check-windows-install.ps1 $previous -UpgradeInstaller $installer -TestRegisteredUpgrade
             $cleanupTest.Installer = $previous

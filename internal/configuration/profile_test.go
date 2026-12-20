@@ -15,6 +15,10 @@ const otherID = "00000000-0000-4000-8000-000000000002"
 func TestRenameOnly(t *testing.T) {
 	p := Profile{ID: "id", Source: "nodes", Address: "https://example.org/"}
 	r := ProfileRequest{Kind: "saveProfile", ID: p.ID, Address: " " + p.Address, Name: "New"}
+	if r.RenameOnly(p) {
+		t.Fatal("accepted missing source")
+	}
+	r.Source = p.Source
 	if !r.RenameOnly(p) {
 		t.Fatal("unchanged source should allow offline rename")
 	}
@@ -84,7 +88,7 @@ func TestTransferNodeProfile(t *testing.T) {
 		if err := p.PreparePlatform(desktop); err != nil || !bytes.Equal(raw, p.Raw) {
 			t.Fatal("same-platform backup changed")
 		}
-		if err := p.PreparePlatform(!desktop); err != nil || bytes.Equal(raw, p.Raw) || p.Template != templateName(!desktop) || bytes.Contains(p.Raw, []byte(`"type":"bridge"`)) == desktop {
+		if err := p.PreparePlatform(!desktop); err != nil || bytes.Equal(raw, p.Raw) || p.Template != templateName(!desktop) || bytes.Contains(p.Raw, []byte(`"type": "bridge"`)) == desktop {
 			t.Fatal("wrong target template", err)
 		}
 		p.NodeCount++

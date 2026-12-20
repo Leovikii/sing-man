@@ -161,9 +161,9 @@ button.ui-icon-button.ui-icon-button {
 .version-action > .fui-Button { max-inline-size: 100%; }
 .settings-action.settings-action.fui-Button { max-inline-size: 100%; inline-size: 8.5rem; padding-inline: var(--ui-gap); min-inline-size: var(--ui-control); overflow-wrap: anywhere; white-space: normal; }
 .version-action > [aria-busy="true"] { --colorNeutralForegroundDisabled: var(--colorNeutralForeground2); }
-.progress-action { display: flex; flex-direction: column; justify-content: center; gap: var(--ui-gap-compact); width: var(--ui-setting-select-width); max-inline-size: 100%; min-height: var(--ui-control); color: var(--colorNeutralForeground2); font-size: var(--ui-caption-size); }
+.progress-action { display: flex; align-items: center; gap: var(--ui-gap-compact); width: var(--ui-setting-select-width); max-inline-size: 100%; min-height: var(--ui-control); color: var(--colorNeutralForeground2); font-size: var(--ui-caption-size); }
 .progress-action-bar { width: 100%; }
-.progress-action > span { text-align: center; font-variant-numeric: tabular-nums; }
+.progress-action > div { flex: 1; min-inline-size: 0; display: grid; gap: var(--ui-gap-compact); text-align: center; font-variant-numeric: tabular-nums; }
 .update-release-notes { max-block-size: 45vh; overflow: auto; overflow-wrap: anywhere; }
 .app-toast-body { min-inline-size: 0; max-block-size: min(35vh, 240px); overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; }
 

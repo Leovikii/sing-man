@@ -169,6 +169,10 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
       void execute({ kind, target, ...options })
     }
   }
+  const cancelDownload = (target: UpdateTarget) => {
+    const id = snapshot.updates?.[target]?.id
+    return id && !busy ? () => void execute({ kind: 'cancelDownload', target, id }) : undefined
+  }
   const versionInfo = (target: UpdateTarget, version: string | null): VersionInfo => {
     const update = snapshot.updates?.[target]
     const install = () => runUpdate(target, 'installUpdate')
@@ -185,6 +189,7 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
         runUpdate(target, 'checkUpdate')
       } : version ? () => runUpdate('core', 'checkUpdate') : install,
       onCheck: () => runUpdate(target, 'checkUpdate'),
+      onCancel: cancelDownload(target),
       disabled: versionBusy, restartOnSuccess: false,
     } }
   }
@@ -239,7 +244,7 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
   const content = serviceStatusContent(service)
   const action = status === 'unavailable' || status === 'recoveryFailed' || status === 'kernelServiceUnavailable'
     ? <Button appearance="primary" disabled={Boolean(pending)} onClick={() => void execute({ kind: 'retry' })}>{t('Retry')}</Button>
-    : installingCore ? <UpdateProgress kind="kernel" progress={coreUpdate.progress ?? 0} />
+    : installingCore ? <UpdateProgress kind="kernel" progress={coreUpdate.progress ?? 0} onCancel={cancelDownload('core')} />
     : service.operation ? undefined : canStart
       ? <Button appearance="primary" disabled={powerBusy} onClick={() => void execute({ kind: 'start' })}>{t('Start')}</Button>
       : status === 'configMissing' ? <Button appearance="primary" disabled={busy} onClick={() => setSettings('profiles')}>{t('Open settings')}</Button>
@@ -247,8 +252,9 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
           ? <Button appearance="primary" disabled={busy || updateBusy} onClick={() => runUpdate('core', 'installUpdate')}>
             {t(coreUpdate.state === 'installError' ? 'Retry download' : 'Download sing-box')}</Button> : undefined
   const persistent = status === 'unavailable' || status === 'kernelServiceUnavailable' || status === 'recoveryFailed' || status === 'error' || status === 'coreExited'
-  const restartNotice = status === 'running' && inboundOverride?.restartRequired && <ServiceStatusNotice
-    title="Restart to apply changes" intent="info" action={<Button disabled={busy} onClick={() => void execute({ kind: 'restart' })}>{t('Restart')}</Button>} />
+  const restart = snapshot.canRestart === false ? undefined : () => void execute({ kind: 'restart' })
+  const restartNotice = status === 'running' && restart && inboundOverride?.restartRequired && <ServiceStatusNotice
+    title="Restart to apply changes" intent="info" action={<Button disabled={busy} onClick={restart}>{t('Restart')}</Button>} />
   const duplicateStartFailure = status === 'error' && notice && 'key' in notice.message && notice.message.key === 'startFailed'
   const statusNotice = persistent ? <ServiceStatusNotice title={content.title} description={content.description} action={action} /> : restartNotice
 
@@ -273,7 +279,7 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
       ...profileControls, profileLocked,
       modes, mode: snapshot.mode ?? '', modeLabel: modeControl ? t(modeControl.label) : undefined,
       onToggle: () => void execute({ kind: status === 'running' ? 'stop' : 'start' }),
-      onRestart: () => void execute({ kind: 'restart' }),
+      onRestart: restart,
       onMode: value => void execute({ kind: 'mode', value }),
       onConfiguration: configuration.open, onVisibilityChange: setServiceControlsOpen,
       updateAvailable: Boolean(availableAppVersion), error: notice?.intent === 'error' ? noticeMessage : undefined,
@@ -286,7 +292,7 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
         description={status === 'coreMissing' && coreUpdate?.state === 'installError' ? 'Download failed' : undefined}
         preservePanel={activity === 'general' || activity === 'overrides' || pending?.kind === 'setUpdatePreview' || pending?.kind === 'mode' || pending?.kind === 'restart' || pending?.kind === 'update'}
         onRetry={() => void execute({ kind: 'retry' })}
-        onRetryDownload={() => void execute({ kind: 'restart' })}
+        onRetryDownload={restart}
         connect={client.connectDashboard}
         onOpen={url => {
           if (client.openDashboard && url) client.openDashboard(url)
@@ -304,7 +310,7 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
           coreActions={snapshot.canRemoveCore && <IconButton icon={<Delete16Regular />} label={t('Uninstall sing-box')} disabled={versionBusy}
             onClick={() => setConfirmRemoveCore(true)} />}
           appearance={{ theme, scheme, language, onTheme, onScheme, onLanguage, disabled: !ready, error }}
-          coreControls={<>{directoryRow('work')}{autoConnect === undefined && autostart !== undefined && <StartupSettings enabled={autostart} disabled={generalBusy || activity === 'versions'} onChange={autostart => saveSettings({ autostart })}
+          coreControls={<>{directoryRow('work')}{autoConnect === undefined && autostart !== undefined && <StartupSettings enabled={autostart} pendingConfig={snapshot.canRestart === false} disabled={generalBusy || activity === 'versions'} onChange={autostart => saveSettings({ autostart })}
               delay={startupDelay !== undefined ? { enabled: startupDelay, onChange: startupDelay => saveSettings({ startupDelay }) } : undefined} />}
             {coreUpdate && <>
               <SettingsSwitch label={t('Include prereleases')} aria-label={t('Include sing-box prereleases')} checked={selectedKernelPreview} disabled={versionBusy}

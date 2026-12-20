@@ -47,12 +47,12 @@ github_download() {
 action=${1:-menu}
 if [ "$#" -gt 0 ]; then shift; fi
 [ "$action" = install ] || [ "$#" -eq 0 ] || die 'Options require install.'
-file='' manifest='' signature='' version='' channel=stable relay='' acceleration_choice=''
+file='' manifest='' signature='' version='' channel=stable relay=$DEFAULT_MIRROR acceleration_choice=''
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --direct|--accelerate)
             [ -z "$acceleration_choice" ] || die 'Choose either --direct or --accelerate.'
-            if [ "$1" = --accelerate ]; then relay=$DEFAULT_MIRROR; else relay=''; fi
+            if [ "$1" = --direct ]; then relay=''; fi
             acceleration_choice=1
             shift ;;
         --preview) channel=preview; shift ;;
@@ -119,11 +119,11 @@ else
 fi
 [ -z "$version" ] || valid_version "$version" || die 'Invalid release version.'
 if [ -z "$file$acceleration_choice" ] && [ -t 0 ]; then
-    printf 'Enable download acceleration? [y/N] '
+    printf 'Enable download acceleration? [Y/n] '
     IFS= read -r answer || exit 0
     case "$answer" in
-        y|Y|yes|YES) relay=$DEFAULT_MIRROR ;;
-        ''|n|N|no|NO) ;;
+        ''|y|Y|yes|YES) ;;
+        n|N|no|NO) relay='' ;;
         *) die 'Choose yes or no.' ;;
     esac
 fi

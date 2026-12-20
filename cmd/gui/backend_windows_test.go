@@ -26,6 +26,38 @@ import (
 	"golang.org/x/sys/windows/registry"
 )
 
+func TestCancelDownload(t *testing.T) {
+	b, err := newBackend(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.cancel()
+	for _, target := range []string{"core", "app"} {
+		ctx, cancel := context.WithCancel(t.Context())
+		b.cancelDownload = cancel
+		b.setUpdate(target, "updating", "1", "", 0)
+		id := b.updates[target]["id"].(string)
+		b.setUpdate(target, "updating", "1", "", 99)
+		cmd := Command{Kind: "cancelDownload", Target: target, ID: id}
+		if _, err := b.Execute(cmd); err != nil || ctx.Err() == nil {
+			t.Fatal("cancel", err)
+		}
+		b.setUpdate(target, "idle", "", "", 0)
+		next, stop := context.WithCancel(t.Context())
+		b.cancelDownload = stop
+		b.setUpdate(target, "updating", "1", "", 0)
+		if _, err := b.Execute(cmd); err == nil || next.Err() != nil {
+			t.Fatal("stale cancel")
+		}
+		cmd.ID = b.updates[target]["id"].(string)
+		b.setUpdate(target, "updating", "1", "", 100)
+		if _, err := b.Execute(cmd); err == nil || next.Err() != nil {
+			t.Fatal("cancel while installing")
+		}
+		stop()
+	}
+}
+
 func TestSettingsReplacement(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "settings.json")
@@ -349,7 +381,7 @@ func TestImportedProfileDefaultsPreserveExistingOverrides(t *testing.T) {
 		t.Fatal(err)
 	}
 	const raw = `{"inbounds":[{"type":"mixed","listen":"127.0.0.1","listen_port":7890}],"outbounds":[{"type":"direct"}]}`
-	if err := backend.configure(context.Background(), Command{Kind: "saveProfile", Name: "Imported", Content: raw}); err != nil {
+	if err := backend.configure(context.Background(), Command{Kind: "saveProfile", Source: "local", Name: "Imported", Content: raw}); err != nil {
 		t.Fatal(err)
 	}
 	profile := &backend.state.Profiles[0]
@@ -358,12 +390,12 @@ func TestImportedProfileDefaultsPreserveExistingOverrides(t *testing.T) {
 	}
 	rejected := errors.New("invalid with current core")
 	backend.checkConfig = func(context.Context, []byte) error { return rejected }
-	if err := backend.configure(t.Context(), Command{Kind: "saveProfile", ID: profile.ID, Name: "Imported", Content: raw}); !errors.Is(err, rejected) {
+	if err := backend.configure(t.Context(), Command{Kind: "saveProfile", Source: "local", ID: profile.ID, Name: "Imported", Content: raw}); !errors.Is(err, rejected) {
 		t.Fatal("skipped revalidation", err)
 	}
 	backend.checkConfig = func(context.Context, []byte) error { return nil }
 	profile.Inbound, profile.NoIPv6 = false, true
-	if err := backend.configure(context.Background(), Command{Kind: "saveProfile", ID: profile.ID, Name: "Renamed"}); err != nil {
+	if err := backend.configure(context.Background(), Command{Kind: "saveProfile", Source: "local", ID: profile.ID, Name: "Renamed"}); err != nil {
 		t.Fatal(err)
 	}
 	profile = &backend.state.Profiles[0]
@@ -372,7 +404,7 @@ func TestImportedProfileDefaultsPreserveExistingOverrides(t *testing.T) {
 	}
 	profile.Inbound, profile.Mode = true, "proxy"
 	const tun = `{"inbounds":[{"type":"tun","address":["172.19.0.1/30"]}],"outbounds":[{"type":"direct"}]}`
-	if err := backend.configure(context.Background(), Command{Kind: "saveProfile", ID: profile.ID, Name: "Renamed", Content: tun}); err != nil {
+	if err := backend.configure(context.Background(), Command{Kind: "saveProfile", Source: "local", ID: profile.ID, Name: "Renamed", Content: tun}); err != nil {
 		t.Fatal(err)
 	}
 	profile = &backend.state.Profiles[0]
@@ -548,7 +580,7 @@ func TestDesktopLocalProfile(t *testing.T) {
 	// Local profile persistence is independent of the host's installed service.
 	b.coreVersion = ""
 	raw := "{\n  \"inbounds\": [],\n  \"outbounds\": [{ \"type\": \"direct\" }]\n}\n"
-	input := Command{Kind: "saveProfile", Name: "Local profile", Content: raw, RequestID: "baf0f1d1-5555-4000-8000-000000000001"}
+	input := Command{Kind: "saveProfile", Source: "local", Name: "Local profile", Content: raw, RequestID: "baf0f1d1-5555-4000-8000-000000000001"}
 	if err := b.configure(t.Context(), input); err == nil {
 		t.Fatal("saved without a core")
 	}
@@ -750,7 +782,7 @@ func TestDesktopRemoveDamagedProfile(t *testing.T) {
 	b.coreVersion = "fixture"
 	b.checkConfig = func(context.Context, []byte) error { return nil }
 	for _, missing := range []bool{true, false} {
-		if err := b.configure(t.Context(), Command{Kind: "saveProfile", Name: "Local", Content: `{"outbounds":[{"type":"direct"}]}`}); err != nil {
+		if err := b.configure(t.Context(), Command{Kind: "saveProfile", Source: "local", Name: "Local", Content: `{"outbounds":[{"type":"direct"}]}`}); err != nil {
 			t.Fatal(err)
 		}
 		id := b.state.Active
@@ -829,7 +861,7 @@ func TestDesktopCoreLifecycle(t *testing.T) {
 		}
 		return result
 	}
-	execute(Command{Kind: "saveProfile", Name: "Core fixture", Content: config})
+	execute(Command{Kind: "saveProfile", Source: "local", Name: "Core fixture", Content: config})
 	var pid int
 	for _, action := range []string{"start", "restart"} {
 		if result := execute(Command{Kind: action}); result["status"] != "running" {
@@ -1102,11 +1134,11 @@ func TestDirectoryAndAccelerationCommands(t *testing.T) {
 			t.Fatal("accepted", target)
 		}
 	}
-	if b.state.Accelerate {
-		t.Fatal("enabled by default")
+	if !b.state.Accelerate {
+		t.Fatal("acceleration disabled by default")
 	}
-	on := true
-	for _, input := range []Command{{Kind: "setAccelerate", Accelerate: &on}, {Kind: "setUpdatePreview", Target: "app", CorePreview: &on}} {
+	on, off := true, false
+	for _, input := range []Command{{Kind: "setAccelerate", Accelerate: &off}, {Kind: "setUpdatePreview", Target: "app", CorePreview: &on}} {
 		if _, err := b.Execute(input); err != nil {
 			t.Fatal(err)
 		}
@@ -1116,7 +1148,7 @@ func TestDirectoryAndAccelerationCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer next.cancel()
-	if !next.state.Accelerate || !next.state.AppPreview || next.state.Preview {
+	if next.state.Accelerate || !next.state.AppPreview || next.state.Preview {
 		t.Fatal(next.state)
 	}
 }

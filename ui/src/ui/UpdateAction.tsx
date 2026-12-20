@@ -1,17 +1,19 @@
 import { ProgressBar, Spinner } from '@fluentui/react-components'
-import { CheckmarkCircle16Regular } from '@fluentui/react-icons'
-import { Button, SettingsAction } from './Button'
+import { CheckmarkCircle16Regular, Dismiss16Regular } from '@fluentui/react-icons'
+import { Button, IconButton, SettingsAction } from './Button'
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useLanguage } from './LanguageProvider'
 import { ProductDialog } from './ProductDialog'
 
 export type UpdateState = 'idle' | 'checking' | 'available' | 'updating' | 'success' | 'latest' | 'checkError' | 'installError'
 
-export function UpdateProgress({ kind, progress }: { kind: 'program' | 'kernel'; progress: number }) {
+export function UpdateProgress({ kind, progress, onCancel }: { kind: 'program' | 'kernel'; progress: number; onCancel?: () => void }) {
   const { t } = useLanguage()
-  return <div className="progress-action"><span role="status">{progress === 100 ? t('Installing…') : `${progress}%`}</span>
+  return <div className="progress-action"><div><span role="status">{progress === 100 ? t('Installing…') : `${progress}%`}</span>
     <ProgressBar aria-label={t(kind === 'program' ? 'Application download' : 'Kernel download')} className="progress-action-bar"
       value={progress === 100 ? undefined : progress / 100} />
+    </div>
+    {progress < 100 && onCancel && <IconButton label={t('Cancel download')} icon={<Dismiss16Regular />} onClick={onCancel} />}
   </div>
 }
 
@@ -90,6 +92,7 @@ type VersionUpdate = {
   checkError?: string
   progress: number
   awaitingInstaller?: boolean
+  onCancel?: () => void
   onCheck: () => void
   onUpdate: () => void
   onRetry: () => void
@@ -135,7 +138,7 @@ export function VersionRow({ label, version, update, unavailableReason, actions 
     </div>
     {(update || actions) && <div className="version-action">
       {actions}
-      {update && (update.awaitingInstaller ? <span role="status">{t('Waiting for installer')}</span> : state === 'updating' ? <UpdateProgress kind={update.kind} progress={update.progress} />
+      {update && (update.awaitingInstaller ? <span role="status">{t('Waiting for installer')}</span> : state === 'updating' ? <UpdateProgress kind={update.kind} progress={update.progress} onCancel={update.onCancel} />
         : <SettingsAction
           aria-describedby={remoteVersion ? undefined : checkAgain ? `${statusId} ${statusId}-check` : statusId} title={checkAgain}
           disabled={update.disabled && !working} disabledFocusable={working} aria-busy={working || undefined}

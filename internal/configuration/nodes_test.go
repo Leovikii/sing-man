@@ -55,6 +55,38 @@ func TestComposeNodes(t *testing.T) {
 		}
 	}
 }
+func TestNodeTemplateLayout(t *testing.T) {
+	for desktop, template := range map[bool][]byte{true: windowsTemplate, false: linuxTemplate} {
+		for _, key := range []string{`"mtu":`, `"format": "binary"`, `"default_http_client":`, `"auto_redirect": false`} {
+			if bytes.Contains(template, []byte(key)) {
+				t.Errorf("unexpected template override %s (desktop=%v)", key, desktop)
+			}
+		}
+		raw, _, _, err := composeNodes([]byte(testLinks), desktop)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc struct{ Outbounds []json.RawMessage }
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatal(err)
+		}
+		nodes := doc.Outbounds[len(doc.Outbounds)-2:]
+		original := bytes.Replace(raw, []byte("[\n        \"proxy (2)\",\n        \"proxy (3)\"\n      ]"), []byte("[]"), 1)
+		for _, node := range nodes {
+			original = bytes.Replace(original, append([]byte(",\n    "), node...), nil, 1)
+		}
+		if !bytes.Equal(original, template) {
+			t.Errorf("template formatting changed (desktop=%v)", desktop)
+		}
+		for _, name := range []string{"", "unknown"} {
+			p := Profile{Source: "nodes", Template: name, Raw: raw, SubscriptionInfo: SubscriptionInfo{NodeCount: 2}}
+			if p.PreparePlatform(desktop) == nil || p.Template != name || !bytes.Equal(p.Raw, raw) {
+				t.Fatal("accepted invalid template", name)
+			}
+		}
+	}
+}
+
 func TestNoUsableNodes(t *testing.T) {
 	for _, raw := range []string{"", "not a link", strings.Repeat("A", MaxSize+1), `{"outbounds":[{"type":"direct"}]}`, "http://example.org:99999", "ss://broken", "vless://bad@example.org:443", "proxies: [*bad]"} {
 		if _, _, _, err := composeNodes([]byte(raw), true); err == nil {

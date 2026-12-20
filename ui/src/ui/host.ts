@@ -63,6 +63,7 @@ export interface HostSnapshot {
   inboundOverride?: InboundOverrideState
   dashboard: DashboardStatus
   canManageProfiles: boolean
+  canRestart?: boolean
   canRemoveCore?: boolean
   coreRemovalPending?: boolean
   ipv6Override?: boolean
@@ -86,6 +87,7 @@ export type HostCommand = Operation
   | { kind: 'setLogLevel'; value: string }
   | { kind: 'setUpdatePreview'; target: UpdateTarget; corePreview: boolean }
   | { kind: 'setAccelerate'; accelerate: boolean }
+  | { kind: 'cancelDownload'; target: UpdateTarget; id: string }
   | { kind: 'cleanDirectory'; target: 'work' }
   | { kind: 'removeCore' }
   | { kind: 'checkUpdate'; target: UpdateTarget; background?: boolean; corePreview?: boolean }

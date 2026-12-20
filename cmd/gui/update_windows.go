@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"io"
 	"log"
@@ -19,7 +20,16 @@ import (
 
 func (b *Backend) setUpdate(target, state, version, detail string, progress int) {
 	b.mu.Lock()
+	id, _ := b.updates[target]["id"].(string)
 	b.updates[target] = map[string]any{"state": state, "version": version, "progress": progress}
+	if state == "updating" && progress < 100 && b.cancelDownload != nil {
+		if id == "" {
+			id = rand.Text()
+		}
+		b.updates[target]["id"] = id
+	} else {
+		b.cancelDownload = nil
+	}
 	if state == "available" {
 		b.updates[target]["notes"] = detail
 	} else if state == "checkError" || state == "installError" {
@@ -121,6 +131,9 @@ func (b *Backend) update(ctx context.Context, input Command, next State, current
 		return err
 	}
 	b.setUpdate("core", "updating", asset.Version, "", 100)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	b.action.Lock()
 	defer b.action.Unlock()
 	b.mu.Lock()
@@ -247,6 +260,9 @@ func (b *Backend) updateApp(ctx context.Context, work string, input Command, pre
 		return err
 	}
 	b.setUpdate("app", "updating", release.Version, "", 100)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	helper, err := winservice.InstalledHelper()
 	if err != nil {
 		return err

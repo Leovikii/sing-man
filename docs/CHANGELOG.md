@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.0-rc.4
+
+- Cancel application and kernel downloads before installation. Accelerate public package downloads by default.
+- Leave Linux kernel installation and updates to the user.
+- Require a configured kernel before starting, protect external files and retry delayed startup during updates.
+- Use the sing-box default TUN MTU in new and regenerated node profiles on Windows and Linux. Local Windows tests saw intermittent upload resets with the default MTU. The cause is unconfirmed.
+- Preserve built-in JSON formatting when importing remote nodes and reject ambiguous profile sources.
+
 ## 0.1.0-rc.3
 
 - Restore Windows appearance settings and protect profile edits and local files.

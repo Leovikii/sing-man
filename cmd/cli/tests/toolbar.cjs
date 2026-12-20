@@ -48,7 +48,7 @@ async function checkFirstSetup(browser, origin) {
   await page.getByRole('tab', { name: 'App', exact: true }).click()
   const acceleration = page.getByRole('switch', { name: 'Download acceleration' }).and(page.locator(':enabled'))
   const previous = await acceleration.isChecked()
-  assert.equal(previous, false)
+  assert.equal(previous, true)
   const changed = page.waitForResponse(response => response.url().endsWith('/commands') && response.request().postDataJSON()?.kind === 'setAccelerate')
   await acceleration.press('Space')
   const response = await changed
@@ -496,7 +496,7 @@ async function checkVersionRows(browser) {
   for (const [state, labels, missingKernel, progress = 36, awaitingInstaller] of cases) {
     const page = await browser.newPage({ viewport: { width: 1040, height: 720 }, locale: 'en-US' })
     page.on('pageerror', reportError)
-    const update = { state, version: '9.9.9', progress, notes: '[Fixture release notes](https://example.test/notes)\n\n[Unsafe](javascript:alert(1)) <img src=x onerror=alert(1)>' }
+    const update = { state, id: 'test-download', version: '9.9.9', progress, notes: '[Fixture release notes](https://example.test/notes)\n\n[Unsafe](javascript:alert(1)) <img src=x onerror=alert(1)>' }
     const snapshot = {
       status: 'stopped', coreVersion: '1.14.7', appVersion: '0.1.0-test.1',
       profiles: [], logs: [], settings: {}, canManageProfiles: true, canRemoveCore: true, dashboard: { state: 'disabled' },
@@ -729,6 +729,13 @@ async function checkVersionRows(browser) {
       assert.equal(label, labels[i], state)
       if (state === 'updating') {
         assert.equal(await row.getByRole('status').filter({ hasText: progress === 100 ? 'Installing…' : `${progress}%` }).count(), 1)
+        const cancel = row.getByRole('button', { name: 'Cancel download' })
+        assert.equal(await cancel.count(), progress === 100 ? 0 : 1)
+        if (progress < 100) {
+          const sent = page.waitForRequest(r => r.url().endsWith('/commands') && r.postDataJSON()?.kind === 'cancelDownload')
+          await cancel.click()
+          assert.deepEqual((await sent).postDataJSON(), { kind: 'cancelDownload', target: i ? 'core' : 'app', id: 'test-download' })
+        }
       }
     }
     if (state === 'installError' && !missingKernel) {

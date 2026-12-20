@@ -34,6 +34,7 @@ type tuiSnapshot struct {
 	coreUpdate, appUpdate   manager.UpdateProgress
 	web, hasSite            bool
 	coreKnown, bootKnown    bool
+	canStart                bool
 	boot, delay, accelerate bool
 	corePreview, appPreview bool
 	err                     error
@@ -68,6 +69,7 @@ func readTUISnapshot(ctx context.Context) tuiSnapshot {
 	state.boot, state.delay = local.Boot != nil && *local.Boot, local.Delayed
 	state.bootKnown = coreErr == nil && localErr == nil
 	if state.coreKnown && core.Version != "" {
+		state.canStart = localErr == nil && local.CanStart(core.Config)
 		delayed, err := platform.CoreBootDelayed(ctx)
 		state.boot, state.delay = local.Startup(core.Boot, delayed)
 		state.bootKnown = localErr == nil && err == nil
@@ -127,6 +129,8 @@ func (s *tui) command(command manager.Command) func() {
 	switch command.Kind {
 	case "checkUpdate":
 		activity = "Checking for updates…"
+	case "cancelDownload":
+		activity = "Canceling download…"
 	case "installUpdate":
 		activity = "Scheduling update…"
 	case "cleanDirectory":
@@ -181,6 +185,11 @@ func (s *tui) updateRow(target, display string) tuiRow {
 		state = s.state.appUpdate
 	}
 	if state.State == "updating" {
+		if state.ID != "" && state.Percent < 100 {
+			return tuiRow{text: s.updateLine(target, display), cells: []tuiCell{
+				s.button("Cancel download", s.command(manager.Command{Kind: "cancelDownload", Target: target, ID: state.ID})),
+			}}
+		}
 		return s.heading(s.updateStatus(target, display, state.Percent))
 	}
 	command := manager.Command{Kind: "checkUpdate", Target: target}
@@ -217,7 +226,7 @@ func (s *tui) serviceButton(kind string) tuiCell {
 	} else if kind == "restart" {
 		label, activity = "Restart", "Restarting sing-box…"
 	}
-	if !s.state.coreKnown || s.state.core.Version == "" || kind == "restart" && !s.state.core.Running {
+	if !s.state.coreKnown || s.state.core.Version == "" || kind != "stop" && !s.state.canStart || kind == "restart" && !s.state.core.Running {
 		return s.button(label, nil)
 	}
 	return s.action(label, activity, func(ctx context.Context) error { return (manager.Manager{Version: version}).RunLocal(ctx, kind, "") })
@@ -252,7 +261,7 @@ func (s *tui) kernelRows() []tuiRow {
 	}
 	update := s.updateRow("core", "sing-box")
 	installed := s.state.coreKnown && s.state.core.Version != ""
-	if installed && len(update.cells) > 0 {
+	if installed && s.state.coreUpdate.State != "updating" {
 		remove := s.confirmed("Uninstall sing-box", "sing-box", s.command(manager.Command{Kind: "removeCore"}))
 
 		update.cells = append(update.cells, remove)
@@ -263,7 +272,11 @@ func (s *tui) kernelRows() []tuiRow {
 	}
 	rows = append(rows, s.section("General"))
 	if installed && s.state.bootKnown {
-		rows = append(rows, s.toggle("Run at startup", s.state.boot, func(on bool) { bootSetting(true, on) }))
+		label := "Run at startup"
+		if s.state.boot && !s.state.canStart {
+			label = "Run at startup after configuration"
+		}
+		rows = append(rows, s.toggle(label, s.state.boot, func(on bool) { bootSetting(true, on) }))
 		if s.state.boot {
 			rows = append(rows, s.toggle("Startup delay", s.state.delay, func(on bool) { bootSetting(false, on) }))
 		}

@@ -139,11 +139,52 @@ func TestRemovingActiveConfigDisablesStandaloneCoreBoot(t *testing.T) {
 	}
 }
 
+func TestExternalConfigurationRequiresCapturedOriginal(t *testing.T) {
+	previous := coreOriginPath
+	defer func() { coreOriginPath = previous }()
+	coreOriginPath = filepath.Join(t.TempDir(), "origin.json")
+	const path = "/etc/sing-box/config.json"
+	for _, raw := range []string{`{}`, `{"inbounds":[]}`, `{"inbounds":[{"type":"mixed"}]}`} {
+		data := []byte(raw)
+		saved, err := json.Marshal(coreOrigin{Path: path, Content: data})
+		if err != nil || os.WriteFile(coreOriginPath, saved, 0600) != nil {
+			t.Fatal("write origin", err)
+		}
+		if externalConfig(path, data) != strings.Contains(raw, "mixed") || externalConfig(path+".other", data) || externalConfig(path, append(data, ' ')) {
+			t.Fatal(raw)
+		}
+	}
+}
+
+func TestUnappliedProfileDoesNotOwnSystemConfig(t *testing.T) {
+	isolatedMaintenance(t)
+	id := "00000000-0000-4000-8000-000000000001"
+	state := State{Schema: 1, ActiveProfileID: id, Profiles: []profile{{ID: id, Source: "local"}}}
+	core := platform.Core{Version: "fixture", Boot: true, Config: filepath.Join(StateDir, "external.json")}
+	raw := []byte(`{"route":{}}`)
+	if err := os.WriteFile(core.Config, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := commitProfileCache(id, profileCache{Raw: raw}, state); err != nil {
+		t.Fatal(err)
+	}
+	if err := (Manager{}).manageProfile(t.Context(), state, core, command{Kind: "removeProfile", ID: id}); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(core.Config); err != nil || !bytes.Equal(data, raw) {
+		t.Fatal("external config changed", err)
+	}
+	if next, err := readState(); err != nil || next.ActiveProfileID != "" || len(next.Profiles) != 0 {
+		t.Fatal(next, err)
+	}
+}
+
 func TestRestoreCoreConfigurationAfterPackageRemoval(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("requires a root-owned configuration directory")
 	}
-	root, err := os.MkdirTemp("/run", "sing-man-config-test-")
+	// OpenWrt links /run into /tmp, which the configuration guard rejects.
+	root, err := os.MkdirTemp("/root", "sing-man-config-test-")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -263,8 +304,8 @@ func TestCoreProbe(t *testing.T) {
 
 func TestGlobalDownloadAccelerationPersistence(t *testing.T) {
 	isolatedMaintenance(t)
-	if readUpdate("core").Accelerate || readUpdate("app").Accelerate {
-		t.Fatal("acceleration was enabled by default")
+	if !readUpdate("core").Accelerate || !readUpdate("app").Accelerate {
+		t.Fatal("acceleration was disabled by default")
 	}
 	if err := setUpdate("app", updateState{State: "available", Version: "2.0.0", CheckedAt: 123}); err != nil {
 		t.Fatal(err)
@@ -570,6 +611,22 @@ func TestOverrideDefaultAndExplicitPreference(t *testing.T) {
 		loaded, err := readStateFile(path)
 		if err != nil || loaded.Overrides != enabled {
 			t.Fatalf("preference changed after reload: %+v, %v", loaded, err)
+		}
+	}
+}
+
+func TestUnknownDeviceSchemaIsNotMigrated(t *testing.T) {
+	isolatedMaintenance(t)
+	path := filepath.Join(StateDir, "device.json")
+	for _, raw := range []string{`{}`, `{"schemaVersion":2}`} {
+		if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := readState(); err == nil {
+			t.Fatal("accepted unknown device schema", raw)
+		}
+		if got, err := os.ReadFile(path); err != nil || string(got) != raw {
+			t.Fatal("changed device state", err)
 		}
 	}
 }

@@ -55,7 +55,6 @@
         "172.19.0.1/30",
         "fdfe:dcba:9876::1/126"
       ],
-      "mtu": 9000,
       "auto_route": true,
       "auto_redirect": true,
       "interface_name": "singbox0"
@@ -176,20 +175,17 @@
       {
         "type": "remote",
         "tag": "geoip-cn",
-        "format": "binary",
         "url": "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-cn.srs"
       },
       {
         "type": "remote",
         "tag": "geosite-cn",
-        "format": "binary",
         "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-cn.srs"
       }
     ],
     "final": "proxy",
     "auto_detect_interface": true,
-    "default_domain_resolver": "dns-direct",
-    "default_http_client": "rule-download"
+    "default_domain_resolver": "dns-direct"
   },
   "experimental": {
     "cache_file": {

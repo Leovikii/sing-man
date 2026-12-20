@@ -1,6 +1,7 @@
 *.sh text eol=lf
 *.init text eol=lf
 *.go text eol=lf
+internal/configuration/templates/*.json text eol=lf
 *.pem text eol=lf
 *.ed25519 -text
 *.yml text eol=lf

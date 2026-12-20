@@ -34,6 +34,30 @@ func TestBootLockRecovery(t *testing.T) {
 	})
 }
 
+func TestBootWaitsForUpdate(t *testing.T) {
+	isolatedMaintenance(t)
+	synctest.Test(t, func(t *testing.T) {
+		lock, err := Lock()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer lock.Close()
+		if err := setUpdate("core", updateState{State: "updating", QueuedAt: time.Now().Unix()}); err != nil {
+			t.Fatal(err)
+		}
+		time.AfterFunc(time.Minute, func() { lock.Close() })
+		got, err := bootLock(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer got.Close()
+		start := time.Now()
+		if _, err := bootLock(t.Context()); !errors.Is(err, errBusy) || time.Since(start) < 12*time.Minute {
+			t.Fatal("update lock did not time out", err)
+		}
+	})
+}
+
 func TestRollbackBootSettings(t *testing.T) {
 	for _, step := range []string{"service", "save", "sync", "success"} {
 		t.Run(step, func(t *testing.T) {
