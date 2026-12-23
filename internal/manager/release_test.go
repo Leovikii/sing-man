@@ -1,31 +1,39 @@
 package manager
 
 import (
-	"bytes"
 	"os"
 	"path/filepath"
 	"testing"
 
-	"github.com/Leovikii/sing-man/internal/apprelease"
+	"github.com/Leovikii/sing-man/internal/platform"
 )
 
-func TestReleasePin(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "release.pub")
-	for _, saved := range []string{string(apprelease.PublicKey), "unrelated"} {
-		if err := os.WriteFile(path, []byte(saved), 0600); err != nil {
-			t.Fatal(err)
-		}
-		key, err := releaseKey(path)
-		got, readErr := os.ReadFile(path)
-		if readErr != nil {
-			t.Fatal(readErr)
-		}
-		if saved == "unrelated" {
-			if err == nil || string(got) != saved {
-				t.Fatal("replaced or trusted an unknown pin")
-			}
-		} else if err != nil || !bytes.Equal(got, apprelease.PublicKey) || !bytes.Equal(key, got) {
-			t.Fatalf("failed to verify release key: %v", err)
-		}
+func TestAppUpdatesWithoutInstalledKey(t *testing.T) {
+	isolatedMaintenance(t)
+	id := platform.ID
+	t.Cleanup(func() { platform.ID = id })
+	platform.ID = "debian"
+	m := Manager{Version: "0.1.0"}
+	if got := m.updates(platform.Core{}, false, nil)["app"].State; got != "idle" {
+		t.Fatalf("app update state = %q", got)
+	}
+	if err := startUpdate("app", ""); err == nil || err.Error() != "check for an application update first" {
+		t.Fatalf("unexpected update precondition: %v", err)
+	}
+	// An invalid local source exercises the check without contacting GitHub.
+	if err := os.WriteFile(filepath.Join(ConfigDir, "release-source"), []byte("invalid"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if !m.backgroundAppUpdate(t.Context()) || m.backgroundAppUpdate(t.Context()) {
+		t.Fatal("expected one background check followed by throttling")
+	}
+	if err := os.WriteFile(filepath.Join(ConfigDir, "release.pub"), []byte("obsolete"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.checkUpdate(t.Context(), "app", false); err != nil {
+		t.Fatal(err)
+	}
+	if got := readUpdate("app"); got.State != "checkError" || got.Error != "invalid release source" {
+		t.Fatalf("legacy key blocked the release check: %+v", got)
 	}
 }

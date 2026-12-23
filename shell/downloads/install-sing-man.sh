@@ -326,7 +326,6 @@ else
     base="$RELEASE_REPO/v$version"
     download_manifest "$asset" "$RELEASE_METADATA/v$version" || die 'Could not download the release manifest.'
 fi
-saved_key=/etc/sing-man/release.pub
 printf '%s\n' "$RELEASE_KEY" > "$tmp/release.pub"
 verify_manifest "$manifest" "$signature" "$tmp/release.pub" 2>/dev/null || die 'Invalid release signature.'
 read_manifest "$manifest" "$arch" && valid_version "$release" &&
@@ -371,9 +370,6 @@ restart_webui=''
 if [ -f /etc/sing-man/settings.json ] && grep -Eq '"webUI"[[:space:]]*:[[:space:]]*true' /etc/sing-man/settings.json; then
     restart_webui=1
 fi
-if [ -f "$saved_key" ]; then
-    cmp -s "$tmp/release.pub" "$saved_key" || die 'The installed release key differs.'
-fi
 if [ "$platform" = openwrt ]; then
     set -- add --allow-untrusted --force-reinstall
     if [ -n "$file" ] && apk info --exists ca-bundle >/dev/null 2>&1; then
@@ -386,13 +382,6 @@ fi
 [ "$(sing-man version)" = "Sing Man $release" ] || die 'Installed application version mismatch.'
 mkdir -p "$state"
 chmod 0700 "$state"
-if ! cmp -s "$tmp/release.pub" "$saved_key"; then
-    key_stage=$(mktemp "$saved_key.XXXXXX")
-    cp "$tmp/release.pub" "$key_stage" && mv -f "$key_stage" "$saved_key" || {
-        rm -f "$key_stage"
-        die 'Could not save the release key.'
-    }
-fi
 rm -rf -- "$tmp"
 exec 9>&-
 printf 'Installed Sing Man %s\n' "$release"

@@ -46,6 +46,8 @@ async function checkFirstSetup(browser, origin) {
   assert.equal(await page.locator('.app-shell').evaluate(el => getComputedStyle(el).animationName), 'none')
   await settings.click()
   await page.getByRole('tab', { name: 'App', exact: true }).click()
+  const appRow = page.locator('.version-row').first()
+  await appRow.getByRole('button', { name: 'Check for updates', exact: true }).waitFor()
   const acceleration = page.getByRole('switch', { name: 'Download acceleration' }).and(page.locator(':enabled'))
   const previous = await acceleration.isChecked()
   assert.equal(previous, true)
