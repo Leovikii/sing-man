@@ -16,6 +16,7 @@ beforeEach(t => {
 })
 
 const signal = new AbortController().signal
+const activeTime = snapshot => snapshot.profiles.find(p => p.id === snapshot.activeProfileId).updatedAt
 
 test('the OpenWrt fixture updates and previews each profile', async () => {
   const client = createMockHost('openwrt', 'update-failure')
@@ -24,17 +25,17 @@ test('the OpenWrt fixture updates and previews each profile', async () => {
   assert(before.canManageProfiles)
   assert.equal(before.source, undefined)
   const failed = await client.execute({ kind: 'update' }, signal)
-  assert.equal(failed.updatedAt, before.updatedAt)
+  assert.equal(activeTime(failed), activeTime(before))
   assert.equal(failed.notice.intent, 'error')
   const updated = await client.execute({ kind: 'update' }, signal)
-  assert.notEqual(updated.updatedAt, before.updatedAt)
+  assert.notEqual(activeTime(updated), activeTime(before))
   assert.equal(updated.status, 'running')
   assert.equal(JSON.parse((await client.readConfiguration(before.activeProfileId, signal, true)).content).inbounds[0].type, 'tun')
   const selected = await client.execute({ kind: 'selectProfile', id: 'Travel' }, signal)
   assert.equal(selected.activeProfileId, 'Travel')
   assert.equal(JSON.parse((await client.readConfiguration('Travel', signal, true)).content).inbounds[0].type, 'mixed')
   const reselected = await client.execute({ kind: 'selectProfile', id: before.activeProfileId }, signal)
-  assert.equal(reselected.updatedAt, updated.updatedAt)
+  assert.equal(activeTime(reselected), activeTime(updated))
 })
 
 test('profile management uses stable IDs and tracks which file was downloaded', async () => {
@@ -84,7 +85,7 @@ test('local files and node subscriptions can be managed without switching', asyn
   const nodes = await client.execute({ kind: 'saveProfile', source: 'nodes', id, name: 'Home', address: 'https://example.org/sub' }, signal)
   assert.equal(nodes.profiles.at(-1).source, 'nodes')
   const updated = await client.execute({ kind: 'update', id }, signal)
-  assert.equal(updated.updatedAt, before.updatedAt)
+  assert.equal(activeTime(updated), activeTime(before))
   assert.equal(updated.activeProfileId, before.activeProfileId)
   await client.execute({ kind: 'removeProfile', id }, signal)
 })

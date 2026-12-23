@@ -39,6 +39,7 @@ export function useHost(client: FrontendHost) {
       if (!request.signal.aborted) accept(next)
     } catch {
       if (!request.signal.aborted) {
+        if (client.windowControls && !document.hidden && !sleeping.current) setDashboardReady(true)
         setUnavailable(true)
         queued.current = 0
         retryAfter.current = Date.now() + 5000

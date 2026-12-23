@@ -8,7 +8,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"io/fs"
 	"log"
 	"net"
 	"net/http"
@@ -420,7 +419,11 @@ func resetWebUICredentials(ctx context.Context, out io.Writer) error {
 }
 
 func changeListener(ctx context.Context, out io.Writer, bind string, names []string) error {
-	return changeSiteTo(ctx, func(site *server.Site) error { return site.SetListener(bind, names) }, true, out)
+	err := changeSiteTo(ctx, func(site *server.Site) error { return site.SetListener(bind, names) }, names == nil, out)
+	if names != nil && errors.Is(err, os.ErrNotExist) {
+		return errors.New("initialize the WebUI before setting --names")
+	}
+	return err
 }
 
 func withoutEcho(terminal *unix.Termios, read func() error) error {
@@ -666,14 +669,7 @@ func worker() error {
 		return err
 	}
 	defer listener.Close()
-	data, err := fs.ReadFile(assets.Frontend(), "preferences.defaults.json")
-	if err != nil {
-		return err
-	}
 	app := manager.Manager{Version: version}
-	if err := json.Unmarshal(data, &app.Defaults); err != nil {
-		return err
-	}
 	routes := http.NewServeMux()
 	routes.Handle("/", app.Handler())
 	routes.HandleFunc("POST /setup-credentials", func(w http.ResponseWriter, r *http.Request) {

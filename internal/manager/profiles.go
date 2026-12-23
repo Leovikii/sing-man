@@ -177,6 +177,9 @@ func replaceProfileCache(ctx context.Context, before, state State, id string, ca
 		return errors.New("profile changed while preparing the update")
 	}
 	undo := configurationUndo{Old: cache, State: before, ProfileID: id}
+	if err := os.MkdirAll(StateDir, 0o750); err != nil {
+		return err
+	}
 	if err := store.WriteJSON(configTransaction, undo); err != nil {
 		return err
 	}

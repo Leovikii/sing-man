@@ -95,6 +95,15 @@ func (input Command) confirmedUpdate(resolved string, missingCore bool) bool {
 	return resolved == input.ExpectedVersion
 }
 
+// A slow download must not consume the service install and adoption budget.
+func (b *Backend) coreInstallContext(download context.Context) (context.Context, context.CancelFunc, error) {
+	if err := download.Err(); err != nil {
+		return nil, nil, err
+	}
+	ctx, cancel := context.WithTimeout(b.context, 2*time.Minute)
+	return ctx, cancel, nil
+}
+
 func (b *Backend) update(ctx context.Context, input Command, next State, currentCore string) error {
 	work, err := os.MkdirTemp(b.dir, "update-")
 	if err != nil {
@@ -131,9 +140,11 @@ func (b *Backend) update(ctx context.Context, input Command, next State, current
 		return err
 	}
 	b.setUpdate("core", "updating", asset.Version, "", 100)
-	if err := ctx.Err(); err != nil {
+	ctx, cancel, err := b.coreInstallContext(ctx)
+	if err != nil {
 		return err
 	}
+	defer cancel()
 	b.action.Lock()
 	defer b.action.Unlock()
 	b.mu.Lock()

@@ -102,12 +102,6 @@ version::compare() {
     printf '0\n'
 }
 
-version::gt() {
-    local result
-    result=$(version::compare "$1" "$2") || return 1
-    [[ "$result" -gt 0 ]]
-}
-
 version::ge() {
     local result
     result=$(version::compare "$1" "$2") || return 1

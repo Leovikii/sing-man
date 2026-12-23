@@ -22,7 +22,6 @@ import (
 )
 
 var corePending = StateDir + "/core.pending"
-var coreCache = StateDir + "/core-current" + platform.Extension()
 
 const defaultCoreConfig = `{"inbounds":[],"outbounds":[{"type":"direct","tag":"direct"}]}`
 
@@ -344,9 +343,6 @@ func uninstallCoreLocked(ctx context.Context, accelerate bool) (result error) {
 	if err := saveState(state); err != nil {
 		return err
 	}
-	if err := restoreFile(coreCache, nil); err != nil {
-		return err
-	}
 	job := readUpdate("core")
 	if err := setUpdate("core", updateState{State: "idle", Accelerate: job.Accelerate, Preview: job.Preview}); err != nil {
 		return err
@@ -514,9 +510,6 @@ func installCorePackage(ctx context.Context, core platform.Core, job *updateStat
 	}
 	state.Managed = true
 	if err := saveState(state); err != nil {
-		return err
-	}
-	if err := restoreFile(coreCache, nil); err != nil {
 		return err
 	}
 	return os.Remove(corePending)

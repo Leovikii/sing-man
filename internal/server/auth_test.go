@@ -107,6 +107,9 @@ func TestManagementInterfaceOrder(t *testing.T) {
 		rank("br-lan") >= rank("eth0") || rank("eth0") >= rank("docker0") {
 		t.Fatal("management interface order")
 	}
+	if names := managementNames("0.0.0.0", []string{"::1"}, false); len(names) != 1 || names[0] != "127.0.0.1" {
+		t.Fatal(names)
+	}
 	names := managementNames("::", []string{"panel.example", "192.0.2.2"}, true)
 	if len(names) != 2 || names[0] != "panel.example" {
 		t.Fatal(names)

@@ -133,6 +133,12 @@ func newBackend(dir string) (*Backend, error) {
 	if err := b.loadDesktop(); err != nil {
 		return nil, err
 	}
+	// An installer can terminate the old process before its deferred cleanup.
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	winservice.CleanStages(dir, entries, "update-")
 	b.context, b.cancel = context.WithCancel(context.Background())
 	b.coreVersion, _ = winservice.InstalledVersion()
 	b.serviceUnavailable = winservice.Available() != nil
@@ -383,7 +389,7 @@ func (b *Backend) Snapshot() map[string]any {
 		"revision":    b.revision.Load(),
 		"directories": map[string]string{"data": b.dir, "work": desktopWorkDir()},
 		"status":      status, "mode": nil, "profiles": profiles, "activeProfileId": nullable(b.state.Active),
-		"appVersion": version, "coreVersion": nullable(b.coreVersion), "updatedAt": nullable(profile.UpdatedAt),
+		"appVersion": version, "coreVersion": nullable(b.coreVersion),
 		"logs": slices.Clone(b.logs), "settings": map[string]any{"accelerate": b.state.Accelerate,
 			"autostart": b.autostart.Load(), "autoConnect": b.state.AutoConnect, "closeAction": b.state.CloseAction,
 		},

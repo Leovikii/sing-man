@@ -293,6 +293,7 @@ async function checkWindowsHost(browser) {
       window.revision = 0
       window.reads = 0
       window.acks = []
+      window.failRead = true
       window.trayId = 7
       window.hostCalls = []
       window.callbacks = {}
@@ -313,7 +314,7 @@ async function checkWindowsHost(browser) {
           case 'Execute':
           case 'Snapshot': {
             const command = method.endsWith('Execute')
-            if (command) {
+            if (command && id.kind !== 'retry') {
               window.autostart = id.settings.autostart
               window.invalidate({ data: ++window.revision })
             } else {
@@ -321,7 +322,7 @@ async function checkWindowsHost(browser) {
               if (window.failRead) { window.failRead = false; throw new Error('temporary read failure') }
             }
             const revision = window.revision
-            if (command && !window.autostart) window.invalidate({ data: ++window.revision })
+            if (command && id.kind !== 'retry' && !window.autostart) window.invalidate({ data: ++window.revision })
             return { revision, status: window.running ? 'running' : 'stopped', appVersion: '0.1.0', coreVersion: '1.14.7', logs: [], canManageProfiles: true,
               activeProfileId: 'a', profiles: [{ id:'a', name:'Home', source:'local', updatedAt:window.updatedAt }],
               settings: { closeAction: 'ask', autoConnect: 'smart', autostart: !!window.autostart },
@@ -335,11 +336,23 @@ async function checkWindowsHost(browser) {
     return serveAsset(route, path.resolve('cmd/gui/frontend/dist', url === '/' ? 'index.html' : url.slice(1)))
   })
   await page.goto('http://sing-man.test/')
+  const retry = page.getByRole('button', { name: 'Retry', exact: true })
+  await retry.click()
   await page.locator('.fui-Toast').filter({ hasText: 'The operation failed' }).waitFor()
   assert.deepEqual(await page.evaluate(() => window.acks), [7])
   await page.getByRole('button', { name: 'Dismiss error' }).click()
   await page.locator('.fui-Toast').waitFor({ state: 'hidden' })
   const reads = () => page.evaluate(() => window.reads)
+  const visibility = hidden => page.evaluate(value => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value })
+    document.dispatchEvent(new Event('visibilitychange'))
+    window.invalidate()
+  }, hidden)
+  await visibility(true)
+  await page.evaluate(() => { window.failRead = true })
+  await visibility(false)
+  await retry.click()
+  await retry.waitFor({ state: 'hidden' })
   const initial = await reads()
   await page.clock.runFor(20000)
   await page.evaluate(() => {
@@ -353,11 +366,6 @@ async function checkWindowsHost(browser) {
   await page.clock.fastForward(11000)
   assert.equal(await reads(), initial + 2)
   assert.equal(await page.locator('.fui-Toast').count(), 0)
-  const visibility = hidden => page.evaluate(value => {
-    Object.defineProperty(document, 'hidden', { configurable: true, value })
-    document.dispatchEvent(new Event('visibilitychange'))
-    window.invalidate()
-  }, hidden)
   await visibility(true)
   await page.clock.fastForward(360000)
   assert.equal(await reads(), initial + 2)
@@ -546,10 +554,7 @@ async function checkVersionRows(browser) {
           snapshot.status = 'stopped'
           snapshot.dashboard = { state: 'disabled' }
         }
-        if (command.kind === 'update') {
-          await download.promise
-          snapshot.updatedAt = new Date().toISOString()
-        }
+        if (command.kind === 'update') await download.promise
         if (command.kind === 'start') {
           await start.promise
           snapshot.status = 'running'

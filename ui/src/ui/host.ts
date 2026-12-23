@@ -9,11 +9,6 @@ export interface HostProfile {
   source: 'local' | 'subscription' | 'nodes'
   address?: string
   updatedAt?: string
-  nodeCount?: number
-  skippedCount?: number
-  used?: number
-  total?: number
-  expire?: number
 }
 export interface HostLog { sequence?: number; time: string; level: 'INFO' | 'WARN' | 'ERROR'; message: HostMessage }
 export interface HostNotice { message: HostMessage; intent: 'success' | 'error' }
@@ -55,7 +50,6 @@ export interface HostSnapshot {
   mode: Mode | null
   profiles: readonly HostProfile[]
   activeProfileId: string | null
-  updatedAt: string | null
   coreVersion: string | null
   appVersion?: string
   logs: readonly HostLog[]
@@ -162,7 +156,7 @@ export function configAddress(value: string) {
 export function emptySnapshot(): HostSnapshot {
   return {
     status: 'loading', mode: null, profiles: [], activeProfileId: null,
-    updatedAt: null, coreVersion: null, logs: [], settings: {},
+    coreVersion: null, logs: [], settings: {},
     dashboard: { state: 'unavailable', canOpenInBrowser: false }, canManageProfiles: false,
   }
 }

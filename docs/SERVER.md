@@ -34,7 +34,7 @@ Use 1–5 or Tab to change tabs. In **Configuration**, move with the arrow keys 
 
 To close the directory paths or profile preview, press Esc or `q`, or click ×. Some terminals require Shift while dragging to select text in the preview.
 
-Use `sing-man webui enable` or `disable` to change availability. Use `sing-man webui start`, `stop` or `restart` for the current process and `sing-man webui autostart enable` or `disable` for startup at boot. Check readiness with `sing-man webui status --wait --url`. Change the listener with `sing-man webui listen --bind IP:PORT [--names NAMES]`.
+Use `sing-man webui enable` or `disable` to change availability. Use `sing-man webui start`, `stop` or `restart` for the current process and `sing-man webui autostart enable` or `disable` for startup at boot. Check readiness with `sing-man webui status --wait --url`. Change the listener with `sing-man webui listen --bind IP:PORT [--names NAMES]`. Initialize the WebUI before using `--names`.
 
 ## Manage sing-box
 

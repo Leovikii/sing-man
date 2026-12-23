@@ -58,6 +58,8 @@ printf '\033[D\r3' >&3
 wait_for 'Listen address'
 printf 'q' >&3
 wait_for '[?1049l'
+echo "sing-man webui listen --bind 0.0.0.0:9091 --names localhost >/tmp/names 2>&1 || { grep -q 'initialize the WebUI' /tmp/names && test ! -e /etc/sing-man/host.json && echo names-'rejected'; }" >&3
+wait_for 'names-rejected'
 echo "sing-man webui status | grep 'Enabled: false' && ! grep -i ':2383 .* 0A ' /proc/net/tcp* && sing-man init --webui --names localhost && sing-man init && sing-man webui status --wait && echo web-'ready'" >&3
 wait_for 'web-ready'
 "$@" http://localhost:19784/

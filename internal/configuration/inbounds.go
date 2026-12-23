@@ -63,12 +63,15 @@ func desktopIPv6Available(original []inbound, tun int) bool {
 	if json.Unmarshal(original[tun]["address"], &addresses) != nil {
 		return false
 	}
+	var preset, other bool
 	for _, address := range addresses {
 		if address == desktopIPv6 {
-			return true
+			preset = true
+		} else if address != "" {
+			other = true
 		}
 	}
-	return false
+	return preset && other
 }
 
 func DesktopInbounds(raw []byte, mode string, disableIPv6 bool) ([]byte, error) {
@@ -103,7 +106,7 @@ func DesktopInbounds(raw []byte, mode string, disableIPv6 bool) ([]byte, error) 
 						addresses = append(addresses, address)
 					}
 				}
-				if len(addresses) != len(originalAddresses) {
+				if len(addresses) > 0 && len(addresses) != len(originalAddresses) {
 					in["address"], _ = json.Marshal(addresses)
 				}
 			}

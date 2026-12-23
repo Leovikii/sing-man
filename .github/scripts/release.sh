@@ -28,7 +28,7 @@ debian="sing-man-debian-amd64-$version.deb"
 openwrt="sing-man-openwrt-x86_64-$version.apk"
 assets=("$windows" "$debian" "$openwrt")
 expected_assets=$(printf '%s\n' "${assets[@]}" | sort)
-metadata=(latest.json)
+metadata=()
 for name in sing-man-windows-x64-setup.exe sing-man-debian-amd64.deb sing-man-openwrt-x86_64.apk; do
     metadata+=("$name.manifest" "$name.manifest.ed25519")
 done
@@ -102,11 +102,7 @@ dest="$work/metadata"
 folder="releases/$tag"
 printf '%s\n' "$notes" > "$work/notes"
 cd "$2"
-jq -n --arg version "$version" --arg url "$release_url/releases/download/$tag/$windows" \
-    --arg manifest "sing-man-windows-x64-setup.exe.manifest" \
-    '{version: $version, platforms: {"windows-x86_64-nsis": {url: $url, manifest: $manifest}}}' > latest.json
-sha256sum "${assets[@]}" "${metadata[@]}" > SHA256SUMS
-sha256sum -c SHA256SUMS
+for file in "${assets[@]}" "${metadata[@]}"; do test -s "$file" && test -r "$file" || exit 1; done
 
 verify_assets() {
     local release=$1 asset digest size

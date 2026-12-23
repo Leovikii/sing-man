@@ -1,10 +1,8 @@
-/js/*.user.js
 .claude
 .build-tools/
 node_modules/
 dist/
 /output/
-target/
 test-results/
 private.pem
 *-private.pem

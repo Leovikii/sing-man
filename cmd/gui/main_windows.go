@@ -107,6 +107,7 @@ func main() {
 		if err := requestQuit(lock, instance); err != nil {
 			log.Fatal(err)
 		}
+		defer windows.ReleaseMutex(lock)
 		if os.Args[1] == "--prepare-uninstall" {
 			root, err := os.UserCacheDir()
 			if err != nil {

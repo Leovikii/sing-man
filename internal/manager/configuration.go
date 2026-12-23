@@ -136,11 +136,11 @@ func (m Manager) applyConfiguration(ctx context.Context, state State, core platf
 	}
 	next.Raw = target.Raw
 	allowOverrides := state.Overrides && web
-	if oneOf(input.Kind, "mode", "setLogLevel") && !allowOverrides {
+	if slices.Contains([]string{"mode", "setLogLevel"}, input.Kind) && !allowOverrides {
 		return errors.New("configuration overrides are disabled")
 	}
 	if input.Kind == "mode" {
-		if !oneOf(input.Value, "all", "config") || cached.Raw == nil {
+		if !slices.Contains([]string{"all", "config"}, input.Value) || cached.Raw == nil {
 			return errors.New("configuration does not support changing the port scope")
 		}
 		if _, err := configuration.WithoutPortLimits(cached.Raw, false); err != nil && (input.Value == "all" || !target.AllPorts) {
@@ -149,7 +149,7 @@ func (m Manager) applyConfiguration(ctx context.Context, state State, core platf
 		target.AllPorts = input.Value == "all"
 	}
 	if input.Kind == "setLogLevel" {
-		if !oneOf(input.Value, "", "trace", "debug", "info", "warn", "error", "fatal", "panic") {
+		if !slices.Contains([]string{"", "trace", "debug", "info", "warn", "error", "fatal", "panic"}, input.Value) {
 			return errors.New("invalid sing-box log level")
 		}
 		target.LogLevel = input.Value
@@ -489,7 +489,13 @@ func Recover(dispatch func() error) error {
 		return err
 	}
 	defer lock.Close()
-	return errors.Join(reconcileQueuedUpdates(), cleanUpdateFiles(StateDir))
+	if err := CheckMaintenance(); err != nil {
+		if IsBusy(err) {
+			return nil
+		}
+		return err
+	}
+	return cleanUpdateFiles(StateDir)
 }
 
 func recoverPending(ctx context.Context) error {
@@ -536,8 +542,12 @@ func cleanUpdateFiles(dir string) error {
 				}
 			}
 		}
-		if err := restoreFile(filepath.Join(dir, target+"-current"+platform.Extension()), nil); err != nil {
-			return err
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() && strings.HasPrefix(entry.Name(), "cancel-") {
+			if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

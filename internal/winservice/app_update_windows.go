@@ -34,7 +34,7 @@ func WithStagedApplicationUpdate(source string, currentVersion func() (string, e
 	if err != nil {
 		return err
 	}
-	cleanStages(root, entries, "app-update-")
+	CleanStages(root, entries, "app-update-")
 	current, err := currentVersion()
 	if err != nil {
 		return err

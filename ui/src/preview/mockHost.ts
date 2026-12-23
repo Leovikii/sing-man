@@ -46,7 +46,6 @@ export function createMockHost(configuration: ConfigurationFixture, scenario: Sc
     logLevelOverride: openwrt && overridesEnabled && profileDownloaded.get(model.profile) ? logLevels.get(model.profile) ?? '' : undefined,
     activeProfileId: model.profile || null, profiles: availableProfiles.map(p => ({ ...p, updatedAt: profileDownloaded.get(p.id) ?? undefined })), settings,
     inboundOverride: { editable: !openwrt, enabled: overrideInbounds, restartRequired: model.status === 'running' && runningWithOverride !== overrideInbounds },
-    updatedAt: profileDownloaded.get(model.profile) ?? null,
     dashboard: { state: 'browserOnly' }, canManageProfiles: true, canRestart: Boolean(model.profile),
     logs: model.logs.map(({ time, level, message }) => ({ time, level, message: { key: message } })),
     notice: model.notice ? { message: { key: model.notice.message }, intent: model.notice.intent } : undefined,

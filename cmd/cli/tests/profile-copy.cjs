@@ -20,14 +20,15 @@ module.exports = async function checkProfileCopy(browser, serveAsset, reportErro
     const snapshot = {
       directories: { data: '/etc/sing-man', work: '/var/lib/sing-box' },
       status: 'running', appVersion: '0.1.0-rc.2', coreVersion: '1.14.6', activeProfileId: 'a',
-      profiles: [{ id: 'a', name: 'Home', source: 'nodes', updatedAt: new Date(Date.now() - 5 * 60_000).toISOString(), address: 'https://example.test/nodes', nodeCount: 2, skippedCount: 8, used: 1024, total: 1073741824, expire: 1800000000 },
+      profiles: [{ id: 'a', name: 'Home', source: 'nodes', updatedAt: new Date(Date.now() - 5 * 60_000).toISOString(), address: 'https://example.test/nodes' },
         { id: 'b', name: longName, source: 'local' },
         ...Array.from({ length: 30 }, (_, i) => ({ id: 'local-' + i, name: 'Local ' + i, source: 'local' })),
-        { id: 'c', name: 'Office', source: 'subscription', updatedAt: '2020-01-02T12:00:00', address: 'https://example.test/full', nodeCount: 7, skippedCount: 8, used: 2048 }],
+        { id: 'c', name: 'Office', source: 'subscription', updatedAt: '2020-01-02T12:00:00', address: 'https://example.test/full' }],
       configOverrides: true, logLevelOverride: 'warn', logs: [], settings: {accelerate:true}, dashboard: { state: 'disabled' }, canManageProfiles: true,
     }
     const file = { content: '{"log":{"level":"info"}}', revision: 'test' }
-    const read = preview => preview ? { content: JSON.stringify(JSON.parse(file.content), null, 2) } : file
+    let unreadable = false
+    const read = preview => unreadable ? null : preview ? { content: JSON.stringify(JSON.parse(file.content), null, 2) } : file
     const calls = []
     const previews = []
     let blockedSave
@@ -317,12 +318,26 @@ module.exports = async function checkProfileCopy(browser, serveAsset, reportErro
       await closed()
       assert.equal(file.content,'{"log":{"level":"info"}}')
       error = ''
+      snapshot.activeProfileId = 'c'
+      await page.evaluate(() => window.dispatchEvent(new Event('online')))
+      await card.getByText('2020/01/02').waitFor()
       await choose('Home')
-      await update.waitFor()
+      await card.getByText(recent).waitFor()
       await choose(longName)
       await update.waitFor({state:'hidden'})
       assert.equal(snapshot.activeProfileId,'b')
       assert.equal(await sourceIcon(card), localIcon)
+      unreadable = true
+      const beforePreview = previews.length
+      await enter(button(edit,card))
+      await panel.locator('.fui-MessageBar').waitFor()
+      await switchTab(label('Preview','预览'))
+      assert.equal(await panel.locator('.fui-MessageBar').count(), 1)
+      assert.equal(await panel.locator('.fui-Spinner').count(), 0)
+      assert.equal(previews.length, beforePreview)
+      await button(cancel, panel).click()
+      await closed()
+      unreadable = false
       await enter(button(edit,card))
       await editor.fill('{"log":{"level":"debug"}}')
       await page.keyboard.press('Escape')

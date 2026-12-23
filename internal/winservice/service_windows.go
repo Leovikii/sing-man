@@ -22,8 +22,8 @@ import (
 
 const idleDelay = 12 * time.Second
 
-// The caller owns the service session or the exclusive application update lock.
-func cleanStages(root string, entries []os.DirEntry, prefixes ...string) {
+// CleanStages requires exclusive ownership of the matching update directories.
+func CleanStages(root string, entries []os.DirEntry, prefixes ...string) {
 	for _, entry := range entries {
 		if !entry.IsDir() {
 			continue
@@ -418,7 +418,7 @@ func (s *controlSession) servePeer(ctx context.Context, conn net.Conn, root stri
 		s.write(conn, Response{Error: err.Error()})
 		return false
 	}
-	cleanStages(run, stale, "core-update-", "core-remove-")
+	CleanStages(run, stale, "core-update-", "core-remove-")
 	for _, entry := range stale {
 		if !entry.IsDir() && strings.HasPrefix(entry.Name(), "config-") && strings.HasSuffix(entry.Name(), ".json") {
 			if err := os.Remove(filepath.Join(run, entry.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {

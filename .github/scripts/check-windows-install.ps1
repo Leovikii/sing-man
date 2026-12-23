@@ -181,9 +181,20 @@ try {
             throw 'Locked backups prevented the new version from being registered.'
         }
     }
+    $expectGUI = $TestRunningHandoff -or $TestInteractive -or ($TestRegisteredUpgrade -and $hasDesktop)
+    if ($expectGUI) {
+        $stale = Join-Path $dataDir 'update-12345'
+        New-Item -ItemType Directory -Path $stale | Out-Null
+        Set-Content -LiteralPath (Join-Path $stale 'setup.exe') -Value 'fixture'
+    }
     Invoke-SetupProcess $next $upgradeArgs
     if ($preceding -and !$preceding.WaitForExit(10000)) { throw 'Upgrade left the preceding GUI running.' }
-    if ($TestRunningHandoff -or $TestInteractive -or ($TestRegisteredUpgrade -and $hasDesktop)) { Confirm-GUI }
+    if ($expectGUI) {
+        Confirm-GUI
+        $deadline = [DateTime]::UtcNow.AddSeconds(10)
+        while ((Test-Path -LiteralPath $stale) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 100 }
+        if (Test-Path -LiteralPath $stale) { throw 'Upgrade left a stale installer directory.' }
+    }
     elseif ($TestRegisteredUpgrade) { Write-Output 'No interactive Explorer in this session. Skipped GUI launch integrity check.' }
     if (Test-Path -LiteralPath $alternate) { throw 'Setup used an alternate path.' }
     $nextVersion = Confirm-Installation

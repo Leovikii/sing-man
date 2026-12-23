@@ -48,6 +48,7 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
   const profileId = snapshot.activeProfileId ?? ''
   const load = useCallback<FrontendHost['readConfiguration']>((id, signal, preview) => client.readConfiguration(id, signal, preview), [client])
   const [rejected, setRejected] = useState<string>()
+  useEffect(() => { setRejected(undefined) }, [profileId])
   const active = snapshot.profiles.find(profile => profile.id === profileId)
   const selectedProfile = snapshot.profiles.find(profile => profile.id === rejected) ?? active
   const selectedId = selectedProfile?.id ?? ''

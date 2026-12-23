@@ -179,6 +179,9 @@ func managementNames(host string, names []string, discover bool) []string {
 	for _, name := range names {
 		name = strings.TrimSpace(name)
 		ip, _ := netip.ParseAddr(name)
+		if address.Is4() && ip.Is6() {
+			continue
+		}
 		if name != "" && !ip.IsUnspecified() && !slicesEqualFold(result, name) {
 			result = append(result, name)
 		}

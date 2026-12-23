@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -26,6 +27,78 @@ import (
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
+
+func TestRequestQuitHoldsMutexUntilCleanup(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	lock, err := windows.CreateMutex(nil, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(lock)
+	if err := requestQuit(lock, "test-"+newID()); err != nil {
+		t.Fatal(err)
+	}
+	if err := windows.ReleaseMutex(lock); err != nil {
+		t.Fatal("lost exclusive access before cleanup", err)
+	}
+}
+
+func TestCoreInstallDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := Backend{context: t.Context()}
+		download, stop := context.WithTimeout(b.context, 5*time.Minute)
+		defer stop()
+		time.Sleep(5*time.Minute - time.Second)
+		install, cancel, err := b.coreInstallContext(download)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer cancel()
+		time.Sleep(2 * time.Second)
+		if download.Err() == nil || install.Err() != nil {
+			t.Fatal("download deadline interrupted install")
+		}
+		if _, _, err := b.coreInstallContext(download); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestHiddenDashboardClosesIdleConnection(t *testing.T) {
+	closed := make(chan struct{}, 1)
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateClosed {
+			closed <- struct{}{}
+		}
+	}
+	server.Start()
+	defer server.Close()
+	transport := &http.Transport{}
+	defer transport.CloseIdleConnections()
+	response, err := (&http.Client{Transport: transport}).Get(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	b := Backend{context: ctx, dashboardWake: make(chan struct{}, 1)}
+	done := make(chan bool, 1)
+	go func() { done <- b.waitDashboard(&coreProcess{}, transport) }()
+	select {
+	case <-closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("idle connection left open")
+	}
+	b.setDashboardVisible(true)
+	if !<-done {
+		t.Fatal("dashboard did not resume")
+	}
+}
 
 func TestCancelDownload(t *testing.T) {
 	b, err := newBackend(t.TempDir())
@@ -1199,7 +1272,14 @@ func TestDirectoryAndAccelerationCommands(t *testing.T) {
 
 func TestStartupPreservesUnknownFiles(t *testing.T) {
 	dir := t.TempDir()
-	names := []string{"update-user/file", "removed-core-data/file", "uwp-list.json", "check-test.json"}
+	work, err := os.MkdirTemp(dir, "update-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(work, "setup.exe"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	names := []string{"update-123", "update-1a/file", "update-user/file", "removed-core-data/file", "uwp-list.json", "check-test.json"}
 	for _, name := range names {
 		path := filepath.Join(dir, name)
 		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
@@ -1219,6 +1299,9 @@ func TestStartupPreservesUnknownFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer b.cancel()
+	if _, err := os.Stat(work); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("stale installer", err)
+	}
 	for _, name := range names {
 		if data, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(data) != name {
 			t.Fatal(name, err)

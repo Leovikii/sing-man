@@ -305,7 +305,6 @@ trap 'rm -rf -- "$tmp"' EXIT
 trap 'exit 1' INT HUP TERM
 asset="sing-man-$platform-$arch.$extension"
 if [ -n "$file" ]; then
-    [ -z "$version" ] || die 'Choose a local package or release version.'
     if [ -z "$manifest" ]; then
         manifest="$file.manifest"
         [ -f "$manifest" ] || manifest="$(dirname -- "$file")/$asset.manifest"
@@ -391,7 +390,6 @@ if ! cmp -s "$tmp/release.pub" "$saved_key"; then
         die 'Could not save the release key.'
     }
 fi
-rm -f -- "$state/app-current.$extension"
 rm -rf -- "$tmp"
 exec 9>&-
 printf 'Installed Sing Man %s\n' "$release"

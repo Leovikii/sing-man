@@ -81,9 +81,11 @@ async function main() {
     '-o', exe, './cmd/gui'], { stdio: 'inherit' })
   execFileSync('pwsh.exe', ['-NoProfile', '-File', 'cmd/gui/set-icon.ps1', exe, version, 'Sing Man'], { windowsHide: true })
   fs.mkdirSync(dir)
-  const link = path.join(dir, 'update-linked')
+  const link = path.join(dir, 'update-12345')
   const target = path.join(root, 'outside')
   fs.mkdirSync(target)
+  fs.writeFileSync(path.join(target, 'sentinel'), 'keep')
+  fs.mkdirSync(path.join(dir, 'update-67890'))
   fs.symlinkSync(target, link, 'junction')
   fs.writeFileSync(settings, JSON.stringify({ appearance: { language: 'en', themeMode: 'system', colorScheme: 'blue' }, windows: { autoConnectMode: 'off' } }))
   await run(async page => {
@@ -209,6 +211,8 @@ async function main() {
     }
   })
   assert.equal(fs.realpathSync(link), target)
+  assert.equal(fs.readFileSync(path.join(target, 'sentinel'), 'utf8'), 'keep')
+  assert.equal(fs.existsSync(path.join(dir, 'update-67890')), false)
   console.log('PASS WebView2 appearance, tray restore, restart, recovery, index conflicts and native quit')
 }
 

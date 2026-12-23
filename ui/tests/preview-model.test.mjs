@@ -30,9 +30,9 @@ test('a failed update preserves the service, port mode and previous timestamp', 
   assert.equal(retried.mode, 'all')
 })
 
-test('all three port modes can be selected while preserving a stopped service', () => {
+test('both port modes can be selected while preserving a stopped service', () => {
   let model = createPreview('openwrt', 'standby')
-  for (const [value, label] of [['common', '常用端口'], ['all', '全部端口'], ['config', '按配置']]) {
+  for (const [value, label] of [['all', '全部端口'], ['config', '按配置']]) {
     model = finishOperation(model, { kind: 'mode', value }, time)
     assert.equal(model.mode, value)
     assert.equal(model.status, 'stopped')

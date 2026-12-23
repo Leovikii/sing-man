@@ -63,7 +63,7 @@ func requestQuit(lock windows.Handle, user string) error {
 			return err
 		}
 		if status == windows.WAIT_OBJECT_0 || status == windows.WAIT_ABANDONED {
-			return windows.ReleaseMutex(lock)
+			return nil
 		}
 	}
 	return errors.New("Sing Man is still running")

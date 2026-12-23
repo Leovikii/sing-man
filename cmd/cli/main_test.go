@@ -602,6 +602,23 @@ func TestTUIStartupDelayVisibility(t *testing.T) {
 	}
 }
 
+func TestTUIKernelPackageControls(t *testing.T) {
+	s := newTUI(t.Context())
+	defer s.cancel()
+	s.state.coreKnown = true
+	s.state.core.Version = "1.14.8"
+	standalone := len(s.kernelRows()[1].cells)
+	s.state.core.Package = true
+	if len(s.kernelRows()[1].cells) != standalone+1 {
+		t.Fatal("uninstall requires a package")
+	}
+	s.state.core.WorkDir = "/var/lib/sing-box"
+	s.directory("work").cells[0].action()
+	if !strings.Contains(clipTerminal(s.modal.message, 35), s.state.core.WorkDir) {
+		t.Fatal(s.modal.message)
+	}
+}
+
 func TestTUISpinnerIsVisibleOnlyForDisplayedActivity(t *testing.T) {
 	screen := newTUI(context.Background())
 	defer screen.cancel()

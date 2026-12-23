@@ -21,7 +21,7 @@
 
 ### Windows Mica
 
-DWM 可用时启用 Mica，否则回退共享中性背景。首帧可读缓存，偏好以宿主回读为准。`sing-man-frontend.html` 仅用于离线评审，Mica、权限和原生服务须在实际宿主验收。
+DWM 可用时启用 Mica，否则回退共享中性背景。首帧可读缓存，偏好以宿主回读为准。Mica、权限和原生服务须在实际宿主验收。
 
 ### Dashboard 接入
 
@@ -83,7 +83,7 @@ $version = (Get-Content -Raw VERSION).Trim()
 - 交互安装与 `/UPDATE` 原位升级校验完成后，以当前桌面用户身份启动 GUI 并自动关闭窗口。普通 UAC 桌面使用 Explorer 的中完整性令牌。已提权桌面仅允许同一用户的高完整性令牌回退启动。启动失败提供重试，普通静默安装不拉起 GUI。`/UPDATE` 保留设置与内核数据并同步服务版本。
 - 不得捆绑 WebView2 运行库或引导程序；缺失时从 Microsoft 下载、验签并安装，失败允许重试。引导程序在受保护的 `%ProgramData%\Sing Man\webview-*` 临时目录中运行，正常完成后清除。缺失路径仅做代码核查，安装验收在已装 WebView2 的环境进行（覆盖断网安装）。
 - 快捷方式、卸载键和卸载程序均纳入安装事务。注册完成后替换暂存的卸载程序，成功时检查无 `.old` 和 `.new`。桌面清理助手超时 30 秒后终止。内核更新提交后的备份清理遇占用重试，仍失败则记录并在后续启动重试。
-- 卸载前先退出程序清理内核与代理，再注销服务并清除程序、服务及用户数据。安装器、卸载器、服务及主程序共用品牌 ICO 与 PE 版本元数据；更新上游 NSIS 模板须保留 MIT / Apache-2.0 许可头。[上游](https://github.com/tauri-apps/tauri/blob/tauri-bundler-v2.9.4/crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi)
+- 卸载前先退出程序清理内核与代理，再注销服务并清除程序、服务及用户数据。安装器、卸载器、服务及主程序共用品牌 ICO 与 PE 版本元数据。
 
 ### Linux 打包与测试
 
@@ -189,7 +189,7 @@ CI 和发布工作流复用[宿主测试](../.github/actions/host-tests/action.y
 
 `VERSION` 对应标签 `v<version>`，合入 `main` 后由 CD 从同一提交并行执行 Windows、Linux 和 Edge 任务。全部通过后汇总产物，单独签署并验证 Ed25519 清单，再验收草稿并发布（Alpha/Beta/RC 标为预发行）。所有新发行使用可编辑 GitHub Release（关闭 Release immutability），工作流默认只读、仅发布任务授予 `contents: write`。续跑草稿或同版本重发时从 `main` 手动触发并指定标签、源提交 SHA（重发另填 `replace_release_id`）。[发布工作流](../.github/workflows/release.yml)
 
-公开附件仅含以下带版本号安装包，更新索引与签名清单存放在 `release-metadata` 分支 `releases/v<version>/`：
+公开附件仅含以下带版本号安装包，签名清单存放在 `release-metadata` 分支 `releases/v<version>/`：
 
 | 平台 | 附件 |
 | --- | --- |

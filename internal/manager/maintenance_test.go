@@ -90,6 +90,24 @@ func isolatedMaintenance(t *testing.T) {
 	configTransaction = filepath.Join(StateDir, "configuration.pending")
 }
 
+func TestUninstallRejectsQueuedUpdate(t *testing.T) {
+	isolatedMaintenance(t)
+	job := updateState{State: "updating", QueuedAt: time.Now().Unix()}
+	if err := setUpdate("app", job); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(StateDir, "cancel-123")
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Recover(nil); err != nil || !fileExists(path) {
+		t.Fatal("queued update cleanup", err)
+	}
+	if err := PrepareUninstall(t.Context()); !IsBusy(err) {
+		t.Fatal(err)
+	}
+}
+
 func TestLiveWorkerOwnsSlowUpdate(t *testing.T) {
 	isolatedMaintenance(t)
 	job := updateState{State: "updating", QueuedAt: time.Now().Add(-3 * updateLockWait).Unix()}

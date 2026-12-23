@@ -294,7 +294,7 @@ func runTUI(ctx context.Context, fd int, out *os.File, resize <-chan os.Signal) 
 		screen.events, _ = change.Watch(screen.ctx, change.Dir)
 	}
 	previousLogs := log.Writer()
-	log.SetOutput(screen.logs)
+	log.SetOutput(io.Discard)
 	defer log.SetOutput(previousLogs)
 	decoder := tuiDecoder{}
 	poll := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}

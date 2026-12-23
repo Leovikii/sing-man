@@ -165,17 +165,13 @@ func releaseRead(ctx context.Context, client *http.Client, address string, limit
 	return nil
 }
 
-func releaseDownload(ctx context.Context, client *http.Client, address, path string, limit int64, progress io.Writer) error {
+func releaseDownload(ctx context.Context, client *http.Client, address, path string, limit int64) error {
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
 	defer file.Close()
-	var output io.Writer = file
-	if progress != nil {
-		output = io.MultiWriter(file, progress)
-	}
-	if err := releaseRead(ctx, client, address, limit, output); err != nil {
+	if err := releaseRead(ctx, client, address, limit, file); err != nil {
 		return err
 	}
 	return file.Sync()
@@ -284,10 +280,10 @@ func fetch(ctx context.Context, client *http.Client, target Target, current, exp
 		metadata = releaseMetadata + path
 		base = configuration.ReleaseURL(base, target.Accelerate && len(target.ExtraCA) == 0)
 	}
-	if err := releaseDownload(ctx, client, metadata+asset, name, 4096, nil); err != nil {
+	if err := releaseDownload(ctx, client, metadata+asset, name, 4096); err != nil {
 		return Release{}, err
 	}
-	if err := releaseDownload(ctx, client, metadata+asset+".ed25519", name+".ed25519", 4096, nil); err != nil {
+	if err := releaseDownload(ctx, client, metadata+asset+".ed25519", name+".ed25519", 4096); err != nil {
 		return Release{}, err
 	}
 	data, dataErr := os.ReadFile(name)

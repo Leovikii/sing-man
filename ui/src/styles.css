@@ -30,7 +30,7 @@
 }
 * { box-sizing: border-box; }
 body { margin: 0; -webkit-user-select: none; user-select: none; }
-input, textarea, [contenteditable="true"], .full-log-content, .markdown-body, [role="log"] { -webkit-user-select: text; user-select: text; }
+input, textarea, [contenteditable="true"], .full-log-content, .markdown-body, .update-release-notes, [role="log"] { -webkit-user-select: text; user-select: text; }
 button, [role="menuitem"], [role="option"], label { -webkit-user-select: none; user-select: none; }
 [hidden] { display: none !important; }
 button, input, select, textarea { font: inherit; }

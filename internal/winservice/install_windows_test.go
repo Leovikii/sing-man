@@ -65,11 +65,11 @@ func TestCleanStages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cleanStages(root, entries, "core-update-", "core-remove-")
+	CleanStages(root, entries, "core-update-", "core-remove-")
 	if _, err := os.Stat(filepath.Join(root, "app-update-31")); err != nil {
 		t.Fatal(err)
 	}
-	cleanStages(root, entries, "app-update-")
+	CleanStages(root, entries, "app-update-")
 	entries, err = os.ReadDir(root)
 	if err != nil || len(entries) != 2 || entries[0].Name() != "core-update-manual" || entries[1].Name() != "other" {
 		t.Fatalf("remaining: %v %v", entries, err)

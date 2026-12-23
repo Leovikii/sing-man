@@ -78,7 +78,6 @@ func WebUIEnabled() bool {
 type Manager struct {
 	previews     *configuration.PreviewCache
 	Version      string
-	Defaults     Preferences
 	dashboard    *dashboard.Wait
 	panelTargets *panelTargetCache
 	overrides    *overrideCache
@@ -288,7 +287,7 @@ func (m Manager) snapshot(w http.ResponseWriter, ctx context.Context, problem er
 		"revision":    revision,
 		"directories": map[string]string{"data": ConfigDir, "work": core.WorkDir},
 		"status":      status, "mode": nil, "profiles": profiles, "activeProfileId": nullable(active.ID), "appVersion": m.Version,
-		"coreVersion": nullable(core.Version), "updatedAt": nullable(active.UpdatedAt), "logs": logs,
+		"coreVersion": nullable(core.Version), "logs": logs,
 		"settings": settings, "inboundOverride": map[string]bool{"enabled": false, "editable": false},
 		"canManageProfiles":         true,
 		"canRestart":                canStart,
@@ -422,15 +421,6 @@ func (m Manager) savePreferences(w http.ResponseWriter, r *http.Request) {
 	reply(w, prefs)
 }
 
-func oneOf(value string, values ...string) bool {
-	for _, item := range values {
-		if value == item {
-			return true
-		}
-	}
-	return false
-}
-
 func decode(w http.ResponseWriter, r *http.Request, value any, invalidMessage string) bool {
 	limit := int64(32 << 10)
 	if _, ok := value.(*Command); ok {
@@ -562,7 +552,7 @@ func (m Manager) run(ctx context.Context, input command) error {
 		return UninstallCore(ctx, readUpdate("core").Accelerate)
 	}
 	if input.Kind == "checkUpdate" {
-		if !oneOf(input.Target, "app", "core") {
+		if !slices.Contains([]string{"app", "core"}, input.Target) {
 			return errors.New("unsupported update target")
 		}
 		if err := checkBeforeDownload(); err != nil {
@@ -570,7 +560,7 @@ func (m Manager) run(ctx context.Context, input command) error {
 		}
 		return m.checkUpdate(ctx, input.Target, false)
 	}
-	if oneOf(input.Kind, "update", "saveProfile") {
+	if slices.Contains([]string{"update", "saveProfile"}, input.Kind) {
 		input.previews = m.previews
 		if err := input.prepareSubscription(ctx); err != nil {
 			return err
@@ -582,7 +572,7 @@ func (m Manager) run(ctx context.Context, input command) error {
 	}
 	defer change.Notify(change.State)
 	defer lock.Close()
-	if oneOf(input.Kind, "cleanDirectory", "start", "stop", "restart", "setConfigOverrides", "saveProfile", "selectProfile", "removeProfile", "update") ||
+	if slices.Contains([]string{"cleanDirectory", "start", "stop", "restart", "setConfigOverrides", "saveProfile", "selectProfile", "removeProfile", "update"}, input.Kind) ||
 		input.Kind == "installUpdate" && input.Target == "core" {
 		m.panelTargets.invalidate(nil)
 		defer m.panelTargets.invalidate(nil)
@@ -635,7 +625,7 @@ func (input *Command) prepareSubscription(ctx context.Context) error {
 
 func (m Manager) mutate(ctx context.Context, input command) error {
 	if input.Kind == "installUpdate" {
-		if !oneOf(input.Target, "app", "core") {
+		if !slices.Contains([]string{"app", "core"}, input.Target) {
 			return errors.New("unsupported update target")
 		}
 		current := readUpdate(input.Target)
@@ -658,13 +648,13 @@ func (m Manager) mutate(ctx context.Context, input command) error {
 		return setUpdateOption("accelerate", *input.Accelerate)
 	}
 	if input.Kind == "setUpdatePreview" {
-		if input.CorePreview == nil || !oneOf(input.Target, "app", "core") {
+		if input.CorePreview == nil || !slices.Contains([]string{"app", "core"}, input.Target) {
 			return errors.New("invalid preview channel")
 		}
 		return setUpdateOption(input.Target, *input.CorePreview)
 	}
 	if input.Kind == "setConfigOverrides" {
-		if !oneOf(input.Value, "on", "off") {
+		if !slices.Contains([]string{"on", "off"}, input.Value) {
 			return errors.New("invalid configuration override mode")
 		}
 		return SetOverridesLocked(ctx, input.Value == "on")
@@ -730,7 +720,7 @@ func (m Manager) mutate(ctx context.Context, input command) error {
 		}
 		enabled, _ := state.Startup(core.Boot, helperEnabled)
 		if input.Kind == "setCoreBoot" {
-			if !oneOf(input.Value, "enable", "disable") {
+			if !slices.Contains([]string{"enable", "disable"}, input.Value) {
 				return errors.New("invalid startup setting")
 			}
 			enabled = input.Value == "enable"
