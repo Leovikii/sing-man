@@ -738,6 +738,8 @@ async function checkVersionRows(browser) {
       if (state === 'updating') {
         assert.equal(await row.getByRole('status').filter({ hasText: progress === 100 ? 'Installing…' : `${progress}%` }).count(), 1)
         const cancel = row.getByRole('button', { name: 'Cancel download' })
+        // Both rows hide cancellation while the preceding command is pending.
+        if (progress < 100) await cancel.waitFor()
         assert.equal(await cancel.count(), progress === 100 ? 0 : 1)
         if (progress < 100) {
           const sent = page.waitForRequest(r => r.url().endsWith('/commands') && r.postDataJSON()?.kind === 'cancelDownload')
