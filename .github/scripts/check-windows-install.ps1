@@ -47,6 +47,17 @@ function Invoke-SetupProcess([string]$Exe, [string]$Arguments, [int]$ExpectedExi
     }
 }
 
+function Confirm-Version($binary, $version) {
+    $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($binary)
+    $core, $stage = $version.Split('-')
+    $revision = if ($stage) { $stage.Split('.')[1] } else { 0 }
+    $expected = [version]"$core.$revision"
+    if ($info.ProductName -cne 'Sing Man' -or $info.ProductVersion -cne $version -or $info.FileVersion -cne $version -or
+        $info.ProductVersionRaw -ne $expected -or $info.FileVersionRaw -ne $expected -or $info.IsPreRelease -ne [bool]$stage) {
+        throw "Expected $version metadata in $binary."
+    }
+}
+
 function Confirm-Installation([switch]$ExpectBackups) {
     $installedVersion = Get-ItemPropertyValue -LiteralPath $uninstallKey -Name DisplayVersion
     if ((Get-ItemPropertyValue -LiteralPath $uninstallKey -Name InstallLocation) -ne $installDir) {
@@ -147,6 +158,9 @@ try {
     $first = (Resolve-Path -LiteralPath $Installer).Path
     if ($TestInteractive) { Invoke-SetupProcess $first '' } else { Invoke-SetupProcess $first '/S' }
     $initialVersion = Confirm-Installation
+    $target = (Get-Content -Raw -LiteralPath "$PSScriptRoot/../../VERSION").Trim()
+    if ($UpgradeInstaller -and [semver]$initialVersion -ge [semver]$target) { throw 'Upgrade must advance the version.' }
+    if (!$UpgradeInstaller -and $initialVersion -cne $target) { throw 'Incorrect initial version.' }
     if ($TestInteractive) { Confirm-GUI }
     if ($TestRunningHandoff -and !(Get-GUI)) {
         Invoke-SetupProcess $service '--desktop-launch'
@@ -159,6 +173,7 @@ try {
     Set-Content -LiteralPath $coreMarker -Value 'kernel-data-fixture'
 
     $next = if ($UpgradeInstaller) { (Resolve-Path -LiteralPath $UpgradeInstaller).Path } else { $first }
+    Confirm-Version $next $target
     $alternate = Join-Path $qaRoot 'Alternate Folder'
     if ($TestRegisteredUpgrade) { Invoke-SetupProcess $next "/S /UPDATE /D=$alternate" 1 }
     $upgradeArgs = if ($TestRegisteredUpgrade -or $TestRunningHandoff -or $TestInteractive) { "/S /UPDATE /D=$installDir" } else { "/S /D=$alternate" }
@@ -181,16 +196,28 @@ try {
             throw 'Locked backups prevented the new version from being registered.'
         }
     }
+    $expectGUI = $TestRunningHandoff -or $TestInteractive -or ($TestRegisteredUpgrade -and $hasDesktop)
+    if ($expectGUI) {
+        $stale = Join-Path $dataDir 'update-12345'
+        New-Item -ItemType Directory -Path $stale | Out-Null
+        Set-Content -LiteralPath (Join-Path $stale 'setup.exe') -Value 'fixture'
+    }
     Invoke-SetupProcess $next $upgradeArgs
     if ($preceding -and !$preceding.WaitForExit(10000)) { throw 'Upgrade left the preceding GUI running.' }
-    if ($TestRunningHandoff -or $TestInteractive -or ($TestRegisteredUpgrade -and $hasDesktop)) { Confirm-GUI }
+    if ($expectGUI) {
+        Confirm-GUI
+        $deadline = [DateTime]::UtcNow.AddSeconds(10)
+        while ((Test-Path -LiteralPath $stale) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 100 }
+        if (Test-Path -LiteralPath $stale) { throw 'Upgrade left a stale installer directory.' }
+    }
     elseif ($TestRegisteredUpgrade) { Write-Output 'No interactive Explorer in this session. Skipped GUI launch integrity check.' }
     if (Test-Path -LiteralPath $alternate) { throw 'Setup used an alternate path.' }
     $nextVersion = Confirm-Installation
     if ($CleanupTestInstaller -and $committedVersion -ne $nextVersion) {
         throw 'Deferred cleanup changed the installed version.'
     }
-    if ($UpgradeInstaller -and $nextVersion -eq $initialVersion) { throw 'Upgrade did not change the version.' }
+    if ($nextVersion -cne $target) { throw "Expected installed version $target." }
+    foreach ($binary in @($app, $service, $uninstaller)) { Confirm-Version $binary $target }
     if ((Get-Content -LiteralPath $profile -Raw).Trim() -ne 'fixture' -or
         (Get-Content -LiteralPath $coreMarker -Raw).Trim() -ne 'kernel-data-fixture') {
         throw 'Upgrade did not preserve desktop and protected kernel data.'

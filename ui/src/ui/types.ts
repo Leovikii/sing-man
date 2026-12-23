@@ -16,7 +16,7 @@ export interface PreferenceStore {
 }
 export const defaultPreferences = preferencesDefaults as AppearancePreferences
 export type ConnectionMode = 'proxy' | 'tun' | 'mixed'
-export type PortMode = 'config' | 'common' | 'all'
+export type PortMode = 'config' | 'all'
 export type Mode = ConnectionMode | PortMode
 export type Status = 'loading' | 'standby' | 'stopped' | 'running' | 'error' | 'coreExited' | 'unavailable' | 'coreMissing' | 'configMissing' | 'recovering' | 'recoveryFailed' | 'kernelServiceUnavailable' | 'detecting' | 'networkUnverified' | 'networkTimeout'
 

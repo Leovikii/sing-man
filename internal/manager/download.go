@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 )
 
@@ -60,7 +61,7 @@ func (job *updateState) beginInstall(ctx context.Context, target string) error {
 }
 
 func cancelDownload(ctx context.Context, target, id string) error {
-	if !oneOf(target, "core", "app") || len(id) != 24 {
+	if !slices.Contains([]string{"core", "app"}, target) || len(id) != 24 {
 		return errors.New("invalid download")
 	}
 	job := readUpdate(target)

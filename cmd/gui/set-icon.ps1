@@ -1,11 +1,13 @@
 param(
     [Parameter(Mandatory)][string]$Executable,
     [Parameter(Mandatory)][string]$Version,
-    [Parameter(Mandatory)][string]$Description
+    [Parameter(Mandatory)][string]$Description,
+    [string]$VersionResource
 )
 
 $ErrorActionPreference = 'Stop'
-if ($Version -notmatch '^(\d+)\.(\d+)\.(\d+)(?:-(?:alpha|beta|rc)\.(\d+))?$') { throw 'Invalid PE version' }
+if ($Version -cnotmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-(?:alpha|beta|rc)\.(0|[1-9][0-9]*))?\z') { throw 'Invalid PE version' }
+foreach ($part in 1..4) { if ([uint32]$Matches[$part] -gt 65535) { throw 'PE version overflow' } }
 $majorMinor = ([uint32]$Matches[1] -shl 16) -bor [uint32]$Matches[2]
 $buildRevision = ([uint32]$Matches[3] -shl 16) -bor [uint32]$Matches[4]
 
@@ -59,6 +61,10 @@ foreach ($word in [uint32[]]@(0xfeef04bdL, 0x10000, $majorMinor, $buildRevision,
     $fixed.AddRange([BitConverter]::GetBytes($word))
 }
 $versionInfo = New-VersionBlock 'VS_VERSION_INFO' 0 $fixed.ToArray() $children
+if ($VersionResource) {
+    [IO.File]::WriteAllBytes($VersionResource, $versionInfo)
+    return
+}
 $manifest = [Text.Encoding]::UTF8.GetBytes(@'
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">

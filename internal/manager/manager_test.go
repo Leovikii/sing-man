@@ -23,12 +23,12 @@ import (
 
 func TestCleanUpdateFiles(t *testing.T) {
 	dir := t.TempDir()
-	for _, name := range []string{"app-update-123", "core-update-123", "core-remove-123", "profiles"} {
+	for _, name := range []string{"app-update-123", "core-update-123", "core-remove-123", "profiles", "cancel-dir"} {
 		if err := os.Mkdir(filepath.Join(dir, name), 0700); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for _, name := range []string{"app.pending", "app-current" + platform.Extension(), "core-current" + platform.Extension()} {
+	for _, name := range []string{"app.pending", "cancel-123"} {
 		if err := os.WriteFile(filepath.Join(dir, name), nil, 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -37,8 +37,8 @@ func TestCleanUpdateFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, want := range map[string]bool{
-		"app.pending": true, "app-update-123": true, "app-current" + platform.Extension(): true,
-		"profiles": true, "core-update-123": false, "core-remove-123": false, "core-current" + platform.Extension(): false,
+		"app.pending": true, "app-update-123": true, "cancel-dir": true,
+		"profiles": true, "core-update-123": false, "core-remove-123": false, "cancel-123": false,
 	} {
 		if _, err := os.Stat(filepath.Join(dir, name)); (err == nil) != want {
 			t.Errorf("%s: %v", name, err)
@@ -648,6 +648,25 @@ func TestOfflineRenameWritesOnlyIndex(t *testing.T) {
 	}
 	if fileExists(SettingsPath) || fileExists(filepath.Join(StateDir, "device.json")) {
 		t.Fatal("rename wrote unrelated state")
+	}
+}
+
+func TestInactiveProfileCreatesStateDir(t *testing.T) {
+	isolatedMaintenance(t)
+	const id = "baf0f1d1-5555-4000-8000-000000000001"
+	state := State{Schema: 1, Profiles: []profile{{ID: id, Source: "local", Name: "local"}}}
+	cache := profileCache{Raw: []byte("{}")}
+	if err := saveProfileCache(id, cache); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(StateDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := replaceProfileCache(t.Context(), state, state, id, cache, []byte("{ }")); err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := ProfileContent(id); err != nil || string(raw) != "{ }" || fileExists(configTransaction) {
+		t.Fatal("profile transaction incomplete", err)
 	}
 }
 

@@ -10,13 +10,15 @@ mkdir -p "$1"
 output=$(realpath "$1")
 sdk=$(realpath "$2")
 version=$(cat "$root/VERSION")
-if [[ ! "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-(alpha|beta|rc)\.([0-9]+))?$ ]]; then
+source "$root/shell/common/release.sh"
+if ! valid_version "$version"; then
     echo "Invalid package version: $version" >&2
     exit 1
 fi
-apk_version="${BASH_REMATCH[1]}-r0"
+apk_version="$version-r0"
 if [[ "$version" == *-* ]]; then
-    apk_version="${BASH_REMATCH[1]}_${BASH_REMATCH[3]}${BASH_REMATCH[4]}-r0"
+    stage=${version#*-}
+    apk_version="${version%%-*}_${stage/./}-r0"
 fi
 deb_version="$version"
 if [[ "$version" == *-* ]]; then deb_version="${version%%-*}~${version#*-}"; fi
@@ -29,7 +31,6 @@ trap 'rm -rf "$staging"' EXIT
 cd "$root"
 pnpm --filter sing-man-server build
 node ui/compress.mjs cmd/cli/assets/dist/assets
-cp ui/preferences.defaults.json cmd/cli/assets/dist/
 GOOS=linux GOARCH=amd64 GOAMD64=v1 CGO_ENABLED=0 go build \
     -trimpath -ldflags="-s -w -X main.version=$version" -o "$staging/sing-man" ./cmd/cli
 
@@ -73,14 +74,10 @@ Description: Sing Man management server
  HTTP WebUI for managing sing-box.
 EOF
 dpkg-deb --root-owner-group --build "$staging/deb" "$output/sing-man-debian-amd64-$version.deb"
-install -m 0644 LICENSE "$staging/LICENSE"
-printf '%s\n' "$version" > "$staging/VERSION"
-tar -czf "$output/sing-man-linux-x64.tar.gz" -C "$staging" sing-man LICENSE VERSION
-for name in sing-man-openwrt-x86_64.apk sing-man-debian-amd64.deb sing-man-linux-x64.tar.gz; do
+for name in sing-man-openwrt-x86_64.apk sing-man-debian-amd64.deb; do
     case "$name" in
         *.apk) arch=x86_64; asset="${name%.apk}-$version.apk" ;;
         *.deb) arch=amd64; asset="${name%.deb}-$version.deb" ;;
-        *) arch=x64; asset=$name ;;
     esac
     digest=$(sha256sum "$output/$asset")
     printf '%s %s %s %s %s\n' "$version" "$arch" "$asset" "${digest%% *}" \

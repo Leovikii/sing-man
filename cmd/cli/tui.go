@@ -47,22 +47,11 @@ type tuiResult struct {
 	err         error
 }
 
-type tuiLog chan string
-
-func (l tuiLog) Write(p []byte) (int, error) {
-	select {
-	case l <- strings.TrimSpace(string(p[:min(len(p), 1024)])):
-	default:
-	}
-	return len(p), nil
-}
-
 type tui struct {
 	ctx          context.Context
 	cancel       context.CancelFunc
 	state        tuiSnapshot
 	results      chan tuiResult
-	logs         tuiLog
 	snapshots    chan tuiSnapshot
 	readSnapshot func(context.Context) tuiSnapshot
 	readPending  bool
@@ -100,7 +89,7 @@ type tui struct {
 func newTUI(ctx context.Context) *tui {
 	ctx, cancel := context.WithCancel(ctx)
 	return &tui{
-		ctx: ctx, cancel: cancel, dirty: true, results: make(chan tuiResult, 1), logs: make(tuiLog, 1),
+		ctx: ctx, cancel: cancel, dirty: true, results: make(chan tuiResult, 1),
 		snapshots: make(chan tuiSnapshot, 1), readSnapshot: readTUISnapshot,
 		trueColor: supportsTrueColor(os.Getenv("COLORTERM")),
 	}
@@ -185,14 +174,6 @@ func (s *tui) applySnapshot(snapshot tuiSnapshot) {
 
 func (s *tui) collect() bool {
 	changed, preferences := false, false
-	select {
-	case detail := <-s.logs:
-		if detail != "" && !s.busy && !s.feedbackErr {
-			s.feedback = detail
-			changed = true
-		}
-	default:
-	}
 	select {
 	case snapshot := <-s.snapshots:
 		s.readPending = false

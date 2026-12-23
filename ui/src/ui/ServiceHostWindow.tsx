@@ -48,6 +48,7 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
   const profileId = snapshot.activeProfileId ?? ''
   const load = useCallback<FrontendHost['readConfiguration']>((id, signal, preview) => client.readConfiguration(id, signal, preview), [client])
   const [rejected, setRejected] = useState<string>()
+  useEffect(() => { setRejected(undefined) }, [profileId])
   const active = snapshot.profiles.find(profile => profile.id === profileId)
   const selectedProfile = snapshot.profiles.find(profile => profile.id === rejected) ?? active
   const selectedId = selectedProfile?.id ?? ''
@@ -66,8 +67,9 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
       : previous)
   }, [diagnostic])
   const profileProblem = profileFailure(diagnostic)
-  const actionMessage = diagnostic === 'reinstall a verified Sing Man package before enabling application updates'
-    ? t('Install a verified Sing Man package to enable updates.')
+  const actionMessage = client.windowControls && diagnostic.startsWith('sing-box startup failed: ') ? diagnostic
+    : diagnostic === 'reinstall a verified Sing Man package before enabling application updates'
+      ? t('Install a verified Sing Man package to enable updates.')
     : diagnostic === 'the active profile changed before the update started' ? t('The active profile changed. Try again.') : undefined
   const profileError = notice?.intent === 'error' && noticeProfile !== undefined && noticeProfile === selectedId
   const noticeMessage = !notice ? undefined : notice.intent === 'success' || 'key' in notice.message

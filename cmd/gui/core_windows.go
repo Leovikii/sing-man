@@ -152,7 +152,11 @@ func (b *Backend) coreAction(ctx context.Context, action string) (result error) 
 				b.status = "error"
 			}
 			b.mu.Unlock()
-			b.recordAppLog("ERROR", "Sing Man could not "+action+" sing-box.")
+			message := "Sing Man could not " + action + " sing-box."
+			if strings.HasPrefix(result.Error(), winservice.StartupFailurePrefix) {
+				message = configuration.PublicLog(result.Error())
+			}
+			b.recordAppLog("ERROR", message)
 			return
 		}
 		switch action {
@@ -385,6 +389,9 @@ func (b *Backend) restoreCandidate(ctx context.Context, candidate coreCandidate)
 
 func (b *Backend) adoptCore(ctx context.Context, client *winservice.Client, status winservice.Snapshot, candidate coreCandidate) error {
 	if status.PID == 0 {
+		if status.LastError != "" {
+			return errors.New(status.LastError)
+		}
 		return errors.New("Sing Man service did not retain the kernel process")
 	}
 	pause, pauseErr := winservice.OpenPauseState(status.PauseToken)
@@ -400,7 +407,7 @@ func (b *Backend) adoptCore(ctx context.Context, client *winservice.Client, stat
 		return errors.Join(err, b.stopCore())
 	}
 	if candidate.proxy != "" {
-		if err := b.enableProxy(ctx, client, process, candidate.proxy); err != nil {
+		if err := b.enableProxy(ctx, client, process, status.PauseToken); err != nil {
 			return errors.Join(err, b.stopCore())
 		}
 	} else if _, err := client.Call(ctx, winservice.Request{Operation: winservice.SyncProxyBackup}); err != nil {
@@ -414,6 +421,19 @@ func (b *Backend) adoptCore(ctx context.Context, client *winservice.Client, stat
 	}
 	go b.watchDashboard(process, candidate.data)
 	return nil
+}
+
+func proxyStartupError(ctx context.Context, observe func(context.Context, winservice.Request) (winservice.Response, error), token string, fallback error) error {
+	if ctx.Err() != nil || token == "" {
+		return fallback
+	}
+	probe, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	result, err := observe(probe, winservice.Request{Operation: winservice.Status})
+	if err == nil && result.Status.PauseToken == token && strings.HasPrefix(result.Status.LastError, winservice.StartupFailurePrefix) {
+		return errors.New(result.Status.LastError)
+	}
+	return fallback
 }
 
 func (b *Backend) setCore(process *coreProcess) {

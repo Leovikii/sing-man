@@ -22,7 +22,8 @@ fixture="$work/version-test"
 mkdir -p "$fixture/shell/"{common,installer}
 cp "$root/shell/build.sh" "$fixture/shell/"
 cp "$root/shell/common/release.sh" "$fixture/shell/common/"
-for invalid in 00.1.0 0.01.0 0.1.00 0.1.0-beta.01 $'0.1.0\ninvalid'; do
+for invalid in 00.1.0 0.01.0 0.1.00 0.1.0-beta.01 1.0.0-test.1 1.2.3+build 65536.0.0 0.1.0-rc.65536 $'0.1.0\ninvalid'; do
+    if valid_version "$invalid"; then exit 1; fi
     printf '%s\n' "$invalid" > "$fixture/shell/installer/VERSION"
     if bash "$fixture/shell/build.sh" "$fixture/output" || [[ -e "$fixture/output" ]]; then
         printf 'Build accepted invalid version %q\n' "$invalid" >&2

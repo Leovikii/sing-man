@@ -2,7 +2,9 @@
 
 `ui/` 维护共享界面及契约。`cmd/gui` 承载 Windows GUI，`cmd/cli` 承载 Debian 和 OpenWrt 的 CLI、TUI 与 WebUI。宿主共用根 Go 模块中的业务规则，平台适配器负责差异。[前端设计](UI_DESIGN.md)
 
-**0.1.0-rc.4**　[版本方案](RC_4_PLAN.md) · [验收台账](RC_4_PROGRESS.md) · [变更日志](CHANGELOG.md)
+**0.1.0 正式版**　[版本方案](V0_1_0_PLAN.md) · [验收台账](V0_1_0_PROGRESS.md) · [变更日志](CHANGELOG.md)
+
+[RC.4 历史档案](https://github.com/Leovikii/sing-man/tree/5f69d3f4a3d2003e3beba8c7b7cbc6f28684d538/docs)
 
 [构建](#构建与验收) · [服务端](#服务端) · [下载](#内核下载与更新) · [脚本](#脚本开发) · [发行基础验收](#发行基础验收) · [发布](#发布)
 
@@ -19,7 +21,7 @@
 
 ### Windows Mica
 
-DWM 可用时启用 Mica，否则回退共享中性背景。首帧可读缓存，偏好以宿主回读为准。`sing-man-frontend.html` 仅用于离线评审，Mica、权限和原生服务须在实际宿主验收。
+DWM 可用时启用 Mica，否则回退共享中性背景。首帧可读缓存，偏好以宿主回读为准。Mica、权限和原生服务须在实际宿主验收。
 
 ### Dashboard 接入
 
@@ -59,13 +61,23 @@ GUI 记录 Sing Man 事件，Dashboard 提供内核日志。开启自动连接�
 
 首次登录自启默认进入托盘，自动连接默认「智能」，分别保存。托盘隐藏时保留草稿，暂停面板连接和后台刷新。退出保护等待前端 3 秒，无响应时使用默认拒绝的系统确认。更新助手超过 5 分钟提示结果待确认，进程退出前保留互斥与暂存，不强杀。
 
+本地运行 `./cmd/gui/build.ps1` 默认生成 `output/windows-review/sing-man-windows-x64-<version>-review-setup.exe` 并输出 SHA-256。评审件保留目标版本号，同版正式包上线后需手动覆盖安装。CI 与发行构建加 `-Release`，使用公开附件名。
+
 以下安装测试仅在可还原的独立 Windows 环境执行。
 
 ```powershell
 ./cmd/gui/build.ps1
 $version = (Get-Content -Raw VERSION).Trim()
-./.github/scripts/check-windows-install.ps1 "output/windows/sing-man-windows-x64-$version-setup.exe"
+./.github/scripts/check-windows-install.ps1 "output/windows-review/sing-man-windows-x64-$version-review-setup.exe"
 ```
+
+#### 笔记本节能验收
+
+涉及托盘、后台刷新或电源管理的改动，结合代码审计、历史窗口复用及物理机采样验收长期节能机制。安装、预热、清理另计。电池供电，固定网络、亮度及电源策略。约 15 分钟依次测退出 3 分钟、托盘停核 2 分钟、托盘带核 4 分钟、合盖现代待机 5 分钟、恢复 1 分钟。合盖前停止采样并释放测试用电源请求。
+
+- 排除启停瞬态，GUI、服务各自平均 CPU ≤ 0.1%（进程 CPU 时间除以经过时间及逻辑处理器数），服务私有工作集 ≤ 10 MB。分列 WebView2 与内核。核对托盘面板断连、无持续无效磁盘活动，审计低频任务、重试退出条件和定时器。
+- 核对 SleepStudy、唤醒源及电源请求，确认程序未主动唤醒或持续阻止低功耗。恢复后验证代理可用、无持续重试，结合窗口复用记录判断资源释放。异常或证据缺失只补测对应项。
+- 以上通过即可关闭机制验收。短时整机放电量仅作辅助，不推算应用增量、整夜耗电或续航。量化续航另做同条件长时对照，不作为常规发版门槛。
 
 #### 安装包
 
@@ -73,7 +85,7 @@ $version = (Get-Content -Raw VERSION).Trim()
 - 交互安装与 `/UPDATE` 原位升级校验完成后，以当前桌面用户身份启动 GUI 并自动关闭窗口。普通 UAC 桌面使用 Explorer 的中完整性令牌。已提权桌面仅允许同一用户的高完整性令牌回退启动。启动失败提供重试，普通静默安装不拉起 GUI。`/UPDATE` 保留设置与内核数据并同步服务版本。
 - 不得捆绑 WebView2 运行库或引导程序；缺失时从 Microsoft 下载、验签并安装，失败允许重试。引导程序在受保护的 `%ProgramData%\Sing Man\webview-*` 临时目录中运行，正常完成后清除。缺失路径仅做代码核查，安装验收在已装 WebView2 的环境进行（覆盖断网安装）。
 - 快捷方式、卸载键和卸载程序均纳入安装事务。注册完成后替换暂存的卸载程序，成功时检查无 `.old` 和 `.new`。桌面清理助手超时 30 秒后终止。内核更新提交后的备份清理遇占用重试，仍失败则记录并在后续启动重试。
-- 卸载前先退出程序清理内核与代理，再注销服务并清除程序、服务及用户数据。安装器、卸载器、服务及主程序共用品牌 ICO 与 PE 版本元数据；更新上游 NSIS 模板须保留 MIT / Apache-2.0 许可头。[上游](https://github.com/tauri-apps/tauri/blob/tauri-bundler-v2.9.4/crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi)
+- 卸载前先退出程序清理内核与代理，再注销服务并清除程序、服务及用户数据。安装器、卸载器、服务及主程序共用品牌 ICO 与 PE 版本元数据。
 
 ### Linux 打包与测试
 
@@ -94,8 +106,6 @@ OpenWrt 经 procd、UCI、ubus 适配，Debian 经 systemd、journalctl 适配�
 
 安装脚本只安装和卸载 Sing Man。Go 后端管理内核、WebUI 和凭据。公开命令分为 `app`、`core`、`webui`、`config`、`override`。[命令用法](SERVER.md) · [脚本开发](#脚本开发) · [CLI 验收](#linux-打包与测试)
 
-RC.4 [Linux 内核按需安装](RC_4_PLAN.md#rc4-d-linux-内核按需安装)覆盖脚本结束后的 TUI 与非交互初始化。无内核时由用户主动安装。
-
 ### 权限与访问
 
 - 无特权 `serve` 经受限 Unix socket 调用特权 `worker`，校验对端身份与固定消息类型；SSH 与 WebUI 写入共用操作及设备锁。
@@ -109,14 +119,19 @@ RC.4 [Linux 内核按需安装](RC_4_PLAN.md#rc4-d-linux-内核按需安装)覆�
 - 首份有效档案选中后保持停核，后续新增不自动切换。改名只写索引，保留更新时间。非活动档案不干扰内核。删除当前项先停核，不自动选下一项。
 - 导入、更新、切换和启动均按宿主规则校验。覆盖和面板参数只作用于运行副本。提交前复核目标元数据、正文及生效摘要，拒绝过期写入。Windows 核对索引版本，Linux 合并到锁内最新索引。临时写入、同步并原子替换，运行中确认就绪后提交。失败恢复原文、索引和运行状态，回滚失败保留事务并阻止覆盖。单项损坏仍允许修复或删除。
 - Windows 代理恢复前保留 `runtime/proxy.json`。Linux 按 systemd 或 UCI 确定生效路径，默认 `/etc/sing-box/config.json`。接管前备份、事务和回退包存于 Debian `/var/lib/sing-man` 或 OpenWrt `/usr/lib/sing-man/state`。
+- OpenWrt [固件升级保留清单](../cmd/cli/packaging/openwrt/keep.conf)在状态目录中只备份 `device.json` 和 `core-origin.json`，排除缓存、回退包和未完成事务。
 - 清理仅限停核且无未结事务时的内核工作目录，保留根目录和权限。Windows 限当前用户的服务工作目录，拒绝重解析点。Linux 限 `/var/lib/sing-box` 或 `/usr/share/sing-box`，拒绝链接、挂载点和含生效配置的目录。数据目录只读展示，启动时只清理任务自身暂存。
 
 ### 远程节点与预览
+
+- 保存档案须显式指定 `source`。仅在 `windows` 和 `linux` 两种已知模板间重建。缺失或未知标识不得触发自动转换或覆盖原文。合成时仅填充 `proxy` 成员并追加节点，保留其余模板原文。两端 TUN MTU 跟随内核默认值。
 
 - [节点转换](../internal/configuration/nodes.go)只重建可独立连接的有效节点，过滤分组、链式引用和上游路由，稳定去重标签并同步 `proxy` 成员。无有效节点则拒绝提交。使用[平台模板](../internal/configuration/templates)，Windows 保留 `bridge`，Linux 保留 `auto_redirect` 和 `bypass`。只保存合成后的完整 JSON。同平台升级、重启和切换沿用原文，订阅成功更新才使用新模板，跨平台按目标模板重建并校验。
 - [预览](../internal/configuration/preview.go)不落盘。已保存且来源、地址未变时可离线查看。新远程结果仅在内存保留最近一份，最长 5 分钟。保存核对来源、地址和摘要，缓存失效后重取并比对，内容变化要求重新预览。正式提交仍执行内核校验，主动更新重新下载。
 
 ### Linux 启动与接管
+
+- 无有效配置或外部配置来源未确认时禁止启动和重启，仍允许停止。接管外部配置须核对备份路径、原文及入站。删除选中档案时，生效摘要为空则只更新档案和索引，不改系统配置及自启。摘要冲突时拒绝删除。
 
 - 首次进入 TUI 自动初始化并打开内核页。安装和初始化均不自动安装或升级内核。WebUI 默认关闭，启用后默认监听 `[::]:9091`，监听变更通过健康检查后提交。重复初始化保留选择。[SSH 用法](SERVER.md#webui-management)
 - 首装内核默认开机自启并延迟 30 秒。无有效配置时只保存偏好，首次配置生效后按偏好启用。延迟任务遇到设备锁忙时通常等待 27 秒，程序或内核更新中最多等待约 12 分钟，拿锁后复查手动停机标志、启动偏好及配置。原生自启与延迟任务互斥，设置不改变当前运行状态，升级不覆盖用户选择。卸载时恢复原生设置。
@@ -161,7 +176,7 @@ go test ./cmd/sign ./internal/apprelease
 
 ## 发行基础验收
 
-每次发行（含预发行、重发）重新填写[基础验收表](RC_4_PROGRESS.md#发行基础验收)。共享逻辑、组件或契约变更须回归全部受影响宿主。记录提交、产物、平台、步骤和证据。模拟与真实结果分列，历史结论不继承。未验证标待验，不适用注明原因。
+每次发行（含预发行、重发）重新填写[基础验收表](V0_1_0_PROGRESS.md#发行基础验收)。共享逻辑、组件或契约变更须回归全部受影响宿主。记录提交、产物、平台、步骤和证据。模拟与真实结果分列，历史结论不继承。未验证标待验，不适用注明原因。
 
 | 项目 | 要求 |
 | --- | --- |
@@ -174,9 +189,13 @@ CI 和发布工作流复用[宿主测试](../.github/actions/host-tests/action.y
 
 ## 发布
 
+开发阶段切换时同时更新本页顶部目标、`VERSION`、三个前端包版本和变更日志首节。产品版本格式为 `X.Y.Z`，预发行追加 `-alpha.N`、`-beta.N` 或 `-rc.N`，各数字取 0–65535，不带前导零。按语义版本判断升级。Windows 的第四段记录预发行序号，正式版为 0，另用 PE 标志区分预发行。
+
+合入前运行 `bash .github/scripts/check-versions.sh origin/main`。产品改动须高于主分支版本，纯文档和测试维护可同版。独立安装脚本单独计版，修改后更新 `shell/installer/VERSION`，运行 `bash shell/build.sh` 并将生成的 `output/shell/install-sing-man.sh` 同步到 `shell/downloads/`。
+
 `VERSION` 对应标签 `v<version>`，合入 `main` 后由 CD 从同一提交并行执行 Windows、Linux 和 Edge 任务。全部通过后汇总产物，单独签署并验证 Ed25519 清单，再验收草稿并发布（Alpha/Beta/RC 标为预发行）。所有新发行使用可编辑 GitHub Release（关闭 Release immutability），工作流默认只读、仅发布任务授予 `contents: write`。续跑草稿或同版本重发时从 `main` 手动触发并指定标签、源提交 SHA（重发另填 `replace_release_id`）。[发布工作流](../.github/workflows/release.yml)
 
-公开附件仅含以下带版本号安装包，更新索引与签名清单存放在 `release-metadata` 分支 `releases/v<version>/`：
+公开附件仅含以下带版本号安装包，签名清单存放在 `release-metadata` 分支 `releases/v<version>/`：
 
 | 平台 | 附件 |
 | --- | --- |
@@ -196,4 +215,4 @@ CI 和发布工作流复用[宿主测试](../.github/actions/host-tests/action.y
 
 ## 资源来源
 
-共享图标来自 WinBox；所有 SVG 原稿均保留在仓库中不得删除，迁移目录时同步更新引用。Windows 托盘 SVG 原稿位于 `cmd/gui/assets/source/`，ICO/PNG 从原稿派生；分发保留适用许可。[共享图标](../ui/src/assets/sing-man.svg) · [托盘原稿](../cmd/gui/assets/source/) · [WinBox 原始素材](https://github.com/Leovikii/WinBox/tree/3af7d1e9f33b5a9a6e63416bb2cac9a830891ccf/frontend/src/assets/icon-builder/src)
+Sing Man 的[共享图标](../ui/src/assets/sing-man.svg)和 [Windows 托盘图标](../cmd/gui/assets/source/)均保留 SVG 原稿，ICO 和 PNG 从原稿派生。不得删除 SVG 原稿，迁移目录时同步更新引用。

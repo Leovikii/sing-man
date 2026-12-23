@@ -45,7 +45,8 @@ wait_for() {
 wait_for 'entered forwarding state'
 printf '\n' >&3
 wait_for 'root@OpenWrt:'
-echo "head -c $size /dev/vda >/tmp/test.apk && apk --no-network --repositories-file /dev/null add --allow-untrusted /tmp/test.apk && sing-man" >&3
+install='apk --no-network --repositories-file /dev/null add --allow-untrusted /tmp/test.apk'
+echo "head -c $size /dev/vda >/tmp/test.apk && $install && sing-man" >&3
 wait_for 'Enter Apply'
 printf '2' >&3
 wait_for 'No profiles'
@@ -57,8 +58,15 @@ printf '\033[D\r3' >&3
 wait_for 'Listen address'
 printf 'q' >&3
 wait_for '[?1049l'
+echo "sing-man webui listen --bind 0.0.0.0:9091 --names localhost >/tmp/names 2>&1 || { grep -q 'initialize the WebUI' /tmp/names && test ! -e /etc/sing-man/host.json && echo names-'rejected'; }" >&3
+wait_for 'names-rejected'
 echo "sing-man webui status | grep 'Enabled: false' && ! grep -i ':2383 .* 0A ' /proc/net/tcp* && sing-man init --webui --names localhost && sing-man init && sing-man webui status --wait && echo web-'ready'" >&3
 wait_for 'web-ready'
 "$@" http://localhost:19784/
 echo "grep -q 'dark' /etc/sing-man/settings.json && grep -q 'pink' /etc/sing-man/settings.json && sing-man app uninstall && test ! -x /usr/bin/sing-man && echo uninstall-'ok'" >&3
 wait_for 'uninstall-ok'
+# Simulate directories recreated by extracting a sysupgrade archive.
+echo "mkdir -p -m 0755 /etc/sing-man/profiles /usr/lib/sing-man/state && $install && echo restored-'ok'" >&3
+wait_for 'restored-ok'
+echo "ls -ld /etc/sing-man/profiles | grep '^drwx------' && ls -ld /usr/lib/sing-man/state | grep '^drwx------' && echo private-'ok'" >&3
+wait_for 'private-ok'

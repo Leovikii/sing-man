@@ -57,15 +57,16 @@ func TestReleaseChannels(t *testing.T) {
 
 func TestReleaseOrdering(t *testing.T) {
 	for _, pair := range [][2]string{
-		{"0.1.0-test.2", "0.1.0-test.10"},
+		{"0.1.0-rc.2", "0.1.0-rc.10"},
+		{"0.1.0-rc.4", "0.1.0"},
 		{"1.14.9", "1.14.10"},
 		{"1.15.0-beta.2", "1.15.0"},
 	} {
-		if Compare(pair[0], pair[1]) >= 0 || Compare(pair[1], pair[0]) <= 0 {
+		if !ValidVersion(pair[0]) || !ValidVersion(pair[1]) || Compare(pair[0], pair[1]) >= 0 || Compare(pair[1], pair[0]) <= 0 {
 			t.Errorf("unexpected order for %v", pair)
 		}
 	}
-	for _, value := range []string{"../0.1.0", "1.2.3-../../", "1.2.3-beta/evil"} {
+	for _, value := range []string{"../0.1.0", "1.2.3-../../", "1.2.3-beta/evil", "01.2.3", "1.2.3-test.1", "1.2.3-rc.01", "1.2.3+build", "1.2.65536", "0.1.0-rc.65536", "1.2.3\n"} {
 		if ValidVersion(value) {
 			t.Errorf("accepted %s", value)
 		}

@@ -5,6 +5,16 @@ import (
 	"testing"
 )
 
+func TestDesktopIPv6Only(t *testing.T) {
+	data := []byte(`{"inbounds":[{"type":"tun","address":["fdfe:dcba:9876::1/126"]}]}`)
+	p := Profile{Raw: data}
+	p.ReadCapabilities()
+	candidate, err := DesktopInbounds(data, "tun", true)
+	if err != nil || p.Capabilities.IPv6 || !bytes.Contains(candidate, []byte(desktopIPv6)) {
+		t.Fatal(string(candidate), err)
+	}
+}
+
 func TestDesktopIPv6OverrideOnlyChangesPreset(t *testing.T) {
 	data := []byte(`{"inbounds":[{"type":"tun","address":["172.19.0.1/30","fdfe:dcba:9876::1/126","fd00::1/64"]}]}`)
 	p := Profile{Raw: data}

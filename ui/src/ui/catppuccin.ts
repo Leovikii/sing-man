@@ -1,6 +1,6 @@
 import type { CSSProperties } from 'react'
 import type { Theme } from '@fluentui/react-components'
-import { brandRamp, createWinBoxTheme } from './theme.ts'
+import { brandRamp, createSingManTheme } from './theme.ts'
 import type { ColorScheme } from './types'
 import colors from '../../appearance.colors.json' with { type: 'json' }
 
@@ -19,7 +19,7 @@ function tint(base: string, accent: string, amount: number) {
 
 export function createAppearanceTheme(scheme: ColorScheme, dark: boolean, nativeMica = false): { theme: Theme; style: CSSProperties } {
   const accent = schemeColors[scheme]
-  const neutral = createWinBoxTheme(accent, dark)
+  const neutral = createSingManTheme(accent, dark)
   const ramp = brandRamp(accent)
   const foreground = dark ? accent : ramp[60]
   const hover = dark ? tint(accent, '#ffffff', .18) : ramp[60]

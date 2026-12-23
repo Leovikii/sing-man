@@ -274,6 +274,7 @@ export function ConfigurationDialog({ request, profileId, running, read, preview
   const nameInput = useRef<HTMLInputElement>(null)
   const addressInput = useRef<HTMLInputElement>(null)
   const [error, setError] = useState('')
+  const unreadable = source === 'local' && local === undefined && error === 'Could not read configuration'
   const [fieldError, setFieldError] = useState<{ field: 'name' | 'address'; message: string }>()
   const [preview, setPreview] = useState(request.action === 'preview')
   const [draft, setDraft] = useState<{ content?: string; digest?: string; error?: string }>()
@@ -314,7 +315,7 @@ export function ConfigurationDialog({ request, profileId, running, read, preview
     return () => controller.abort()
   }, [open, action, initialSource, load])
   useEffect(() => {
-    if (!open || !preview || reading || draft) return
+    if (!open || !preview || reading || draft || unreadable) return
     const controller = new AbortController()
     const { signal } = controller
     const run = async () => {
@@ -327,7 +328,7 @@ export function ConfigurationDialog({ request, profileId, running, read, preview
     void run().then(value => { if (!signal.aborted) setDraft('error' in value && value.error ? { error: profileFailure(value.error) ?? 'Could not read configuration' } : value) })
       .catch(() => { if (!signal.aborted) setDraft({ error: 'Could not read configuration' }) })
     return () => controller.abort()
-  }, [open, preview, reading, draft, initialSource, initialAddress, source, address, local, original, profile, previewDraft, read])
+  }, [open, preview, reading, draft, unreadable, initialSource, initialAddress, source, address, local, original, profile, previewDraft, read])
   const perform = async (work: () => Promise<HostSnapshot>) => {
     if (writing.current) return
     writing.current = true
@@ -403,14 +404,14 @@ export function ConfigurationDialog({ request, profileId, running, read, preview
     </>}>
     {error && <MessageBar intent="error"><MessageBarBody>{t(error)}</MessageBarBody></MessageBar>}
     {editing && onCommand && <TabList aria-label={title} selectedValue={preview ? 'preview' : 'edit'} onTabSelect={(_, data) => {
-      if (data.value === 'preview') setError('')
+      if (data.value === 'preview' && !unreadable) setError('')
       setPreview(data.value === 'preview')
       if (draft?.error) setDraft(undefined)
     }}>
       <Tab value="edit">{t('Edit')}</Tab>
       <Tab value="preview">{t('Preview')}</Tab>
     </TabList>}
-    {preview && (!draft ? <Spinner label={t('Loading…')} /> : draft.error
+    {preview && (!draft ? !unreadable && <Spinner label={t('Loading…')} /> : draft.error
       ? <MessageBar intent="error"><MessageBarBody>{t(draft.error)}</MessageBarBody></MessageBar>
       : <textarea className="config-code" readOnly spellCheck={false} dir="ltr" aria-label="JSON" value={draft.content} />)}
     {editing && onCommand && <form id={form} hidden={preview} className="configuration-form" onSubmit={save} noValidate>

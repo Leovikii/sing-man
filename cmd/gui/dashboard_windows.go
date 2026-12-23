@@ -139,14 +139,8 @@ func (b *Backend) watchDashboard(process *coreProcess, data []byte) {
 	defer timer.Stop()
 	pid := process.pid
 	for {
-		for !b.dashboardActive() {
-			select {
-			case <-b.context.Done():
-				return
-			case <-process.exited:
-				return
-			case <-b.dashboardWake:
-			}
+		if !b.waitDashboard(process, transport) {
+			return
 		}
 		if current := b.dashboardRetry.Load(); current != retry {
 			startup, retry = dashboardStartup{}, current
@@ -209,6 +203,20 @@ func (b *Backend) watchDashboard(process *coreProcess, data []byte) {
 		case <-tick:
 		}
 	}
+}
+
+func (b *Backend) waitDashboard(process *coreProcess, transport *http.Transport) bool {
+	for !b.dashboardActive() {
+		transport.CloseIdleConnections()
+		select {
+		case <-b.context.Done():
+			return false
+		case <-process.exited:
+			return false
+		case <-b.dashboardWake:
+		}
+	}
+	return true
 }
 
 func (b *Backend) dashboardActive() bool {

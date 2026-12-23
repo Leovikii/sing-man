@@ -460,12 +460,6 @@ func (s *tui) draw(out io.Writer, width, height int) error {
 	s.spinnerX, s.spinnerY = 0, 0
 	width = max(1, width-1) // Reserve the terminal's last column to prevent delayed wrap.
 	var frame strings.Builder
-	preview := s.modal != nil && s.modal.pager && s.modal.title == ""
-	if preview {
-		frame.WriteString("\x1b[?1000l\x1b[?1006l")
-	} else {
-		frame.WriteString("\x1b[?1000h\x1b[?1006h")
-	}
 	frame.WriteString("\x1b[?25l\x1b[H\x1b[2J")
 	if height < 10 || width < 27 {
 		frame.WriteString(clipTerminal(s.text("Enlarge the terminal or press Ctrl+C to exit"), width))
@@ -499,9 +493,6 @@ func (s *tui) draw(out io.Writer, width, height int) error {
 		}
 		if s.modal.pager {
 			hints = []string{"Esc/q Close", "↑↓ Scroll", "←→ Pan", "PgUp/PgDn Page"}
-			if preview {
-				return s.writeFrame(out, frame.String())
-			}
 		}
 	}
 	hint := ""

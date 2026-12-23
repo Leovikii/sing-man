@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -64,6 +65,8 @@ func newCoreDiagnostics(endpoints []dashboard.Endpoint) *coreDiagnostics {
 	return d
 }
 
+var startupLevel = regexp.MustCompile(`(?:^|\s)(?:ERROR|FATAL|PANIC)(?:\[|:|\s)`)
+
 func (d *coreDiagnostics) record(line string) bool {
 	key, state := dashboard.DownloadEvent(line)
 	if key == "" && !d.starting.Load() {
@@ -72,7 +75,9 @@ func (d *coreDiagnostics) record(line string) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.starting.Load() {
-		d.last = diagnosticTail(line)
+		if public := configuration.PublicLog(line); startupLevel.MatchString(public) {
+			d.last = diagnosticTail(public)
+		}
 	}
 	if previous, ok := d.panel[key]; ok && previous != state {
 		d.panel[key] = state
@@ -83,7 +88,6 @@ func (d *coreDiagnostics) record(line string) bool {
 }
 
 func diagnosticTail(line string) string {
-	line = configuration.PublicLog(line)
 	if len(line) <= 750 {
 		return line
 	}
@@ -94,10 +98,13 @@ func diagnosticTail(line string) string {
 	return strings.Clone(line[start:])
 }
 
-func (d *coreDiagnostics) startupError() string {
+func (d *coreDiagnostics) startupError(fallback string) string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.last
+	if d.last == "" {
+		return fallback
+	}
+	return StartupFailurePrefix + d.last
 }
 
 func (d *coreDiagnostics) finishStartup() {
@@ -125,7 +132,14 @@ func (e *engine) refreshVersion() {
 func (e *engine) snapshot() Snapshot {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	result := Snapshot{Version: e.version}
+	result := Snapshot{Version: e.version, LastError: e.lastError}
+	if e.diag != nil && e.diag.starting.Load() {
+		result.LastError = e.diag.startupError(result.LastError)
+	}
+	// Keep the instance identifier available after an exit during handoff.
+	if strings.HasPrefix(result.LastError, StartupFailurePrefix) {
+		result.PauseToken = e.pauseToken
+	}
 	if e.core != nil {
 		select {
 		case <-e.core.done:
@@ -139,7 +153,6 @@ func (e *engine) snapshot() Snapshot {
 			}
 		}
 	}
-	result.LastError = e.lastError
 	return result
 }
 
@@ -184,7 +197,7 @@ func (e *engine) check(ctx context.Context, exe string, raw []byte) (string, err
 		logMu.Lock()
 		last := lastLine
 		logMu.Unlock()
-		return "", fmt.Errorf("sing-box rejected the configuration: %w %s", err, diagnosticTail(last))
+		return "", fmt.Errorf("sing-box rejected the configuration: %w %s", err, diagnosticTail(configuration.PublicLog(last)))
 	}
 	return path, nil
 }
@@ -237,16 +250,15 @@ func (e *engine) start(ctx context.Context, checked, mode string) error {
 	if err != nil {
 		return err
 	}
-	if err := started(ctx, p, diag.startupError); err != nil {
+	if err := started(ctx, p, diag); err != nil {
 		return err
 	}
-	diag.finishStartup()
 	if err := ctx.Err(); err != nil {
 		return errors.Join(err, p.stopAndWait())
 	}
 	select {
 	case <-p.done:
-		return errors.New("sing-box quit during startup")
+		return errors.New(diag.startupError("sing-box quit during startup"))
 	default:
 	}
 	keep = true
@@ -268,7 +280,7 @@ func (e *engine) start(ctx context.Context, checked, mode string) error {
 			e.core, e.diag = nil, nil
 		}
 		if unexpected {
-			e.lastError = "sing-box stopped unexpectedly"
+			e.lastError = diag.startupError("sing-box stopped unexpectedly")
 			if err := e.restoreProxyLocked(); err != nil {
 				log.Printf("restore proxy after sing-box exit: %v", err)
 			}

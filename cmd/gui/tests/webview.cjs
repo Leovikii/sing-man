@@ -36,11 +36,18 @@ async function run(check, reopen = false) {
     page.on('pageerror', error => errors.push(error.message))
     await page.getByRole('button', { name: /^(Settings|设置)$/ }).click()
     await page.getByRole('tab').nth(1).click()
-    await check(page)
+    // CDP can keep document.hidden false while the native window is hidden.
+    const visible = () => execFileSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command',
+      '(Get-Process -Id ' + child.pid + ').MainWindowHandle -ne 0'], { encoding: 'utf8', windowsHide: true }).trim() === 'True'
+    await check(page, visible)
     if (reopen) {
-      // CDP can keep document.hidden false while the native window is hidden.
-      const visible = () => execFileSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command',
-        '(Get-Process -Id ' + child.pid + ').MainWindowHandle -ne 0'], { encoding: 'utf8', windowsHide: true }).trim() === 'True'
+      const theme = page.getByRole('combobox', { name: 'Theme' })
+      await theme.click()
+      await page.getByRole('listbox').waitFor()
+      await page.keyboard.press('Escape')
+      await page.getByRole('listbox').waitFor({ state: 'hidden' })
+      assert(visible())
+      await page.keyboard.press('Escape')
       assert(visible())
       await page.locator('.window-caption-close').click()
       await until(() => !visible())
@@ -48,7 +55,7 @@ async function run(check, reopen = false) {
       const show = spawn(exe, [], { env })
       await until(() => show.exitCode !== null && visible())
       assert.equal(show.exitCode, 0)
-      assert.equal(await page.getByRole('combobox', { name: 'Theme' }).innerText(), 'Dark')
+      assert.equal(await theme.innerText(), 'Dark')
     }
     assert.deepEqual(errors, [])
     const quit = spawn(exe, ['--request-quit'], { env })
@@ -74,12 +81,15 @@ async function main() {
     '-o', exe, './cmd/gui'], { stdio: 'inherit' })
   execFileSync('pwsh.exe', ['-NoProfile', '-File', 'cmd/gui/set-icon.ps1', exe, version, 'Sing Man'], { windowsHide: true })
   fs.mkdirSync(dir)
-  const link = path.join(dir, 'update-linked')
+  const link = path.join(dir, 'update-12345')
   const target = path.join(root, 'outside')
   fs.mkdirSync(target)
+  fs.writeFileSync(path.join(target, 'sentinel'), 'keep')
+  fs.mkdirSync(path.join(dir, 'update-67890'))
   fs.symlinkSync(target, link, 'junction')
   fs.writeFileSync(settings, JSON.stringify({ appearance: { language: 'en', themeMode: 'system', colorScheme: 'blue' }, windows: { autoConnectMode: 'off' } }))
   await run(async page => {
+    assert.equal(await page.locator('.sing-man-title').evaluate(el => getComputedStyle(el).getPropertyValue('--wails-draggable').trim()), 'drag')
     async function choose(index, label, key, value, section = 'appearance') {
       await page.getByRole('combobox').nth(index).click()
       await page.getByRole('option', { name: label, exact: true }).click()
@@ -131,13 +141,16 @@ async function main() {
   fs.writeFileSync(path.join(profiles, 'index.json'), JSON.stringify({ activeProfileId: id, profiles: [{ id, name: 'Broken', source: 'invalid' }] }))
   fs.writeFileSync(path.join(profiles, id + '.json'), '{}')
   fs.writeFileSync(settings, JSON.stringify({ appearance: { language: 'xx', themeMode: 'dark', colorScheme: 'bad' }, windows: { autoConnectMode: 'off' } }))
-  await run(async page => {
+  await run(async (page, visible) => {
     await page.getByRole('tab').first().click()
     await page.getByRole('button', { name: /Edit profile|编辑配置/ }).first().click()
     await page.getByRole('dialog').waitFor()
     const draft = page.getByRole('textbox').first()
     await draft.fill('Keep this draft')
     await page.locator('[data-pending-draft]').first().waitFor({ state: 'attached' })
+    await page.keyboard.press('Escape')
+    assert.equal(await draft.inputValue(), 'Keep this draft')
+    assert(visible())
     const blocked = spawn(exe, ['--request-quit'], { env })
     try {
       await delay(3500)
@@ -198,6 +211,8 @@ async function main() {
     }
   })
   assert.equal(fs.realpathSync(link), target)
+  assert.equal(fs.readFileSync(path.join(target, 'sentinel'), 'utf8'), 'keep')
+  assert.equal(fs.existsSync(path.join(dir, 'update-67890')), false)
   console.log('PASS WebView2 appearance, tray restore, restart, recovery, index conflicts and native quit')
 }
 

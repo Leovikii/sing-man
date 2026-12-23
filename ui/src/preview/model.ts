@@ -52,7 +52,7 @@ function report(model: PreviewModel, message: UiMessage, level: Entry['level'], 
   }
 }
 
-const portMessages: Record<PortMode, UiMessage> = { config: 'portConfig', common: 'portCommon', all: 'portAll' }
+const portMessages: Record<PortMode, UiMessage> = { config: 'portConfig', all: 'portAll' }
 
 export function finishOperation(model: PreviewModel, operation: Operation, time: string): PreviewModel {
   const openwrt = model.configuration === 'openwrt'

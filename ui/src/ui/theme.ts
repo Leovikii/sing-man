@@ -26,7 +26,7 @@ export function brandRamp(accent: string): BrandVariants {
   })) as BrandVariants
 }
 
-export function createWinBoxTheme(accent: string, dark: boolean): Theme {
+export function createSingManTheme(accent: string, dark: boolean): Theme {
   const ramp = brandRamp(accent)
   const theme = (dark ? createDarkTheme : createLightTheme)(ramp)
   return {

@@ -27,7 +27,12 @@ func EmptyDirectory(dir string) error {
 		return err
 	}
 	defer root.Close()
-	entries, err := os.ReadDir(dir)
+	handle, err := root.Open(".")
+	if err != nil {
+		return err
+	}
+	defer handle.Close()
+	entries, err := handle.ReadDir(-1)
 	if err != nil {
 		return err
 	}

@@ -241,7 +241,7 @@ func (s *tui) directory(target string) tuiRow {
 	if target == "data" {
 		return tuiRow{text: s.text(label), cells: []tuiCell{view}}
 	}
-	clean := s.confirmed("Clean working directory", s.text("Delete all files in the working directory?")+" "+path, s.command(manager.Command{Kind: "cleanDirectory", Target: "work"}))
+	clean := s.confirmed("Clean working directory", path+"  "+s.text("Delete all files in the working directory?"), s.command(manager.Command{Kind: "cleanDirectory", Target: "work"}))
 	if !s.state.coreKnown || s.state.core.Running {
 		clean.action = nil
 	}
@@ -261,7 +261,7 @@ func (s *tui) kernelRows() []tuiRow {
 	}
 	update := s.updateRow("core", "sing-box")
 	installed := s.state.coreKnown && s.state.core.Version != ""
-	if installed && s.state.coreUpdate.State != "updating" {
+	if installed && s.state.core.Package && s.state.coreUpdate.State != "updating" {
 		remove := s.confirmed("Uninstall sing-box", "sing-box", s.command(manager.Command{Kind: "removeCore"}))
 
 		update.cells = append(update.cells, remove)

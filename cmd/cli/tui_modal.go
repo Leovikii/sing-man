@@ -282,7 +282,16 @@ func (s *tui) drawModal(frame *strings.Builder, left, top, cardWidth, height int
 		cancel = "Discard"
 		title += "  " + s.text("Unsaved changes")
 	}
+	closable := modal.pager && modal == s.modal
+	if closable {
+		title = clipTerminal(title, cardWidth-10)
+	}
 	s.cardEdge(frame, title, cardWidth, false)
+	if closable {
+		closeX := left + cardWidth - 7
+		fmt.Fprintf(frame, "\x1b[%d;%dH%s[ × ]%s", y, closeX, s.color(tuiAccent), tuiReset)
+		s.hit(y, closeX, closeX+4, func() { s.modalButton(0) })
+	}
 	line := func(focused bool) {
 		y++
 		fmt.Fprintf(frame, "\x1b[%d;%dH", y, left)

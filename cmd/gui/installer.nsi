@@ -10,6 +10,7 @@ SetCompressorDictSize 16
 !define REGISTRATION_NAME "Sing Man"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${REGISTRATION_NAME}"
 Var Updating
+Var QuitFailed
 Var AppBacked
 Var ServiceBacked
 Var AppMoved
@@ -21,12 +22,7 @@ OutFile "${INSTALLER_OUTPUT}"
 InstallDir "$PROGRAMFILES64\${REGISTRATION_NAME}"
 !define MUI_ICON "assets\sing-man.ico"
 !define MUI_UNICON "assets\sing-man.ico"
-VIProductVersion "${NUMERIC_VERSION}.0"
-VIAddVersionKey "ProductName" "Sing Man"
-VIAddVersionKey "FileDescription" "Sing Man Installer"
-VIAddVersionKey "FileVersion" "${PRODUCT_VERSION}"
-VIAddVersionKey "ProductVersion" "${PRODUCT_VERSION}"
-VIAddVersionKey "LegalCopyright" "Sing Man contributors"
+PEAddResource "${VERSION_RESOURCE}" "#16" "#1" 1033
 ShowInstDetails show
 
 !insertmacro MUI_PAGE_INSTFILES
@@ -106,6 +102,7 @@ FunctionEnd
 
 Section "Sing Man"
 begin_install:
+  StrCpy $QuitFailed ""
   StrCpy $AppBacked ""
   StrCpy $ServiceBacked ""
   StrCpy $AppMoved ""
@@ -139,9 +136,11 @@ safe_install:
   Rename "$INSTDIR\sing-man.exe.old" "$INSTDIR\sing-man.exe"
   IfErrors failed
 quit:
+  StrCpy $QuitFailed "1"
   ExecWait '"$INSTDIR\sing-man-service.exe.new" --desktop-quit' $0
   IfErrors failed
   StrCmp $0 0 0 failed
+  StrCpy $QuitFailed ""
 stop_service:
   ExecWait '"$INSTDIR\sing-man-service.exe.new" --stop' $0
   IfErrors failed
@@ -281,6 +280,8 @@ failed:
   Delete "$INSTDIR\Uninstall.exe.new"
   Delete "$INSTDIR\sing-man.exe.new"
   Delete "$INSTDIR\sing-man-service.exe.new"
+  RMDir "$INSTDIR"
+  StrCmp $QuitFailed "1" report
   StrCmp $Updating "1" 0 report
   IfFileExists "$INSTDIR\sing-man.exe" 0 report
   ClearErrors

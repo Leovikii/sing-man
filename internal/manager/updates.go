@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"time"
 
@@ -222,7 +223,7 @@ func (m Manager) updates(core platform.Core, readable bool, cfg *configuration.S
 		updates["app"] = readUpdateWithSettings("app", cfg)
 	}
 	coreUpdate := readUpdateWithSettings("core", cfg)
-	if readable && canInstallCore(core) || oneOf(coreUpdate.State, "updating", "success", "installError") {
+	if readable && canInstallCore(core) || slices.Contains([]string{"updating", "success", "installError"}, coreUpdate.State) {
 		updates["core"] = coreUpdate
 	}
 	return updates
@@ -255,7 +256,7 @@ func reserveBackgroundCheck() bool {
 }
 
 func (m Manager) checkUpdate(ctx context.Context, target string, background bool) error {
-	if !oneOf(target, "app", "core") {
+	if !slices.Contains([]string{"app", "core"}, target) {
 		return errors.New("unsupported update target")
 	}
 	previous := readUpdate(target)
@@ -346,7 +347,7 @@ func RequestAppUpdate(current, version string) error {
 }
 
 func WriteUpdateStatus(w io.Writer, target string) error {
-	if !oneOf(target, "app", "core") {
+	if !slices.Contains([]string{"app", "core"}, target) {
 		return errors.New("unsupported update target")
 	}
 	refreshQueuedUpdates()
@@ -359,7 +360,7 @@ type UpdateProgress struct {
 }
 
 func ReadUpdateProgress(target string) UpdateProgress {
-	if !oneOf(target, "app", "core") {
+	if !slices.Contains([]string{"app", "core"}, target) {
 		return UpdateProgress{}
 	}
 	refreshQueuedUpdates()
@@ -368,7 +369,7 @@ func ReadUpdateProgress(target string) UpdateProgress {
 }
 
 func startUpdate(target, version string) error {
-	if !oneOf(target, "app", "core") {
+	if !slices.Contains([]string{"app", "core"}, target) {
 		return errors.New("unsupported update target")
 	}
 	if err := reconcileQueuedUpdates(); err != nil {
@@ -444,7 +445,7 @@ func launchUpdate(target string, current updateState) error {
 }
 
 func RunUpdate(ctx context.Context, target, id, appVersion string) error {
-	if !oneOf(target, "app", "core", "remove-core") {
+	if !slices.Contains([]string{"app", "core", "remove-core"}, target) {
 		return errors.New("unsupported update target")
 	}
 	var lock *os.File
@@ -538,6 +539,9 @@ func PrepareUninstall(ctx context.Context) error {
 		return err
 	}
 	defer lock.Close()
+	if err := CheckMaintenance(); err != nil {
+		return err
+	}
 	defer os.Remove(progressPath("app"))
 	defer os.Remove(progressPath("core"))
 	return errors.Join(platform.PanelAction(ctx, "stop"), platform.PanelAction(ctx, "disable"),

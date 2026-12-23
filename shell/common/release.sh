@@ -8,13 +8,16 @@ download() {
 }
 
 valid_version() {
-    printf '%s\n' "$1" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(alpha|beta|rc)\.(0|[1-9][0-9]*))?$'
+    case "$1" in *[!0-9a-z.-]*|'') return 1 ;; esac
+    printf '%s\n' "$1" | awk -F '[.-]' '
+        !/^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(alpha|beta|rc)\.(0|[1-9][0-9]*))?$/ { exit 1 }
+        $1 > 65535 || $2 > 65535 || $3 > 65535 || $5 > 65535 { exit 1 }'
 }
 
 version_order='
         def decimal:
             select(length > 0 and (. == "0" or (startswith("0") | not))
-                and (explode | all(.[]; . >= 48 and . <= 57))) | tonumber;
+                and (explode | all(.[]; . >= 48 and . <= 57))) | tonumber | select(. <= 65535);
         def order:
             split("-") as $parts | select($parts | length <= 2)
             | ($parts[0] | split(".")) as $core | select($core | length == 3)

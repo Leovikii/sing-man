@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+root=$PWD
 script=$PWD/.github/scripts/checks.mjs
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
@@ -26,3 +27,19 @@ check internal/configuration/profile.go true true false
 check internal/apprelease/update.go true true true
 check ui/src/frontend.tsx true true true
 check .github/workflows/ci.yml true true true
+
+cd "$root"
+cp --parents VERSION shell/common/{version,release}.sh shell/installer/{releases.sh,VERSION} shell/downloads/install-sing-man.sh \
+    docs/{CHANGELOG,DEVELOPMENT}.md cmd/{cli,gui}/frontend/package.json ui/package.json .github/scripts/{check-versions,release}.sh "$work"
+cd "$work"
+git add .
+git -c user.name=test -c user.email=test@example.invalid commit -qm versions
+printf 'docs\n' >> docs/plan.md
+touch cmd/gui/window_test.go
+git add cmd/gui/window_test.go
+bash .github/scripts/check-versions.sh HEAD
+for file in cmd/gui/window.go shell/downloads/install-sing-man.sh docs/CHANGELOG.md docs/DEVELOPMENT.md; do
+    printf '## invalid\n' > "$file"
+    if bash .github/scripts/check-versions.sh HEAD; then echo "Accepted invalid $file" >&2; exit 1; fi
+    git restore "$file"
+done

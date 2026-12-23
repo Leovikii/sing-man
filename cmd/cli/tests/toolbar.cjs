@@ -293,6 +293,7 @@ async function checkWindowsHost(browser) {
       window.revision = 0
       window.reads = 0
       window.acks = []
+      window.failRead = true
       window.trayId = 7
       window.hostCalls = []
       window.callbacks = {}
@@ -313,7 +314,7 @@ async function checkWindowsHost(browser) {
           case 'Execute':
           case 'Snapshot': {
             const command = method.endsWith('Execute')
-            if (command) {
+            if (command && id.kind !== 'retry') {
               window.autostart = id.settings.autostart
               window.invalidate({ data: ++window.revision })
             } else {
@@ -321,12 +322,12 @@ async function checkWindowsHost(browser) {
               if (window.failRead) { window.failRead = false; throw new Error('temporary read failure') }
             }
             const revision = window.revision
-            if (command && !window.autostart) window.invalidate({ data: ++window.revision })
+            if (command && id.kind !== 'retry' && !window.autostart) window.invalidate({ data: ++window.revision })
             return { revision, status: window.running ? 'running' : 'stopped', appVersion: '0.1.0', coreVersion: '1.14.7', logs: [], canManageProfiles: true,
               activeProfileId: 'a', profiles: [{ id:'a', name:'Home', source:'local', updatedAt:window.updatedAt }],
               settings: { closeAction: 'ask', autoConnect: 'smart', autostart: !!window.autostart },
               dashboard: window.running ? { state: 'ready', url: 'http://dashboard.test/' } : { state: 'disabled' },
-              trayNotice: { id: window.trayId, intent: 'error', message: { text: 'tray failure' } } }
+              trayNotice: { id: window.trayId, intent: 'error', message: { text: window.trayError ?? 'tray failure' } } }
           }
           default: throw new Error("Unknown host method: " + method)
         }
@@ -335,11 +336,23 @@ async function checkWindowsHost(browser) {
     return serveAsset(route, path.resolve('cmd/gui/frontend/dist', url === '/' ? 'index.html' : url.slice(1)))
   })
   await page.goto('http://sing-man.test/')
+  const retry = page.getByRole('button', { name: 'Retry', exact: true })
+  await retry.click()
   await page.locator('.fui-Toast').filter({ hasText: 'The operation failed' }).waitFor()
   assert.deepEqual(await page.evaluate(() => window.acks), [7])
   await page.getByRole('button', { name: 'Dismiss error' }).click()
   await page.locator('.fui-Toast').waitFor({ state: 'hidden' })
   const reads = () => page.evaluate(() => window.reads)
+  const visibility = hidden => page.evaluate(value => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value })
+    document.dispatchEvent(new Event('visibilitychange'))
+    window.invalidate()
+  }, hidden)
+  await visibility(true)
+  await page.evaluate(() => { window.failRead = true })
+  await visibility(false)
+  await retry.click()
+  await retry.waitFor({ state: 'hidden' })
   const initial = await reads()
   await page.clock.runFor(20000)
   await page.evaluate(() => {
@@ -353,17 +366,12 @@ async function checkWindowsHost(browser) {
   await page.clock.fastForward(11000)
   assert.equal(await reads(), initial + 2)
   assert.equal(await page.locator('.fui-Toast').count(), 0)
-  const visibility = hidden => page.evaluate(value => {
-    Object.defineProperty(document, 'hidden', { configurable: true, value })
-    document.dispatchEvent(new Event('visibilitychange'))
-    window.invalidate()
-  }, hidden)
   await visibility(true)
   await page.clock.fastForward(360000)
   assert.equal(await reads(), initial + 2)
-  await page.evaluate(() => { window.trayId++ })
+  await page.evaluate(() => { window.trayId++; window.trayError = 'sing-box startup failed: Get "[URL]": EOF' })
   await visibility(false)
-  await page.locator('.fui-Toast').filter({ hasText: 'The operation failed' }).waitFor()
+  await page.locator('.fui-Toast').filter({ hasText: 'Get "[URL]": EOF' }).waitFor()
   assert.equal(await reads(), initial + 3)
   assert.equal(await page.evaluate(() => window.acks.at(-1)), 8)
   const button = name => page.getByRole('button', { name, exact: true })
@@ -469,6 +477,9 @@ async function checkWindowsHost(browser) {
   await button('Back to dashboard').click()
   await page.frameLocator('iframe').getByText('Connected').waitFor()
   assert.equal(loads, 3)
+  await page.keyboard.press('Escape')
+  assert.deepEqual(await page.evaluate(() => window.hostCalls.filter(([name]) => name === 'ResolveClose').map(call => call[1])), [false, false])
+  assert.equal(await page.evaluate(() => window.hostCalls.some(([name, input]) => name === 'Execute' && input.kind === 'stop')), false)
   console.log('PASS Windows sleep, hidden resume and lazy dashboard reconnect')
   await page.close()
   console.log('PASS Windows tray acknowledgement, deduplication, idle and hidden polling')
@@ -543,10 +554,7 @@ async function checkVersionRows(browser) {
           snapshot.status = 'stopped'
           snapshot.dashboard = { state: 'disabled' }
         }
-        if (command.kind === 'update') {
-          await download.promise
-          snapshot.updatedAt = new Date().toISOString()
-        }
+        if (command.kind === 'update') await download.promise
         if (command.kind === 'start') {
           await start.promise
           snapshot.status = 'running'
@@ -594,7 +602,7 @@ async function checkVersionRows(browser) {
       assert.equal(await log.evaluate(el => el.scrollTop), 147)
       assert.doesNotMatch(await log.innerText(), /Old client release notes/)
       assert.equal(await log.evaluate(el => getComputedStyle(el).userSelect), 'text')
-      for (const selector of ['.winbox-title', '[role=tab]', '.service-settings-page h2', '.service-settings-actions button']) {
+      for (const selector of ['.sing-man-title', '[role=tab]', '.service-settings-page h2', '.service-settings-actions button']) {
         assert.equal(await page.locator(selector).first().evaluate(el => getComputedStyle(el).userSelect), 'none', selector)
       }
       assert.equal(await page.locator('.service-settings-layer').evaluate(el => getComputedStyle(el).backgroundColor), 'rgba(0, 0, 0, 0)')
@@ -730,6 +738,8 @@ async function checkVersionRows(browser) {
       if (state === 'updating') {
         assert.equal(await row.getByRole('status').filter({ hasText: progress === 100 ? 'Installing…' : `${progress}%` }).count(), 1)
         const cancel = row.getByRole('button', { name: 'Cancel download' })
+        // Both rows hide cancellation while the preceding command is pending.
+        if (progress < 100) await cancel.waitFor()
         assert.equal(await cancel.count(), progress === 100 ? 0 : 1)
         if (progress < 100) {
           const sent = page.waitForRequest(r => r.url().endsWith('/commands') && r.postDataJSON()?.kind === 'cancelDownload')

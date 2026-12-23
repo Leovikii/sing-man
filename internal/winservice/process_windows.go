@@ -302,12 +302,12 @@ func InterruptPrivateConsole(argument string) error {
 	return nil
 }
 
-func started(ctx context.Context, p *process, lastLog func() string) error {
+func started(ctx context.Context, p *process, diag *coreDiagnostics) error {
 	timer := time.NewTimer(450 * time.Millisecond)
 	defer timer.Stop()
 	select {
 	case <-p.done:
-		return fmt.Errorf("sing-box quit during startup: %s", strings.TrimSpace(lastLog()))
+		return errors.New(diag.startupError("sing-box quit during startup"))
 	case <-ctx.Done():
 		return errors.Join(ctx.Err(), p.stopAndWait())
 	case <-timer.C:
