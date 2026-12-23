@@ -2,9 +2,7 @@
 
 `ui/` 维护共享界面及契约。`cmd/gui` 承载 Windows GUI，`cmd/cli` 承载 Debian 和 OpenWrt 的 CLI、TUI 与 WebUI。宿主共用根 Go 模块中的业务规则，平台适配器负责差异。[前端设计](UI_DESIGN.md)
 
-**0.1.0 正式版**　[版本方案](V0_1_0_PLAN.md) · [验收台账](V0_1_0_PROGRESS.md) · [变更日志](CHANGELOG.md)
-
-[RC.4 历史档案](https://github.com/Leovikii/sing-man/tree/5f69d3f4a3d2003e3beba8c7b7cbc6f28684d538/docs)
+**0.1.0 已发布，开发关闭**　[版本归档](https://github.com/Leovikii/sing-man/tree/v0.1.0/docs) · [变更日志](CHANGELOG.md) · [0.1.1 问题记录](V0_1_1.md)
 
 [构建](#构建与验收) · [服务端](#服务端) · [下载](#内核下载与更新) · [脚本](#脚本开发) · [发行基础验收](#发行基础验收) · [发布](#发布)
 
@@ -177,7 +175,7 @@ go test ./cmd/sign ./internal/apprelease
 
 ## 发行基础验收
 
-每次发行（含预发行、重发）重新填写[基础验收表](V0_1_0_PROGRESS.md#发行基础验收)。共享逻辑、组件或契约变更须回归全部受影响宿主。记录提交、产物、平台、步骤和证据。模拟与真实结果分列，历史结论不继承。未验证标待验，不适用注明原因。
+每次发行（含预发行、重发）按下表在[版本记录](V0_1_1.md#发行验收)中逐项验收。共享逻辑、组件或契约变更须回归全部受影响宿主。记录提交、产物、平台、步骤和证据。模拟与真实结果分列，历史结论不继承。未验证标待验，不适用注明原因。
 
 | 项目 | 要求 |
 | --- | --- |
@@ -192,9 +190,11 @@ CI 和发布工作流复用[宿主测试](../.github/actions/host-tests/action.y
 
 开发阶段切换时同时更新本页顶部目标、`VERSION`、三个前端包版本和变更日志首节。产品版本格式为 `X.Y.Z`，预发行追加 `-alpha.N`、`-beta.N` 或 `-rc.N`，各数字取 0–65535，不带前导零。按语义版本判断升级。Windows 的第四段记录预发行序号，正式版为 0，另用 PE 标志区分预发行。
 
-合入前运行 `bash .github/scripts/check-versions.sh origin/main`。产品改动须高于主分支版本，纯文档和测试维护可同版。仅当基线为已撤回的 `39a16d1` 且远端确认不存在 `v0.1.0` 标签时，允许产品和脚本保持 `0.1.0` 修复重发。独立安装脚本单独计版，修改后更新 `shell/installer/VERSION`，运行 `bash shell/build.sh` 并将生成的 `output/shell/install-sing-man.sh` 同步到 `shell/downloads/`。
+合入前运行 `bash .github/scripts/check-versions.sh origin/main`。产品改动须高于主分支版本，纯文档和测试维护可同版。独立安装脚本单独计版，修改后更新 `shell/installer/VERSION`，运行 `bash shell/build.sh` 并将生成的 `output/shell/install-sing-man.sh` 同步到 `shell/downloads/`。
 
 `VERSION` 对应标签 `v<version>`，合入 `main` 后由 CD 从同一提交并行执行 Windows、Linux 和 Edge 任务。全部通过后汇总产物，单独签署并验证 Ed25519 清单，再验收草稿并发布（Alpha/Beta/RC 标为预发行）。所有新发行使用可编辑 GitHub Release（关闭 Release immutability），工作流默认只读、仅发布任务授予 `contents: write`。续跑草稿或同版本重发时从 `main` 手动触发并指定标签、源提交 SHA（仅替换已有发行时另填 `replace_release_id`）。[发布工作流](../.github/workflows/release.yml)
+
+Linux 升级需要当前版本的回滚包。自 `v0.1.0` 起保留各正式版的 Release、标签、安装包、清单和签名。
 
 公开附件仅含以下带版本号安装包，签名清单存放在 `release-metadata` 分支 `releases/v<version>/`：
 
