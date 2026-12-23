@@ -12,7 +12,7 @@ import (
 
 const MaxPackageSize = 64 << 20
 
-var versionRE = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9]+([.-][a-zA-Z0-9]+)*)?$`)
+var versionRE = regexp.MustCompile(`^(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})(?:-(?:alpha|beta|rc)\.(0|[1-9][0-9]{0,4}))?$`)
 
 type Manifest struct {
 	Version string
@@ -23,7 +23,16 @@ type Manifest struct {
 }
 
 func ValidVersion(version string) bool {
-	return len(version) <= 64 && versionRE.MatchString(version)
+	fields := versionRE.FindStringSubmatch(version)
+	if fields == nil {
+		return false
+	}
+	for _, field := range fields[1:] {
+		if len(field) == 5 && field > "65535" {
+			return false
+		}
+	}
+	return true
 }
 
 func VerifyManifest(data, publicKey, signature []byte, arch, baseAsset, extension string) (Manifest, error) {

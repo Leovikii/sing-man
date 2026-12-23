@@ -69,11 +69,13 @@ func New(options Options) (*Client, error) {
 	}}, nil
 }
 
+func ValidVersion(version string) bool { return versionRE.MatchString(version) }
+
 func Validate(options Options) error {
 	if assetName(options.Platform, options.Arch, "1.0.0") == "" || !archRE.MatchString(options.Arch) {
 		return errors.New("unsupported sing-box package target")
 	}
-	if options.Version != "" && !versionRE.MatchString(options.Version) {
+	if options.Version != "" && !ValidVersion(options.Version) {
 		return errors.New("invalid sing-box version")
 	}
 	return nil
@@ -149,7 +151,7 @@ func selectAsset(options Options, releases []publication) (Asset, error) {
 	var best Asset
 	for _, release := range releases {
 		version, ok := strings.CutPrefix(release.Tag, "v")
-		if !ok || release.Draft || !versionRE.MatchString(version) ||
+		if !ok || release.Draft || !ValidVersion(version) ||
 			release.Prerelease != strings.Contains(version, "-") ||
 			options.Version != "" && version != options.Version ||
 			release.Prerelease && !options.Preview ||

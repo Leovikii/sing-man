@@ -8,9 +8,10 @@ export RELEASE_FIXTURE="$work" GIT_CONFIG_GLOBAL="$work/gitconfig" GIT_CONFIG_NO
 export GITHUB_REPOSITORY=Leovikii/sing-man GITHUB_OUTPUT="$work/plan"
 export PATH="$work/bin:$PATH"
 
-mkdir -p "$work/bin" "$work/build" "$work/source/shell/common" "$work/source/docs"
+mkdir -p "$work/bin" "$work/build" "$work/source/shell/common" "$work/source/shell/installer" "$work/source/docs"
 cp "$root"/VERSION "$work/source/"
-cp "$root"/shell/common/version.sh "$work/source/shell/common/"
+cp "$root"/shell/common/{version,release}.sh "$work/source/shell/common/"
+cp "$root"/shell/installer/releases.sh "$work/source/shell/installer/"
 cp "$root"/docs/CHANGELOG.md "$work/source/docs/"
 git init -q --bare "$work/remote"
 git config --global url."file://$work/remote".insteadOf https://github.com/Leovikii/sing-man.git
@@ -63,6 +64,11 @@ case "$*" in
             echo '[[]]'
         fi ;;
     'api --method POST '*)
+        if [[ "$tag" == *-* ]]; then
+            [[ "$*" == *'prerelease=true -f make_latest=false'* ]]
+        else
+            [[ "$*" == *'prerelease=false -f make_latest=true'* ]]
+        fi
         touch "$RELEASE_FIXTURE/created"
         draft '[]' ;;
     "release upload $tag "*)

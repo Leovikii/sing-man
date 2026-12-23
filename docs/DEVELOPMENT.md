@@ -61,12 +61,14 @@ GUI 记录 Sing Man 事件，Dashboard 提供内核日志。开启自动连接�
 
 首次登录自启默认进入托盘，自动连接默认「智能」，分别保存。托盘隐藏时保留草稿，暂停面板连接和后台刷新。退出保护等待前端 3 秒，无响应时使用默认拒绝的系统确认。更新助手超过 5 分钟提示结果待确认，进程退出前保留互斥与暂存，不强杀。
 
+本地运行 `./cmd/gui/build.ps1` 默认生成 `output/windows-review/sing-man-windows-x64-<version>-review-setup.exe` 并输出 SHA-256。评审件保留目标版本号，同版正式包上线后需手动覆盖安装。CI 与发行构建加 `-Release`，使用公开附件名。
+
 以下安装测试仅在可还原的独立 Windows 环境执行。
 
 ```powershell
 ./cmd/gui/build.ps1
 $version = (Get-Content -Raw VERSION).Trim()
-./.github/scripts/check-windows-install.ps1 "output/windows/sing-man-windows-x64-$version-setup.exe"
+./.github/scripts/check-windows-install.ps1 "output/windows-review/sing-man-windows-x64-$version-review-setup.exe"
 ```
 
 #### 笔记本节能验收
@@ -186,6 +188,10 @@ go test ./cmd/sign ./internal/apprelease
 CI 和发布工作流复用[宿主测试](../.github/actions/host-tests/action.yml)。[Edge 回归](../.github/actions/browser-tests/action.yml)可用 `pnpm test:browser` 单跑。八组独立用例双并发，真实窗口操作串行。Windows 完整测试使用独立调试程序、临时数据目录和本机端口 19783，先退出其他实例。Linux 打包后运行 `CI=true bash .github/scripts/check-openwrt.sh output/packages/*.apk node cmd/cli/tests/toolbar.cjs`，使用 QEMU、Chrome 和本机端口 19784，[脚本](../.github/scripts/check-openwrt.sh)校验镜像摘要，在临时 OpenWrt 中安装本次 APK、运行 TUI、验证默认关闭、显式开启 WebUI、完成浏览器回归并卸载。仍须按表补齐未覆盖的操作和平台。
 
 ## 发布
+
+开发阶段切换时同时更新本页顶部目标、`VERSION`、三个前端包版本和变更日志首节。产品版本格式为 `X.Y.Z`，预发行追加 `-alpha.N`、`-beta.N` 或 `-rc.N`，各数字取 0–65535，不带前导零。按语义版本判断升级。Windows 的第四段记录预发行序号，正式版为 0，另用 PE 标志区分预发行。
+
+合入前运行 `bash .github/scripts/check-versions.sh origin/main`。产品改动须高于主分支版本，纯文档和测试维护可同版。独立安装脚本单独计版，修改后更新 `shell/installer/VERSION`，运行 `bash shell/build.sh` 并将生成的 `output/shell/install-sing-man.sh` 同步到 `shell/downloads/`。
 
 `VERSION` 对应标签 `v<version>`，合入 `main` 后由 CD 从同一提交并行执行 Windows、Linux 和 Edge 任务。全部通过后汇总产物，单独签署并验证 Ed25519 清单，再验收草稿并发布（Alpha/Beta/RC 标为预发行）。所有新发行使用可编辑 GitHub Release（关闭 Release immutability），工作流默认只读、仅发布任务授予 `contents: write`。续跑草稿或同版本重发时从 `main` 手动触发并指定标签、源提交 SHA（重发另填 `replace_release_id`）。[发布工作流](../.github/workflows/release.yml)
 

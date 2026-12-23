@@ -10,13 +10,15 @@ mkdir -p "$1"
 output=$(realpath "$1")
 sdk=$(realpath "$2")
 version=$(cat "$root/VERSION")
-if [[ ! "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-(alpha|beta|rc)\.([0-9]+))?$ ]]; then
+source "$root/shell/common/release.sh"
+if ! valid_version "$version"; then
     echo "Invalid package version: $version" >&2
     exit 1
 fi
-apk_version="${BASH_REMATCH[1]}-r0"
+apk_version="$version-r0"
 if [[ "$version" == *-* ]]; then
-    apk_version="${BASH_REMATCH[1]}_${BASH_REMATCH[3]}${BASH_REMATCH[4]}-r0"
+    stage=${version#*-}
+    apk_version="${version%%-*}_${stage/./}-r0"
 fi
 deb_version="$version"
 if [[ "$version" == *-* ]]; then deb_version="${version%%-*}~${version#*-}"; fi

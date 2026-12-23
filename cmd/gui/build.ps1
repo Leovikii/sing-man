@@ -1,17 +1,18 @@
-param([string] $CertificateThumbprint, [switch] $BuildCleanupTest)
+param([string] $CertificateThumbprint, [switch] $BuildCleanupTest, [switch] $Release)
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $version = (Get-Content -Raw -LiteralPath (Join-Path $root 'VERSION')).Trim()
-if ($version -notmatch '^([0-9]+\.[0-9]+\.[0-9]+)(-(alpha|beta|rc)\.[0-9]+)?$') { throw 'Invalid product version' }
-$numericVersion = $Matches[1]
-$output = Join-Path $root 'output/windows'
+$output = Join-Path $root $(if ($Release) { 'output/windows' } else { 'output/windows-review' })
 $work = Join-Path $root 'output/windows-build'
 New-Item -ItemType Directory -Force -Path $output, $work | Out-Null
 $exe = Join-Path $work 'sing-man.exe'
 $service = Join-Path $work 'sing-man-service.exe'
-$installer = Join-Path $output "sing-man-windows-x64-$version-setup.exe"
+$suffix = if (!$Release) { '-review' }
+$installer = Join-Path $output "sing-man-windows-x64-$version$suffix-setup.exe"
+$resource = Join-Path $work 'installer-version.bin'
+& "$PSScriptRoot/set-icon.ps1" $installer $version 'Sing Man Installer' $resource
 $nsis = Get-Command makensis -ErrorAction SilentlyContinue
 $nsisPath = if ($nsis) { $nsis.Source } else { Join-Path ${env:ProgramFiles(x86)} 'NSIS/makensis.exe' }
 
@@ -42,7 +43,7 @@ try {
     }
     Push-Location $PSScriptRoot
     try {
-        $defines = @("/DAPP_BINARY=$exe", "/DSERVICE_BINARY=$service", "/DPRODUCT_VERSION=$version", "/DNUMERIC_VERSION=$numericVersion")
+        $defines = @("/DAPP_BINARY=$exe", "/DSERVICE_BINARY=$service", "/DPRODUCT_VERSION=$version", "/DVERSION_RESOURCE=$resource")
         & $nsisPath /INPUTCHARSET UTF8 @defines "/DINSTALLER_OUTPUT=$installer" installer.nsi
         if ($BuildCleanupTest) {
             $testInstaller = Join-Path $work 'locked-backups.exe'
@@ -53,4 +54,5 @@ try {
         & $signTool sign /fd SHA256 /sha1 $CertificateThumbprint /tr http://timestamp.digicert.com /td SHA256 $installer
         & $signTool verify /pa $installer
     }
+    Get-FileHash -LiteralPath $installer
 } finally { Pop-Location }

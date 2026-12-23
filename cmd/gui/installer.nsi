@@ -22,12 +22,7 @@ OutFile "${INSTALLER_OUTPUT}"
 InstallDir "$PROGRAMFILES64\${REGISTRATION_NAME}"
 !define MUI_ICON "assets\sing-man.ico"
 !define MUI_UNICON "assets\sing-man.ico"
-VIProductVersion "${NUMERIC_VERSION}.0"
-VIAddVersionKey "ProductName" "Sing Man"
-VIAddVersionKey "FileDescription" "Sing Man Installer"
-VIAddVersionKey "FileVersion" "${PRODUCT_VERSION}"
-VIAddVersionKey "ProductVersion" "${PRODUCT_VERSION}"
-VIAddVersionKey "LegalCopyright" "Sing Man contributors"
+PEAddResource "${VERSION_RESOURCE}" "#16" "#1" 1033
 ShowInstDetails show
 
 !insertmacro MUI_PAGE_INSTFILES

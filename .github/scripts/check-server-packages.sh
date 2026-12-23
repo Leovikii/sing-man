@@ -15,7 +15,18 @@ apk="sing-man-openwrt-x86_64-$version.apk"
 [[ "$(dpkg-deb -f "$output/$deb" Architecture)" == amd64 ]]
 [[ "$(dpkg-deb -f "$output/$deb" Version)" == "$deb_version" ]]
 dpkg-deb -x "$output/$deb" "$work/deb"
-"$sdk/staging_dir/host/bin/apk" extract --allow-untrusted --no-chown --destination "$work/apk" \
+apk_tool="$sdk/staging_dir/host/bin/apk"
+"$apk_tool" adbdump --allow-untrusted "$output/$apk" > "$work/metadata"
+apk_version=$(printf '%s' "$version" | sed -E 's/-(alpha|beta|rc)\./_\1/')-r0
+awk -v expected="$apk_version" '
+    /^info:$/ { info=1; next }
+    /^[^ ]/ { info=0 }
+    info && /^  name: / { name=$2 }
+    info && /^  arch: / { arch=$2 }
+    info && /^  version: / { version=$2 }
+    END { exit !(name=="sing-man" && arch=="x86_64" && version==expected) }
+' "$work/metadata" || { echo "Unexpected APK metadata (expected sing-man $apk_version x86_64)" >&2; exit 1; }
+"$apk_tool" extract --allow-untrusted --no-chown --destination "$work/apk" \
     "$output/$apk"
 cmp "$work/deb/usr/bin/sing-man" "$work/apk/usr/bin/sing-man"
 [[ "$("$work/deb/usr/bin/sing-man" version)" == "Sing Man $version" ]]

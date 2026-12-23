@@ -62,7 +62,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/windows-tools
       - name: Build Windows installers
-        run: ./cmd/gui/build.ps1 -BuildCleanupTest
+        run: ./cmd/gui/build.ps1 -Release -BuildCleanupTest
       - name: Run Windows Go tests
         run: pnpm test:windows
       - name: Verify installation, upgrade and cleanup

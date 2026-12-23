@@ -16,7 +16,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Leovikii/sing-man/internal/apprelease"
 	"github.com/Leovikii/sing-man/internal/corefetch"
 	"golang.org/x/sys/windows"
 )
@@ -34,7 +33,7 @@ func installedVersion(root string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if version := string(data); apprelease.ValidVersion(version) {
+	if version := string(data); corefetch.ValidVersion(version) {
 		return version, nil
 	}
 	return "", errors.New("invalid installed sing-box version")
@@ -59,7 +58,7 @@ func writeInstalledVersion(file, version string) error {
 func (e *engine) installCore(ctx context.Context, request Request, receive func(int64, io.Writer) error) error {
 	defer e.refreshVersion()
 	version, config := request.Version, request.Config
-	if !apprelease.ValidVersion(version) {
+	if !corefetch.ValidVersion(version) {
 		return errors.New("invalid sing-box version")
 	}
 	current := e.snapshot()
