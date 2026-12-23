@@ -8,7 +8,7 @@ Run `sh install-sing-man.sh` and choose **Install** for the latest eligible stab
 
 To install a downloaded package, place the matching `.manifest` and `.manifest.ed25519` files beside it and run `sh install-sing-man.sh install --file PACKAGE`. [Packages](https://github.com/Leovikii/sing-man/releases) · [Signed metadata](https://github.com/Leovikii/sing-man/tree/release-metadata/releases)
 
-The installer requires OpenSSL 3 and verifies the signed release manifest. An unrelated release key stops installation.
+The installer requires OpenSSL 3. The installer and the built-in updater each verify the signed manifest with the embedded Ed25519 public key and check the package size and SHA-256. Direct DEB and APK installations support update checks without a separate key file. Legacy `/etc/sing-man/release.pub` files are ignored. Verify the initial package before installing it manually.
 
 The installer allows reinstalling the same version and rejects older versions, including signed local packages. Sing Man automatically rolls back interrupted transactions when it next acquires the device lock. Disabling the WebUI preserves externally modified sing-box configuration files.
 

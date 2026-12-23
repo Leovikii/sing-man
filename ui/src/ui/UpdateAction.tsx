@@ -101,9 +101,9 @@ type VersionUpdate = {
   restartOnSuccess?: boolean
 }
 
-export type VersionInfo = { version: string | null; update?: VersionUpdate; unavailableReason?: string }
+export type VersionInfo = { version: string | null; update?: VersionUpdate }
 
-export function VersionRow({ label, version, update, unavailableReason, actions }: VersionInfo & { label: string; actions?: ReactNode }) {
+export function VersionRow({ label, version, update, actions }: VersionInfo & { label: string; actions?: ReactNode }) {
   const { t } = useLanguage()
   const statusId = useId()
   const state = update?.state
@@ -133,7 +133,6 @@ export function VersionRow({ label, version, update, unavailableReason, actions 
       <span className="version-announcement" role={failure ? undefined : 'status'}>
         {remoteVersion ? t('{name} {version} is available').replace('{name}', program ? 'Sing Man' : 'sing-box').replace('{version}', () => remoteVersion) : status}
       </span>
-      {unavailableReason && !update && <span>{unavailableReason}</span>}
       {checkAgain && <span id={`${statusId}-check`} hidden>{checkAgain}</span>}
     </div>
     {(update || actions) && <div className="version-action">

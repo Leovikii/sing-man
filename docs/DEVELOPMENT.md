@@ -147,6 +147,7 @@ OpenWrt 经 procd、UCI、ubus 适配，Debian 经 systemd、journalctl 适配�
 
 ## 内核下载与更新
 
+- 手动安装 DEB、APK 与脚本安装后都必须能查更。程序和脚本各自使用内嵌公钥，忽略旧 `/etc/sing-man/release.pub`。验收覆盖无外部公钥、遗留错误公钥和签名篡改。
 - Windows、Debian、OpenWrt 共用同一组件从 SagerNet 官方 GitHub Release 发现、选择、下载并校验 sing-box（默认最新稳定版，开启内核预览纳入预发行），校验文件名、大小及 GitHub SHA-256 后交给平台安装；禁止固定首装版本或调用上游脚本。
 - 验收覆盖稳定/预览、直连/代理、代理失败、错误架构与摘要不符。
 
@@ -191,9 +192,9 @@ CI 和发布工作流复用[宿主测试](../.github/actions/host-tests/action.y
 
 开发阶段切换时同时更新本页顶部目标、`VERSION`、三个前端包版本和变更日志首节。产品版本格式为 `X.Y.Z`，预发行追加 `-alpha.N`、`-beta.N` 或 `-rc.N`，各数字取 0–65535，不带前导零。按语义版本判断升级。Windows 的第四段记录预发行序号，正式版为 0，另用 PE 标志区分预发行。
 
-合入前运行 `bash .github/scripts/check-versions.sh origin/main`。产品改动须高于主分支版本，纯文档和测试维护可同版。独立安装脚本单独计版，修改后更新 `shell/installer/VERSION`，运行 `bash shell/build.sh` 并将生成的 `output/shell/install-sing-man.sh` 同步到 `shell/downloads/`。
+合入前运行 `bash .github/scripts/check-versions.sh origin/main`。产品改动须高于主分支版本，纯文档和测试维护可同版。仅当基线为已撤回的 `39a16d1` 且远端确认不存在 `v0.1.0` 标签时，允许产品和脚本保持 `0.1.0` 修复重发。独立安装脚本单独计版，修改后更新 `shell/installer/VERSION`，运行 `bash shell/build.sh` 并将生成的 `output/shell/install-sing-man.sh` 同步到 `shell/downloads/`。
 
-`VERSION` 对应标签 `v<version>`，合入 `main` 后由 CD 从同一提交并行执行 Windows、Linux 和 Edge 任务。全部通过后汇总产物，单独签署并验证 Ed25519 清单，再验收草稿并发布（Alpha/Beta/RC 标为预发行）。所有新发行使用可编辑 GitHub Release（关闭 Release immutability），工作流默认只读、仅发布任务授予 `contents: write`。续跑草稿或同版本重发时从 `main` 手动触发并指定标签、源提交 SHA（重发另填 `replace_release_id`）。[发布工作流](../.github/workflows/release.yml)
+`VERSION` 对应标签 `v<version>`，合入 `main` 后由 CD 从同一提交并行执行 Windows、Linux 和 Edge 任务。全部通过后汇总产物，单独签署并验证 Ed25519 清单，再验收草稿并发布（Alpha/Beta/RC 标为预发行）。所有新发行使用可编辑 GitHub Release（关闭 Release immutability），工作流默认只读、仅发布任务授予 `contents: write`。续跑草稿或同版本重发时从 `main` 手动触发并指定标签、源提交 SHA（仅替换已有发行时另填 `replace_release_id`）。[发布工作流](../.github/workflows/release.yml)
 
 公开附件仅含以下带版本号安装包，签名清单存放在 `release-metadata` 分支 `releases/v<version>/`：
 

@@ -7,6 +7,10 @@ trap 'rm -rf "$work"' EXIT
 bash "$root/shell/build.sh" "$work"
 installer="$work/install-sing-man.sh"
 [[ "$(sh "$installer" --version)" == "$(<"$root/shell/installer/VERSION")" ]]
+if grep -Fq '/etc/sing-man/release.pub' "$installer"; then
+    echo 'Installer still depends on a persistent release key' >&2
+    exit 1
+fi
 if command -v shellcheck >/dev/null; then shellcheck -S warning "$installer"; fi
 
 source "$root/shell/common/release.sh"

@@ -68,8 +68,6 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
   }, [diagnostic])
   const profileProblem = profileFailure(diagnostic)
   const actionMessage = client.windowControls && diagnostic.startsWith('sing-box startup failed: ') ? diagnostic
-    : diagnostic === 'reinstall a verified Sing Man package before enabling application updates'
-      ? t('Install a verified Sing Man package to enable updates.')
     : diagnostic === 'the active profile changed before the update started' ? t('The active profile changed. Try again.') : undefined
   const profileError = notice?.intent === 'error' && noticeProfile !== undefined && noticeProfile === selectedId
   const noticeMessage = !notice ? undefined : notice.intent === 'success' || 'key' in notice.message
@@ -179,7 +177,6 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
     const update = snapshot.updates?.[target]
     const install = () => runUpdate(target, 'installUpdate')
     return { version,
-      unavailableReason: target === 'app' && !update && status !== 'loading' && status !== 'unavailable' ? t('Program updates require a release public key.') : undefined,
       update: update && {
       kind: target === 'app' ? 'program' : 'kernel',
       checkError: target === 'app' ? appCheckError : undefined,

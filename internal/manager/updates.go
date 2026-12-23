@@ -218,10 +218,7 @@ func refreshQueuedUpdates() {
 
 func (m Manager) updates(core platform.Core, readable bool, cfg *configuration.Settings) map[string]updateState {
 	refreshQueuedUpdates()
-	updates := make(map[string]updateState)
-	if fileExists(trustedReleaseKey) {
-		updates["app"] = readUpdateWithSettings("app", cfg)
-	}
+	updates := map[string]updateState{"app": readUpdateWithSettings("app", cfg)}
 	coreUpdate := readUpdateWithSettings("core", cfg)
 	if readable && canInstallCore(core) || slices.Contains([]string{"updating", "success", "installError"}, coreUpdate.State) {
 		updates["core"] = coreUpdate
@@ -230,7 +227,7 @@ func (m Manager) updates(core platform.Core, readable bool, cfg *configuration.S
 }
 
 func (m Manager) backgroundAppUpdate(ctx context.Context) bool {
-	if !fileExists(trustedReleaseKey) || !reserveBackgroundCheck() {
+	if !reserveBackgroundCheck() {
 		return false
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
@@ -389,9 +386,6 @@ func startUpdate(target, version string) error {
 			return errBusy
 		}
 		return nil
-	}
-	if target == "app" && !fileExists(trustedReleaseKey) {
-		return errors.New("reinstall a verified Sing Man package before enabling application updates")
 	}
 	if fileExists(corePending) || fileExists(configTransaction) || fileExists(appPending) {
 		return errBusy
