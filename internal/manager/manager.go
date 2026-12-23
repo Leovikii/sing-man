@@ -75,11 +75,6 @@ func WebUIEnabled() bool {
 	return err == nil && mode.WebUI
 }
 
-func OverridesEnabled() (bool, error) {
-	state, err := readState()
-	return state.Overrides, err
-}
-
 type Manager struct {
 	previews     *configuration.PreviewCache
 	Version      string

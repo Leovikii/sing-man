@@ -267,17 +267,26 @@ func TestTUIWebUIHasOneSwitch(t *testing.T) {
 	}
 }
 
-func TestTUIReadonlyPreview(t *testing.T) {
+func TestTUIReadonlyClose(t *testing.T) {
 	screen := newTUI(context.Background())
 	defer screen.cancel()
-	screen.modal = &tuiModal{pager: true, lines: []string{"{", `  "log": {}`, "}"}}
-	for _, width := range []int{32, 80} {
-		var frame strings.Builder
-		if err := screen.draw(&frame, width, 24); err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(frame.String(), `"log": {}`) || strings.Contains(frame.String(), "?1000h") || strings.Contains(frame.String(), "Esc/q") {
-			t.Fatal(frame.String())
+	screen.tab, screen.row, screen.col = 1, 2, 1
+	for _, title := range []string{"Working directory", ""} {
+		for _, input := range []string{"\x1b", "q", "\x1b[<0;28;5M"} {
+			screen.modal = &tuiModal{title: title, pager: true, lines: []string{`"log": {}`}}
+			if err := screen.draw(io.Discard, 32, 24); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(screen.lastFrame, `"log": {}`) || strings.Contains(screen.lastFrame, "?1000l") ||
+				!strings.Contains(screen.lastFrame, "×") || len(screen.hits) != 1 {
+				t.Fatal(screen.lastFrame)
+			}
+			decoder := tuiDecoder{buffer: []byte(input)}
+			event, ok := decoder.next(true)
+			screen.handle(event)
+			if !ok || screen.modal != nil || screen.quit || screen.tab != 1 || screen.row != 2 || screen.col != 1 {
+				t.Fatalf("%q failed to close only %q", input, title)
+			}
 		}
 	}
 }

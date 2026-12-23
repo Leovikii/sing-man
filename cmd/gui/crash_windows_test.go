@@ -3,17 +3,92 @@ package main
 import (
 	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/Leovikii/sing-man/internal/winservice"
 	"golang.org/x/sys/windows/registry"
 )
+
+func TestInstalledStartupFailureAndRollback(t *testing.T) {
+	if os.Getenv("SING_MAN_TEST_INSTALLED_SERVICE") != "1" {
+		t.Skip("requires a disposable Windows installation with the official kernel")
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(time.Second)
+		panic(http.ErrAbortHandler)
+	}))
+	defer server.Close()
+	b, err := newBackend(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.state.AutoConnect = "off"
+	b.proxyKey = "Software\\SingManProxyQA-" + newID()
+	defer registry.DeleteKey(registry.CURRENT_USER, b.proxyKey)
+	defer b.shutdown()
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := listener.Addr().(*net.TCPAddr).Port
+	listener.Close()
+	base := fmt.Sprintf(`{"inbounds":[{"type":"mixed","listen":"127.0.0.1","listen_port":%d,"set_system_proxy":true}]`, port)
+	broken := base + `,"route":{"rule_set":[{"type":"remote","tag":"fixture","format":"source","url":"` + server.URL + `/private"}],"rules":[{"rule_set":"fixture","action":"reject"}]}}`
+	run := func(input Command, failure bool) map[string]any {
+		t.Helper()
+		result, err := b.Execute(input)
+		if err != nil || (result["notice"] != nil) != failure {
+			t.Fatalf("%s: %v, %v", input.Kind, err, result["notice"])
+		}
+		if failure {
+			detail := fmt.Sprint(result["notice"])
+			if !strings.Contains(detail, "EOF") || strings.Contains(detail, "/private") || strings.Contains(fmt.Sprint(result["logs"]), "/private") {
+				t.Fatalf("missing or unsafe startup error: %s", detail)
+			}
+		}
+		return result
+	}
+	save := Command{Kind: "saveProfile", Source: "local", Name: "Local", Content: broken}
+	save.ID = run(save, false)["activeProfileId"].(string)
+	if failed := run(Command{Kind: "start"}, true); !strings.Contains(fmt.Sprint(failed["logs"]), "EOF") {
+		t.Fatal("startup diagnostic missing from the application log")
+	}
+	save.Content = base + "}"
+	run(save, false)
+	run(Command{Kind: "start"}, false)
+	save.Content = broken
+	run(save, true)
+	b.mu.Lock()
+	current := b.core
+	b.mu.Unlock()
+	if current == nil || !b.serviceOwnsListener(t.Context(), current, current.candidate.proxy) {
+		t.Fatal("failed restart did not restore the previous proxy listener")
+	}
+	key, err := registry.OpenKey(registry.CURRENT_USER, b.proxyKey, registry.QUERY_VALUE)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer key.Close()
+	if proxy, err := winservice.ReadProxy(key); err != nil || proxy.Server == nil || *proxy.Server != current.candidate.proxy || proxy.Enabled == nil || *proxy.Enabled != 1 {
+		t.Fatalf("proxy did not follow the restored listener: %+v %v", proxy, err)
+	}
+	run(Command{Kind: "stop"}, false)
+	if proxy, err := winservice.ReadProxy(key); err != nil || proxy.Server != nil || proxy.Enabled != nil {
+		t.Fatalf("temporary proxy values survived stop: %+v %v", proxy, err)
+	}
+	if _, err := os.Stat(filepath.Join(b.dir, "runtime", "proxy.json")); !os.IsNotExist(err) {
+		t.Fatalf("proxy backup not restored: %v", err)
+	}
+}
 
 func TestServiceRestoresProxyAfterDesktopCrash(t *testing.T) {
 	if os.Getenv("SING_MAN_TEST_INSTALLED_SERVICE") != "1" {

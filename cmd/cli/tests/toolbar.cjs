@@ -326,7 +326,7 @@ async function checkWindowsHost(browser) {
               activeProfileId: 'a', profiles: [{ id:'a', name:'Home', source:'local', updatedAt:window.updatedAt }],
               settings: { closeAction: 'ask', autoConnect: 'smart', autostart: !!window.autostart },
               dashboard: window.running ? { state: 'ready', url: 'http://dashboard.test/' } : { state: 'disabled' },
-              trayNotice: { id: window.trayId, intent: 'error', message: { text: 'tray failure' } } }
+              trayNotice: { id: window.trayId, intent: 'error', message: { text: window.trayError ?? 'tray failure' } } }
           }
           default: throw new Error("Unknown host method: " + method)
         }
@@ -361,9 +361,9 @@ async function checkWindowsHost(browser) {
   await visibility(true)
   await page.clock.fastForward(360000)
   assert.equal(await reads(), initial + 2)
-  await page.evaluate(() => { window.trayId++ })
+  await page.evaluate(() => { window.trayId++; window.trayError = 'sing-box startup failed: Get "[URL]": EOF' })
   await visibility(false)
-  await page.locator('.fui-Toast').filter({ hasText: 'The operation failed' }).waitFor()
+  await page.locator('.fui-Toast').filter({ hasText: 'Get "[URL]": EOF' }).waitFor()
   assert.equal(await reads(), initial + 3)
   assert.equal(await page.evaluate(() => window.acks.at(-1)), 8)
   const button = name => page.getByRole('button', { name, exact: true })
@@ -469,6 +469,9 @@ async function checkWindowsHost(browser) {
   await button('Back to dashboard').click()
   await page.frameLocator('iframe').getByText('Connected').waitFor()
   assert.equal(loads, 3)
+  await page.keyboard.press('Escape')
+  assert.deepEqual(await page.evaluate(() => window.hostCalls.filter(([name]) => name === 'ResolveClose').map(call => call[1])), [false, false])
+  assert.equal(await page.evaluate(() => window.hostCalls.some(([name, input]) => name === 'Execute' && input.kind === 'stop')), false)
   console.log('PASS Windows sleep, hidden resume and lazy dashboard reconnect')
   await page.close()
   console.log('PASS Windows tray acknowledgement, deduplication, idle and hidden polling')
@@ -594,7 +597,7 @@ async function checkVersionRows(browser) {
       assert.equal(await log.evaluate(el => el.scrollTop), 147)
       assert.doesNotMatch(await log.innerText(), /Old client release notes/)
       assert.equal(await log.evaluate(el => getComputedStyle(el).userSelect), 'text')
-      for (const selector of ['.winbox-title', '[role=tab]', '.service-settings-page h2', '.service-settings-actions button']) {
+      for (const selector of ['.sing-man-title', '[role=tab]', '.service-settings-page h2', '.service-settings-actions button']) {
         assert.equal(await page.locator(selector).first().evaluate(el => getComputedStyle(el).userSelect), 'none', selector)
       }
       assert.equal(await page.locator('.service-settings-layer').evaluate(el => getComputedStyle(el).backgroundColor), 'rgba(0, 0, 0, 0)')

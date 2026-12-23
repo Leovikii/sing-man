@@ -1,4 +1,4 @@
-.winbox-titlebar {
+.sing-man-titlebar {
   position: relative;
   z-index: 10;
   display: flex;
@@ -7,7 +7,7 @@
   justify-content: space-between;
   padding-inline-start: 16px;
 }
-.winbox-title {
+.sing-man-title {
   display: flex;
   flex: 1 1 auto;
   align-items: center;
@@ -18,8 +18,8 @@
   line-height: var(--ui-caption-line);
 }
 .window-brand-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.winbox-logo { flex: none; inline-size: var(--ui-icon); block-size: var(--ui-icon); }
-.winbox-window-actions { display: flex; flex: none; align-items: stretch; }
+.sing-man-logo { flex: none; inline-size: var(--ui-icon); block-size: var(--ui-icon); }
+.sing-man-window-actions { display: flex; flex: none; align-items: stretch; }
 .window-caption-controls { display: flex; align-self: stretch; border-inline-start: 1px solid var(--colorNeutralStroke2); }
 button.window-caption-button.window-caption-button {
   display: inline-grid;
@@ -37,8 +37,8 @@ button.window-caption-button:focus-visible { outline: 2px solid var(--colorStrok
 button.window-caption-close:hover { background: var(--colorPaletteRedBackground3); color: var(--colorNeutralForegroundStaticInverted); }
 button.window-caption-close:active { background: var(--colorPaletteDarkRedBackground2); color: var(--colorNeutralForegroundStaticInverted); }
 @media (width <= 640px) {
-  .winbox-titlebar { padding-inline-start: 8px; }
-  .winbox-title { gap: var(--ui-gap-compact); }
+  .sing-man-titlebar { padding-inline-start: 8px; }
+  .sing-man-title { gap: var(--ui-gap-compact); }
 }
 @media (width <= 400px) {
   .window-brand-title { position: absolute; inline-size: 1px; block-size: 1px; clip-path: inset(50%); }

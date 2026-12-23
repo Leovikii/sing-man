@@ -117,6 +117,7 @@ OpenWrt 经 procd、UCI、ubus 适配，Debian 经 systemd、journalctl 适配�
 - 首份有效档案选中后保持停核，后续新增不自动切换。改名只写索引，保留更新时间。非活动档案不干扰内核。删除当前项先停核，不自动选下一项。
 - 导入、更新、切换和启动均按宿主规则校验。覆盖和面板参数只作用于运行副本。提交前复核目标元数据、正文及生效摘要，拒绝过期写入。Windows 核对索引版本，Linux 合并到锁内最新索引。临时写入、同步并原子替换，运行中确认就绪后提交。失败恢复原文、索引和运行状态，回滚失败保留事务并阻止覆盖。单项损坏仍允许修复或删除。
 - Windows 代理恢复前保留 `runtime/proxy.json`。Linux 按 systemd 或 UCI 确定生效路径，默认 `/etc/sing-box/config.json`。接管前备份、事务和回退包存于 Debian `/var/lib/sing-man` 或 OpenWrt `/usr/lib/sing-man/state`。
+- OpenWrt [固件升级保留清单](../cmd/cli/packaging/openwrt/keep.conf)在状态目录中只备份 `device.json` 和 `core-origin.json`，排除缓存、回退包和未完成事务。
 - 清理仅限停核且无未结事务时的内核工作目录，保留根目录和权限。Windows 限当前用户的服务工作目录，拒绝重解析点。Linux 限 `/var/lib/sing-box` 或 `/usr/share/sing-box`，拒绝链接、挂载点和含生效配置的目录。数据目录只读展示，启动时只清理任务自身暂存。
 
 ### 远程节点与预览
@@ -208,4 +209,4 @@ CI 和发布工作流复用[宿主测试](../.github/actions/host-tests/action.y
 
 ## 资源来源
 
-共享图标来自 WinBox；所有 SVG 原稿均保留在仓库中不得删除，迁移目录时同步更新引用。Windows 托盘 SVG 原稿位于 `cmd/gui/assets/source/`，ICO/PNG 从原稿派生；分发保留适用许可。[共享图标](../ui/src/assets/sing-man.svg) · [托盘原稿](../cmd/gui/assets/source/) · [WinBox 原始素材](https://github.com/Leovikii/WinBox/tree/3af7d1e9f33b5a9a6e63416bb2cac9a830891ccf/frontend/src/assets/icon-builder/src)
+Sing Man 的[共享图标](../ui/src/assets/sing-man.svg)和 [Windows 托盘图标](../cmd/gui/assets/source/)均保留 SVG 原稿，ICO 和 PNG 从原稿派生。不得删除 SVG 原稿，迁移目录时同步更新引用。

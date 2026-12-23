@@ -17,6 +17,14 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	if len(os.Args) == 6 && os.Args[1] == "run" && filepath.Base(os.Args[0]) == "sing-box.exe" {
+		if filepath.Base(os.Args[3]) == "delayed.json" {
+			time.Sleep(time.Second)
+		}
+		fmt.Fprintln(os.Stderr, "FATAL[0001] ruleset https://example.invalid/private: EOF token=sensitive")
+		fmt.Fprintln(os.Stderr, "INFO shutting down")
+		os.Exit(1)
+	}
 	if len(os.Args) == 3 && os.Args[1] == "--interrupt-core" {
 		if err := InterruptPrivateConsole(os.Args[2]); err != nil {
 			fmt.Fprintln(os.Stderr, err)

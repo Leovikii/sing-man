@@ -45,7 +45,8 @@ wait_for() {
 wait_for 'entered forwarding state'
 printf '\n' >&3
 wait_for 'root@OpenWrt:'
-echo "head -c $size /dev/vda >/tmp/test.apk && apk --no-network --repositories-file /dev/null add --allow-untrusted /tmp/test.apk && sing-man" >&3
+install='apk --no-network --repositories-file /dev/null add --allow-untrusted /tmp/test.apk'
+echo "head -c $size /dev/vda >/tmp/test.apk && $install && sing-man" >&3
 wait_for 'Enter Apply'
 printf '2' >&3
 wait_for 'No profiles'
@@ -62,3 +63,8 @@ wait_for 'web-ready'
 "$@" http://localhost:19784/
 echo "grep -q 'dark' /etc/sing-man/settings.json && grep -q 'pink' /etc/sing-man/settings.json && sing-man app uninstall && test ! -x /usr/bin/sing-man && echo uninstall-'ok'" >&3
 wait_for 'uninstall-ok'
+# Simulate directories recreated by extracting a sysupgrade archive.
+echo "mkdir -p -m 0755 /etc/sing-man/profiles /usr/lib/sing-man/state && $install && echo restored-'ok'" >&3
+wait_for 'restored-ok'
+echo "ls -ld /etc/sing-man/profiles | grep '^drwx------' && ls -ld /usr/lib/sing-man/state | grep '^drwx------' && echo private-'ok'" >&3
+wait_for 'private-ok'

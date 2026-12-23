@@ -213,15 +213,19 @@ func (b *Backend) SetWindowTheme(mode string, dark bool) error {
 	return nil
 }
 
-func (b *Backend) enableProxy(ctx context.Context, client *winservice.Client, process *coreProcess, server string) error {
+func (b *Backend) enableProxy(ctx context.Context, client *winservice.Client, process *coreProcess, token string) error {
+	server := process.candidate.proxy
 	deadline, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	for !winservice.OwnsListener(process.pid, server) {
 		select {
 		case <-process.exited:
-			return errors.New("sing-box quit before its proxy listener became available")
+			return proxyStartupError(ctx, client.Observe, token, errors.New("sing-box quit before its proxy listener became available"))
 		case <-deadline.Done():
-			return errors.New("the sing-box proxy listener is unavailable")
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return proxyStartupError(ctx, client.Observe, token, errors.New("the sing-box proxy listener is unavailable"))
 		case <-time.After(100 * time.Millisecond):
 		}
 	}

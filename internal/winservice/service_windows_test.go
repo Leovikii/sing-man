@@ -75,10 +75,59 @@ func TestDiagnosticTailPreservesUTF8(t *testing.T) {
 	line := strings.Repeat("界", 300) + "!"
 	want := strings.Repeat("界", 249) + "!"
 	d := newCoreDiagnostics(nil)
-	d.record(line)
-	for _, got := range []string{diagnosticTail(line), d.startupError()} {
+	d.record("ERROR " + line)
+	for _, got := range []string{diagnosticTail(line), strings.TrimPrefix(d.startupError(""), "sing-box startup failed: ")} {
 		if !utf8.ValidString(got) || got != want {
 			t.Fatalf("diagnostic tail is invalid: %d bytes, valid UTF-8: %v", len(got), utf8.ValidString(got))
+		}
+	}
+}
+
+func TestStartupFailureBeforeProxyHandoff(t *testing.T) {
+	root := t.TempDir()
+	exited := make(chan Snapshot, 1)
+	e := &engine{root: root, run: root, work: root}
+	e.notify = func(event string) {
+		if event == "coreExited" {
+			exited <- e.snapshot()
+		}
+	}
+	defer e.stop()
+	if err := os.Mkdir(filepath.Dir(e.executable()), 0700); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.ReadFile(os.Args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(e.executable(), exe, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"immediate.json", "delayed.json"} {
+		file := filepath.Join(root, name)
+		if err := os.WriteFile(file, []byte("{}"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		err := e.start(t.Context(), file, "proxy")
+		var got string
+		if name == "immediate.json" {
+			if err == nil {
+				t.Fatal("early exit accepted")
+			}
+			got = err.Error()
+		} else {
+			if err != nil || e.snapshot().PID == 0 {
+				t.Fatalf("did not reach proxy handoff: %v", err)
+			}
+			select {
+			case status := <-exited:
+				got = status.LastError
+			case <-time.After(5 * time.Second):
+				t.Fatal("no exit event")
+			}
+		}
+		if !strings.Contains(got, "EOF") || strings.Contains(got, "private") || strings.Contains(got, "sensitive") {
+			t.Fatalf("%s: %q", name, got)
 		}
 	}
 }
@@ -128,16 +177,19 @@ func TestObserveClosesAnUnresponsiveProbeAtItsHardDeadline(t *testing.T) {
 
 func TestDiagnosticsKeepsOnlyDashboardStateAfterStartup(t *testing.T) {
 	d := newCoreDiagnostics([]dashboard.Endpoint{{Path: "/dashboard/", LogTag: "panel"}})
-	if d.record("startup error excerpt") || d.startupError() != "startup error excerpt" {
+	if d.record("ERROR startup error excerpt") || !strings.Contains(d.startupError(""), "startup error excerpt") {
 		t.Fatal("startup diagnostics were not retained locally")
 	}
-	d.finishStartup()
+	e := engine{core: &process{pid: 1, done: make(chan struct{})}, diag: d, awaitingPolicy: true}
+	if _, err := e.execute(t.Context(), Request{Operation: SetAutoPause}); err != nil {
+		t.Fatal(err)
+	}
 	for range 1000 {
 		if d.record("outbound connection accepted") {
 			t.Fatal("ordinary kernel traffic changed dashboard state")
 		}
 	}
-	if d.startupError() != "" {
+	if d.startupError("") != "" || e.snapshot().LastError != "" {
 		t.Fatal("the service retained post-startup traffic logs")
 	}
 	if !d.record("service/api[panel]: updating dashboard from URL: https://example.org") ||

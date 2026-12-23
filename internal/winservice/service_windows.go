@@ -547,6 +547,23 @@ func (e *engine) execute(ctx context.Context, request Request) (Response, error)
 		e.mu.Unlock()
 		return Response{}, nil
 	case SetAutoPause:
+		// This is the controller's final startup step, after proxy handoff.
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if e.awaitingPolicy && e.core == nil {
+			if e.lastError != "" {
+				return Response{}, errors.New(e.lastError)
+			}
+			return Response{}, errors.New("sing-box quit during startup")
+		}
+		if e.diag != nil {
+			select {
+			case <-e.core.done:
+				return Response{}, errors.New(e.diag.startupError("sing-box quit during startup"))
+			default:
+			}
+			e.diag.finishStartup()
+		}
 		e.awaitingPolicy = false
 		e.autoPause = request.AutoPause
 		return Response{}, nil

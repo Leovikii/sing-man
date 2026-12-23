@@ -20,6 +20,9 @@ const (
 
 type Operation string
 
+// StartupFailurePrefix identifies a public kernel diagnostic in LastError.
+const StartupFailurePrefix = "sing-box startup failed: "
+
 const (
 	Handshake       Operation = "handshake"
 	ResetWorkDir    Operation = "resetWorkDir"

@@ -26,11 +26,11 @@ export function WindowCaptionButtons({ label, minimize, close, maximize }: {
 }
 
 export function WindowTitleBar({ children }: { children: ReactNode }) {
-  return <header className="winbox-titlebar">
-    <div className="winbox-title">
-      <img src={logo} className="winbox-logo" alt="" />
+  return <header className="sing-man-titlebar">
+    <div className="sing-man-title">
+      <img src={logo} className="sing-man-logo" alt="" />
       <span className="window-brand-title">Sing Man</span>
     </div>
-    <div className="winbox-window-actions">{children}</div>
+    <div className="sing-man-window-actions">{children}</div>
   </header>
 }

@@ -23,6 +23,10 @@ dpkg-deb -x "$output/$deb" "$work/deb"
 cmp "$work/sing-man" "$work/deb/usr/bin/sing-man"
 cmp "$work/sing-man" "$work/apk/usr/bin/sing-man"
 [[ -x "$work/apk/etc/init.d/sing-man-core" ]]
+keep="$work/apk/lib/upgrade/keep.d/sing-man"
+grep -Fxq /usr/lib/sing-man/state/device.json "$keep"
+grep -Fxq /usr/lib/sing-man/state/core-origin.json "$keep"
+[[ $(grep -c '^/usr/lib/sing-man/' "$keep") == 2 ]]
 [[ -f "$work/deb/usr/lib/systemd/system/sing-man-core.service" ]]
 [[ ! -e "$work/apk/usr/libexec/sing-man/openwrt-core-worker" ]]
 [[ ! -e "$work/apk/usr/libexec/sing-man/sm.sh" ]]

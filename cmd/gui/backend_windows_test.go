@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unsafe"
 
@@ -98,6 +99,49 @@ func TestLatestIgnoresReleaseNotes(t *testing.T) {
 	b.setUpdate("core", "latest", "1.0.0", "release notes", 0)
 	if b.updates["core"]["error"] != nil || b.updates["core"]["notes"] != nil {
 		t.Fatal(b.updates)
+	}
+}
+
+func TestProxyListenerWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b, process := new(Backend), new(coreProcess)
+		start := time.Now()
+		err := b.enableProxy(t.Context(), nil, process, "")
+		if err == nil || err.Error() != "the sing-box proxy listener is unavailable" || time.Since(start) != 8*time.Second {
+			t.Fatalf("listener timeout after %v: %v", time.Since(start), err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		time.AfterFunc(time.Second, cancel)
+		start = time.Now()
+		if err := b.enableProxy(ctx, nil, process, ""); err != context.Canceled || time.Since(start) != time.Second {
+			t.Fatalf("listener cancellation after %v: %v", time.Since(start), err)
+		}
+	})
+}
+
+func TestProxyStartupError(t *testing.T) {
+	timeout := errors.New("the sing-box proxy listener is unavailable")
+	status := winservice.Snapshot{PauseToken: "first"}
+	observe := func(_ context.Context, req winservice.Request) (winservice.Response, error) {
+		if req.Operation != winservice.Status {
+			t.Fatal(req.Operation)
+		}
+		return winservice.Response{Status: status}, nil
+	}
+	if got := proxyStartupError(t.Context(), observe, "first", timeout); got != timeout {
+		t.Fatal(got)
+	}
+	status.LastError = "sing-box startup failed: ruleset EOF"
+	if got := proxyStartupError(t.Context(), observe, "first", timeout); got.Error() != status.LastError {
+		t.Fatal(got)
+	}
+	if got := proxyStartupError(t.Context(), observe, "retry", timeout); got != timeout {
+		t.Fatal("previous failure leaked into retry")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if got := proxyStartupError(ctx, nil, "first", context.Canceled); got != context.Canceled {
+		t.Fatal(got)
 	}
 }
 
