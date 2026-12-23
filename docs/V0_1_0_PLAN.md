@@ -2,7 +2,7 @@
 
 [验收台账](V0_1_0_PROGRESS.md) | [开发规范](DEVELOPMENT.md#发行基础验收) | [验收结论](V0_1_0_PROGRESS.md#验收结论)
 
-基于 [0.1.0-rc.4](https://github.com/Leovikii/sing-man/releases/tag/v0.1.0-rc.4)（`4c17a17`）。[Windows 托盘性能审计](V0_1_0_PROGRESS.md#windows-托盘性能)已关闭，不开展专项优化。正式版复验进行中，[审计发现与整改](V0_1_0_PROGRESS.md#审计发现与整改)按审核结果逐项记录。
+基于 [0.1.0-rc.4](https://github.com/Leovikii/sing-man/releases/tag/v0.1.0-rc.4)（`4c17a17`）。[Windows 托盘性能审计](V0_1_0_PROGRESS.md#windows-托盘性能)已关闭，不开展专项优化。正式版开发阶段已关闭，[审计发现与整改](V0_1_0_PROGRESS.md#审计发现与整改)按审核结果逐项记录。
 
 ## 修复顺序与取舍
 
