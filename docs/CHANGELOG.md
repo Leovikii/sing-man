@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.2
+
+- Track update failures when GitHub release metadata or packages are unreachable.
+
 ## 0.1.1
 
 - Download only the target Linux application package. Allow in-place reinstallation after interrupted updates.
