@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.1
+
+- Download only the target Linux application package. Allow in-place reinstallation after interrupted updates.
+- Recognize compatible OpenWrt and Debian derivatives in the installer and CLI.
+- Default new TUI profiles to remote configuration.
+- Show the installer version at startup.
+
 ## 0.1.0
 
 - Enable program updates after direct DEB and APK installation using the embedded release public key.

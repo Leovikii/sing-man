@@ -146,13 +146,6 @@ func Lock() (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	if fileExists(appPending) && dispatchAppRecovery != nil {
-		file.Close()
-		if err := dispatchAppRecovery(); err != nil {
-			return nil, err
-		}
-		return nil, errBusy
-	}
 	if err := recoverPending(context.Background()); err != nil {
 		file.Close()
 		return nil, err

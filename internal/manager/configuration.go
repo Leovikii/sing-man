@@ -480,10 +480,7 @@ func recoverConfiguration(ctx context.Context) error {
 }
 
 // Set once at worker startup, before serving requests. CLI processes recover inline.
-var dispatchAppRecovery func() error
-
-func Recover(dispatch func() error) error {
-	dispatchAppRecovery = dispatch
+func Recover() error {
 	lock, err := Lock()
 	if err != nil {
 		return err
@@ -499,11 +496,6 @@ func Recover(dispatch func() error) error {
 }
 
 func recoverPending(ctx context.Context) error {
-	if fileExists(appPending) {
-		if err := finishAppUpdateLocked(ctx); err != nil {
-			return err
-		}
-	}
 	if fileExists(corePending) {
 		if err := recoverCore(ctx); err != nil {
 			return err

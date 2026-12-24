@@ -4,19 +4,37 @@ The CLI targets Debian 13 amd64 and OpenWrt 25.12.6 x86_64. Run administrative c
 
 ## Install
 
+Derivatives use the same packages as their base systems. OpenWrt x86_64 requires an OpenWrt release marker or family ID, apk, ubus, uci and procd. Firmware with only opkg cannot install the APK. Debian amd64 requires `debian` or `ubuntu` in `ID` or `ID_LIKE`, dpkg, apt-get and a running systemd. Check these requirements on your firmware or distribution before installing.
+
+The startup banner shows the installer version. Run `sh install-sing-man.sh --version` to print only that number. Use `sing-man version` to check the installed application.
+
 Run `sh install-sing-man.sh install` for stable releases. Add `--preview` to include prereleases or `--direct` to bypass gh-proxy. Without arguments the script opens a menu. [Installer and packages](../README.md#cli-and-webui)
 
 To install a downloaded package, place the matching `.manifest` and `.manifest.ed25519` files beside it and run `sh install-sing-man.sh install --file PACKAGE`. [Packages](https://github.com/Leovikii/sing-man/releases) · [Signed metadata](https://github.com/Leovikii/sing-man/tree/release-metadata/releases)
 
 The script requires OpenSSL 3. Both the script and updater verify the manifest with the embedded Ed25519 key and check package size and SHA-256. Manual DEB and APK installs need no separate update key. Verify the initial package before installing it manually.
 
-The installer allows reinstalling the same version and rejects older versions, including signed local packages. Sing Man automatically rolls back interrupted transactions when it next acquires the device lock. Disabling the WebUI preserves externally modified sing-box configuration files.
+The installer allows reinstalling the same version and rejects older versions, including signed local packages. Sing Man 0.1.0 attempts to roll back interrupted application updates when it next acquires the device lock. Disabling the WebUI preserves externally modified sing-box configuration files.
 
 The installation script invokes `sing-man` in an interactive terminal and `sing-man init` otherwise. After installing a package manually, run `sing-man` to initialize it. The WebUI is off by default on both platforms. Enable it in the TUI or run `sing-man webui enable`. The TUI opens on **Kernel**. The WebUI switch takes effect immediately.
 
 ### Upgrading a withdrawn build
 
-If the installed release is unavailable, the updater cannot prepare its rollback package. Back up `/etc/sing-man` and the active sing-box configuration. Run `sh install-sing-man.sh install --direct` to install the current stable release in place. For offline use, pass `--file`, `--manifest` and `--signature` instead. Check `sing-man version` and `sing-man core status` before discarding the backup.
+The 0.1.0 updater needs the installed release for rollback. If that release has been withdrawn, [reinstall in place](#reinstall-in-place) to upgrade directly to a newer release.
+
+### Reinstall in place
+
+If an application update fails, wait for the update to finish. **Do not uninstall first.** Uninstalling deletes settings and WebUI credentials. Back up `/etc/sing-man` and the active sing-box configuration. As root over SSH, install the same or a newer release and check the result.
+
+```sh
+sh install-sing-man.sh install
+sing-man version
+sing-man core status
+```
+
+The installer selects the latest stable release by default. Use `install --direct` if the download proxy fails, or `install --version VERSION` to reinstall a specific available version. For offline installation, see [Install](#install). If WebUI was enabled, verify that you can sign in again.
+
+After an interrupted application update, allow a minute for a queued job to expire before retrying. The installer checks the package database if the executable is missing or fails to start. If the installer still reports an unfinished operation or cannot read the installed version, check the error. Do not delete lock or transaction files. A damaged package database may need repair before you can reinstall.
 
 ## WebUI management
 
@@ -70,6 +88,6 @@ Back up the entire `/etc/sing-man/profiles/` directory, including `index.json` a
 To change routes during a download, cancel the program or kernel download, change **Download acceleration**, then retry. Other operations stay locked during downloads. Cancellation ends when installation begins.
 
 - Update the application and kernel in the WebUI or from the TUI **App** and **Kernel** tabs. Turn on each product's preview setting to include its prereleases. To install a specific newer signed application release over SSH, run `sing-man app update --version VERSION` and check `sing-man app update-status`.
-- An application update downloads both the installed and target releases before changing the system. Both must be available and signed. Temporary packages are removed after installation.
+- Starting with the 0.1.1 updater, only the target application package and its signed metadata are required. If installation or the WebUI health check fails, the updater reports the error without rolling back. Check `sing-man app update-status` and [reinstall in place](#reinstall-in-place) if needed.
 - Run `sh install-sing-man.sh uninstall` or `sing-man app uninstall` to remove Sing Man and clear its settings, WebUI credentials and caches. An active maintenance operation must release its lock before uninstall can proceed. The system sing-box package has its own removal command.
 - Before an OpenWrt firmware upgrade, use `sysupgrade -l` to check the saved paths. Reinstall Sing Man after reboot and verify the sing-box package and configuration before starting it.

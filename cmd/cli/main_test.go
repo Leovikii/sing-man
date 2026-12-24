@@ -137,9 +137,10 @@ func TestTUIRequiredFields(t *testing.T) {
 	defer s.cancel()
 	s.newProfile()
 	m := s.modal
-	if m.canSubmit() {
-		t.Fatal("empty form")
+	if m.canSubmit() || m.fields[0].value != "subscription" || m.fields[2].label != "Subscription URL" || m.fields[1].optional {
+		t.Fatal("expected remote configuration with required name and URL")
 	}
+	m.turnSource(-1)
 	m.fields[2].value = "/tmp/config.json"
 	if !m.canSubmit() {
 		t.Fatal("filename default")
@@ -761,7 +762,7 @@ func TestTUISelectionLayoutAndPaging(t *testing.T) {
 			}
 		}
 		s.newProfile()
-		for _, source := range []string{"subscription", "nodes", "local"} {
+		for _, source := range []string{"nodes", "local", "subscription"} {
 			s.handle(tuiInput{key: "enter"})
 			if s.modal.fields[0].value != source || s.modal.fields[2].password || source == "local" && s.modal.fields[2].label != "Configuration file" {
 				t.Fatal(source)
@@ -840,10 +841,12 @@ func TestTUISubscriptionAddress(t *testing.T) {
 	const address = "https://example.org/sub?key=a%2Bb&format=json"
 	s := newTUI(t.Context())
 	defer s.cancel()
-	for i, source := range []string{"subscription", "nodes"} {
+	for _, source := range []string{"subscription", "nodes"} {
 		s.newProfile()
-		s.modal.turnSource(i + 1)
-		if s.modal.fields[2].label != "Subscription URL" {
+		if source == "nodes" {
+			s.modal.turnSource(1)
+		}
+		if s.modal.fields[0].value != source || s.modal.fields[2].label != "Subscription URL" {
 			t.Fatal(source)
 		}
 		s.modal.fields[2].edit(tuiInput{key: "paste", text: address})
