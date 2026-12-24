@@ -2,9 +2,7 @@
 
 `ui/` 维护共享界面及契约。`cmd/gui` 承载 Windows GUI，`cmd/cli` 承载 Debian 和 OpenWrt 的 CLI、TUI 与 WebUI。宿主共用根 Go 模块中的业务规则，平台适配器负责差异。[前端设计](UI_DESIGN.md)
 
-**0.1.0 正式版**　[版本方案](V0_1_0_PLAN.md) · [验收台账](V0_1_0_PROGRESS.md) · [变更日志](CHANGELOG.md)
-
-[RC.4 历史档案](https://github.com/Leovikii/sing-man/tree/5f69d3f4a3d2003e3beba8c7b7cbc6f28684d538/docs)
+**0.1.1 开发中**　[开发台账](V0_1_1.md) · [发行验收](V0_1_1.md#发行验收) · [变更日志](CHANGELOG.md) · [0.1.0 归档](https://github.com/Leovikii/sing-man/tree/v0.1.0/docs)
 
 [构建](#构建与验收) · [服务端](#服务端) · [下载](#内核下载与更新) · [脚本](#脚本开发) · [发行基础验收](#发行基础验收) · [发布](#发布)
 
@@ -102,6 +100,8 @@ bash .github/scripts/check-server-packages.sh output/packages /path/to/sdk
 
 OpenWrt 经 procd、UCI、ubus 适配，Debian 经 systemd、journalctl 适配；两者共用 `cmd/cli`、`internal/server`、`internal/manager`、`internal/platform`。
 
+[安装器](../shell/installer/main.sh)与 [Go 入口](../internal/platform/platform.go)按 `/etc/openwrt_release` 或 `os-release` 中的 `ID`、`ID_LIKE` 识别平台家族，再检查所需命令和运行环境。兼容发行版复用 `openwrt` 或 `debian` 的安装包、清单和内核下载渠道。[系统要求](SERVER.md#install)
+
 ### 独立脚本边界
 
 安装脚本只安装和卸载 Sing Man。Go 后端管理内核、WebUI 和凭据。公开命令分为 `app`、`core`、`webui`、`config`、`override`。[命令用法](SERVER.md) · [脚本开发](#脚本开发) · [CLI 验收](#linux-打包与测试)
@@ -140,9 +140,10 @@ OpenWrt 经 procd、UCI、ubus 适配，Debian 经 systemd、journalctl 适配�
 ### 安装、更新与卸载
 
 - 应用包安装前用清单验签（绑定产品、版本、平台、架构、文件名、大小、SHA-256），拒绝降级，稳定通道拒绝预发行；更新仅走无内嵌凭据 HTTPS 且默认拒绝内网地址（私有源限于其配置主机与端口）。[签名](#签名) · [内核下载与更新](#内核下载与更新)
-- 检查更新及下载订阅前短暂持锁复核忙状态，网络请求期间释放锁，提交时再次持锁校验。只允许持锁方判定排队更新超时。发现未完成事务时先自动回退，worker 通过独立 unit 或 session 处理可能重启自身的应用回退。关闭 WebUI 时遇到外部修改的运行配置，保留文件并继续关闭。
-- 下载期间保留操作锁，仅允许按目标与任务 ID 取消当前下载。Linux 更新进程通过专用 Unix 套接字接收请求，Windows 取消对应上下文。回退包就绪后关闭取消入口，再进入安装。
-- 独立进程持锁更新，变更前临时准备当前版本的已验证包，确认就绪后清理工作目录，失败自动回退。CLI、TUI 和图形界面不提供恢复入口。私有源根目录提供目标版本，`v<当前版本>/` 提供当前版本的清单、签名和安装包。缺包时预检停止。
+- 检查更新及下载订阅前短暂持锁复核忙状态，网络请求期间释放锁，提交时再次持锁校验。只允许持锁方判定排队更新超时。内核和配置的未完成事务仍须先恢复。关闭 WebUI 时遇到外部修改的运行配置，保留文件并继续关闭。
+- 下载期间保留操作锁，仅允许按目标与任务 ID 取消当前下载。Linux 更新进程通过专用 Unix 套接字接收请求，Windows 取消对应上下文。安装准备就绪后关闭取消入口，再进入安装。
+- Linux 0.1.0 更新器持锁准备当前版本的已验证包，安装失败或中断时自动回退。私有源根目录提供目标版本，`v<当前版本>/` 提供当前版本的清单、签名和安装包。缺包时预检停止。
+- [0.1.1 更新器](V0_1_1.md#01-linux-程序升级重复下载)只取目标版本，保留空间检查、验签和设备锁，由 apt 或 apk 安装。安装后核对版本，已启用 WebUI 时检查服务就绪。失败时报告原因并提示[覆盖安装](SERVER.md#reinstall-in-place)。安装脚本持锁检查排队时间，允许超过 60 秒且已释放锁的程序更新任务进行覆盖安装，仍阻止未完成的内核和配置事务。Windows 安装器保留本地备份回滚。
 - OpenWrt 固件保留清单覆盖配置与凭据（刷机前用 `sysupgrade -l` 核查）；Debian/OpenWrt 卸载清理 Sing Man 自身数据，保留独立管理的系统 sing-box。[设备维护](SERVER.md#update-and-uninstall)
 
 ## 内核下载与更新
@@ -177,7 +178,7 @@ go test ./cmd/sign ./internal/apprelease
 
 ## 发行基础验收
 
-每次发行（含预发行、重发）重新填写[基础验收表](V0_1_0_PROGRESS.md#发行基础验收)。共享逻辑、组件或契约变更须回归全部受影响宿主。记录提交、产物、平台、步骤和证据。模拟与真实结果分列，历史结论不继承。未验证标待验，不适用注明原因。
+每次发行（含预发行、重发）按下表在[版本记录](V0_1_1.md#发行验收)中逐项验收。共享逻辑、组件或契约变更须回归全部受影响宿主。记录提交、产物、平台、步骤和证据。模拟与真实结果分列，历史结论不继承。未验证标待验，不适用注明原因。
 
 | 项目 | 要求 |
 | --- | --- |
@@ -192,9 +193,11 @@ CI 和发布工作流复用[宿主测试](../.github/actions/host-tests/action.y
 
 开发阶段切换时同时更新本页顶部目标、`VERSION`、三个前端包版本和变更日志首节。产品版本格式为 `X.Y.Z`，预发行追加 `-alpha.N`、`-beta.N` 或 `-rc.N`，各数字取 0–65535，不带前导零。按语义版本判断升级。Windows 的第四段记录预发行序号，正式版为 0，另用 PE 标志区分预发行。
 
-合入前运行 `bash .github/scripts/check-versions.sh origin/main`。产品改动须高于主分支版本，纯文档和测试维护可同版。仅当基线为已撤回的 `39a16d1` 且远端确认不存在 `v0.1.0` 标签时，允许产品和脚本保持 `0.1.0` 修复重发。独立安装脚本单独计版，修改后更新 `shell/installer/VERSION`，运行 `bash shell/build.sh` 并将生成的 `output/shell/install-sing-man.sh` 同步到 `shell/downloads/`。
+合入前运行 `bash .github/scripts/check-versions.sh origin/main`。产品改动须高于主分支版本，纯文档和测试维护可同版。独立安装脚本单独计版，修改后更新 `shell/installer/VERSION`，运行 `bash shell/build.sh` 并将生成的 `output/shell/install-sing-man.sh` 同步到 `shell/downloads/`。
 
 `VERSION` 对应标签 `v<version>`，合入 `main` 后由 CD 从同一提交并行执行 Windows、Linux 和 Edge 任务。全部通过后汇总产物，单独签署并验证 Ed25519 清单，再验收草稿并发布（Alpha/Beta/RC 标为预发行）。所有新发行使用可编辑 GitHub Release（关闭 Release immutability），工作流默认只读、仅发布任务授予 `contents: write`。续跑草稿或同版本重发时从 `main` 手动触发并指定标签、源提交 SHA（仅替换已有发行时另填 `replace_release_id`）。[发布工作流](../.github/workflows/release.yml)
+
+自 `v0.1.0` 起保留各正式版的 Release、标签、安装包、清单和签名。从 Linux 0.1.0 内置升级时，执行升级的仍是 0.1.0 更新器，需要 0.1.0 的回滚包。
 
 公开附件仅含以下带版本号安装包，签名清单存放在 `release-metadata` 分支 `releases/v<version>/`：
 

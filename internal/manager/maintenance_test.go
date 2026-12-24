@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -79,13 +80,12 @@ func isolatedMaintenance(t *testing.T) {
 	t.Cleanup(func() { SettingsPath, ConfigDir = settings, configDir })
 	ConfigDir = t.TempDir()
 	SettingsPath = filepath.Join(ConfigDir, "settings.json")
-	oldLock, dir, app, core, config, dispatch := lockPath, StateDir, appPending, corePending, configTransaction, dispatchAppRecovery
+	oldLock, dir, core, config := lockPath, StateDir, corePending, configTransaction
 	t.Cleanup(func() {
-		lockPath, StateDir, appPending, corePending, configTransaction, dispatchAppRecovery = oldLock, dir, app, core, config, dispatch
+		lockPath, StateDir, corePending, configTransaction = oldLock, dir, core, config
 	})
 	StateDir = t.TempDir()
 	lockPath = filepath.Join(StateDir, "lock")
-	appPending = filepath.Join(StateDir, "app.pending")
 	corePending = filepath.Join(StateDir, "core.pending")
 	configTransaction = filepath.Join(StateDir, "configuration.pending")
 }
@@ -100,7 +100,7 @@ func TestUninstallRejectsQueuedUpdate(t *testing.T) {
 	if err := os.WriteFile(path, nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := Recover(nil); err != nil || !fileExists(path) {
+	if err := Recover(); err != nil || !fileExists(path) {
 		t.Fatal("queued update cleanup", err)
 	}
 	if err := PrepareUninstall(t.Context()); !IsBusy(err) {
@@ -138,7 +138,7 @@ func TestLiveWorkerOwnsSlowUpdate(t *testing.T) {
 
 func TestPendingRecoveryUnderLock(t *testing.T) {
 	isolatedMaintenance(t)
-	for _, path := range []string{appPending, corePending, configTransaction} {
+	for _, path := range []string{corePending, configTransaction} {
 		if err := os.WriteFile(path, []byte("{"), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -155,23 +155,17 @@ func TestPendingRecoveryUnderLock(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	calls := 0
-	if err := Recover(func() error {
-		lock, err := lockDevice()
-		if err != nil {
-			return err
-		}
-		defer lock.Close()
-		calls++
-		return nil
-	}); err != nil {
+}
+
+func TestInterruptedAppUpdateAllowsReinstall(t *testing.T) {
+	isolatedMaintenance(t)
+	if err := setUpdate("app", updateState{State: "updating", QueuedAt: time.Now().Add(-3 * updateLockWait).Unix()}); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(appPending, []byte("{}"), 0600); err != nil {
+	if err := Recover(); err != nil {
 		t.Fatal(err)
 	}
-	refreshQueuedUpdates()
-	if calls != 1 || !fileExists(appPending) {
-		t.Fatal("live worker did not delegate pending application recovery")
+	if job := readUpdate("app"); job.State != "installError" || !strings.Contains(job.Error, "install-sing-man.sh install") {
+		t.Fatal(job)
 	}
 }

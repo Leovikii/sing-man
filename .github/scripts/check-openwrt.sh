@@ -51,6 +51,8 @@ wait_for 'Enter Apply'
 printf '2' >&3
 wait_for 'No profiles'
 printf '\r' >&3
+wait_for 'Subscription URL'
+printf '\033[D' >&3
 wait_for 'Configuration file'
 printf '\tDraft\t/etc/openwrt_release\r\r' >&3
 wait_for 'not valid JSON'

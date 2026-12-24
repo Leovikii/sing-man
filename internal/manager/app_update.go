@@ -19,17 +19,6 @@ import (
 	"github.com/Leovikii/sing-man/internal/store"
 )
 
-var appPending = StateDir + "/app.pending"
-
-type appUndo struct {
-	Version   string
-	Directory string
-}
-
-func (u appUndo) packagePath() string {
-	return filepath.Join(u.Directory, "previous"+platform.Extension())
-}
-
 func installApp(ctx context.Context, current string, job *updateState) (result error) {
 	if err := diskSpace(StateDir, 24<<20); err != nil {
 		return err
@@ -39,9 +28,7 @@ func installApp(ctx context.Context, current string, job *updateState) (result e
 		return err
 	}
 	defer func() {
-		if !fileExists(appPending) {
-			result = errors.Join(result, os.RemoveAll(work))
-		}
+		result = errors.Join(result, os.RemoveAll(work))
 	}()
 	record, err := fetchRelease(ctx, current, job.Version, work, *job)
 	if err != nil {
@@ -58,47 +45,24 @@ func installApp(ctx context.Context, current string, job *updateState) (result e
 	if err := record.Download(ctx, candidate, downloadReporter("app", job.ID, record.Size)); err != nil {
 		return err
 	}
-	// Stage the exact installed release before modifying the package database.
-	undo := appUndo{Version: current, Directory: work}
-	previous, err := fetchRelease(ctx, current, current, work, *job)
-	if err != nil {
+	directory := filepath.Join(work, "candidate")
+	if err := os.Mkdir(directory, 0700); err != nil {
 		return err
 	}
-	if err := previous.Download(ctx, undo.packagePath(), nil); err != nil {
-		return err
+	if err := extractPackage(ctx, candidate, directory, true); err != nil {
+		return fmt.Errorf("could not extract application package: %w", packageSpaceError(err))
 	}
-	old, err := appPackageVersion(ctx, work, undo.packagePath(), "previous")
-	if err != nil || old != current {
-		return errors.New("installed application version mismatch")
-	}
-	next, err := appPackageVersion(ctx, work, candidate, "candidate")
+	next, err := binaryAppVersion(ctx, filepath.Join(directory, "usr/bin/sing-man"))
 	if err != nil || next != record.Version {
 		return errors.New("new application package version did not match its signed manifest")
 	}
 	if err := job.beginInstall(ctx, "app"); err != nil {
 		return err
 	}
-	if err := store.WriteJSON(appPending, undo); err != nil {
-		return err
+	if err := applyApp(ctx, candidate, next); err != nil {
+		return fmt.Errorf("%w. To reinstall in place, run sh install-sing-man.sh install --version %s", err, next)
 	}
-	if err := applyApp(ctx, candidate, next, false); err != nil {
-		return errors.Join(err, recoverApp(context.WithoutCancel(ctx)))
-	}
-	return os.Remove(appPending)
-}
-
-func appPackageVersion(ctx context.Context, work, packageFile, stage string) (string, error) {
-	directory := filepath.Join(work, stage)
-	if err := os.RemoveAll(directory); err != nil {
-		return "", err
-	}
-	if err := os.MkdirAll(directory, 0o700); err != nil {
-		return "", err
-	}
-	if err := extractPackage(ctx, packageFile, directory, true); err != nil {
-		return "", err
-	}
-	return binaryAppVersion(ctx, filepath.Join(directory, "usr/bin/sing-man"))
+	return nil
 }
 
 func binaryAppVersion(ctx context.Context, name string) (string, error) {
@@ -113,16 +77,12 @@ func binaryAppVersion(ctx context.Context, name string) (string, error) {
 	return version, nil
 }
 
-func applyApp(ctx context.Context, packageFile, version string, offline bool) error {
-	args := []string{"add", "--allow-untrusted"}
-	if offline {
-		args = append(args, "--network=no")
-	}
+func applyApp(ctx context.Context, packageFile, version string) error {
 	var err error
 	if platform.Debian() {
-		err = debInstall(ctx, packageFile, offline)
+		err = debInstall(ctx, packageFile, false)
 	} else {
-		err = apk(ctx, append(args, packageFile)...)
+		err = apk(ctx, "add", "--allow-untrusted", packageFile)
 	}
 	if err != nil {
 		return fmt.Errorf("Sing Man package installation failed: %w", err)
@@ -134,7 +94,7 @@ func applyApp(ctx context.Context, packageFile, version string, offline bool) er
 		return nil
 	}
 	if err := platform.PanelAction(ctx, "restart"); err != nil {
-		return err
+		return fmt.Errorf("could not restart the WebUI: %w", err)
 	}
 	return WaitApp(ctx, version)
 }
@@ -198,44 +158,4 @@ func WaitApp(ctx context.Context, desired string) error {
 		case <-time.After(500 * time.Millisecond):
 		}
 	}
-}
-
-func recoverApp(ctx context.Context) error {
-	undo, err := store.Read[appUndo](appPending)
-	if err != nil {
-		return err
-	}
-	if filepath.Dir(undo.Directory) != StateDir || !strings.HasPrefix(filepath.Base(undo.Directory), "app-update-") {
-		return errors.New("invalid update directory")
-	}
-	if err := applyApp(ctx, undo.packagePath(), undo.Version, true); err != nil {
-		return err
-	}
-	if err := os.Remove(appPending); err != nil {
-		return err
-	}
-	return os.RemoveAll(undo.Directory)
-}
-
-// FinishAppUpdate runs outside the worker because package installation can restart it.
-func FinishAppUpdate(ctx context.Context) error {
-	lock, err := lockDevice()
-	if err != nil {
-		return err
-	}
-	defer lock.Close()
-	return finishAppUpdateLocked(ctx)
-}
-
-func finishAppUpdateLocked(ctx context.Context) error {
-	if !fileExists(appPending) {
-		return nil
-	}
-	if err := recoverApp(ctx); err != nil {
-		return err
-	}
-	defer os.Remove(progressPath("app"))
-	job := readUpdate("app")
-	job.State, job.Error, job.Progress = "installError", "Application update interrupted", 0
-	return setUpdate("app", job)
 }

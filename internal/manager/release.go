@@ -20,14 +20,9 @@ func fetchRelease(ctx context.Context, current, expected, directory string, opti
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return apprelease.Release{}, err
 	}
-	// The installed version may be a prerelease even after switching to stable.
-	preview := options.Preview || (expected != "" && expected == current)
-	target := apprelease.Target{Arch: arch, BaseAsset: platform.Asset(arch), Extension: platform.Extension(), PublicKey: apprelease.PublicKey, ExtraCA: roots, Preview: preview, Accelerate: options.Accelerate}
+	target := apprelease.Target{Arch: arch, BaseAsset: platform.Asset(arch), Extension: platform.Extension(), PublicKey: apprelease.PublicKey, ExtraCA: roots, Preview: options.Preview, Accelerate: options.Accelerate}
 	if source, err := os.ReadFile(filepath.Join(ConfigDir, "release-source")); err == nil {
 		value := strings.TrimSpace(string(source))
-		if expected != "" && expected == current && apprelease.ValidVersion(current) {
-			value = strings.TrimRight(value, "/") + "/v" + current
-		}
 		target.Source = &value
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return apprelease.Release{}, err

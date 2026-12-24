@@ -19,29 +19,53 @@ type Core = openwrt.Core
 
 var ID = func() string {
 	data, _ := os.ReadFile("/etc/os-release")
-	for _, line := range strings.Split(string(data), "\n") {
-		if value, ok := strings.CutPrefix(strings.TrimSpace(line), "ID="); ok {
-			return strings.Trim(value, "\"'")
+	marker, err := os.Stat("/etc/openwrt_release")
+	return family(string(data), err == nil && marker.Mode().IsRegular())
+}()
+
+func family(release string, openwrtRelease bool) string {
+	if openwrtRelease {
+		return "openwrt"
+	}
+	id := ""
+	for line := range strings.SplitSeq(release, "\n") {
+		key, value, _ := strings.Cut(line, "=")
+		if key != "ID" && key != "ID_LIKE" {
+			continue
+		}
+		for _, name := range strings.Fields(strings.Trim(strings.TrimSpace(value), "\"'")) {
+			switch name {
+			case "openwrt":
+				return "openwrt"
+			case "debian", "ubuntu":
+				id = "debian"
+			}
 		}
 	}
-	return ""
-}()
+	return id
+}
 
 func Debian() bool { return ID == "debian" }
 
 func Require() error {
-	if ID == "openwrt" {
-		return openwrt.Require()
-	}
-	if Debian() {
-		for _, path := range []string{"/usr/bin/dpkg", "/usr/bin/apt-get", "/usr/bin/systemctl", "/run/systemd/system"} {
-			if _, err := os.Stat(path); err != nil {
-				return fmt.Errorf("Debian requirement unavailable: %s", path)
-			}
+	var tools []string
+	switch ID {
+	case "openwrt":
+		tools = []string{"/usr/bin/apk", "/bin/ubus", "/sbin/uci", "/sbin/procd"}
+	case "debian":
+		tools = []string{"/usr/bin/dpkg", "/usr/bin/apt-get", "/usr/bin/systemctl"}
+		if info, err := os.Stat("/run/systemd/system"); err != nil || !info.IsDir() {
+			return errors.New("Debian requires a running systemd")
 		}
-		return nil
+	default:
+		return errors.New("this operation requires an OpenWrt or Debian based system")
 	}
-	return errors.New("this operation requires OpenWrt or Debian with systemd")
+	for _, path := range tools {
+		if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() || info.Mode()&0111 == 0 {
+			return fmt.Errorf("required %s command unavailable: %s", Label(), path)
+		}
+	}
+	return nil
 }
 func Label() string {
 	if Debian() {

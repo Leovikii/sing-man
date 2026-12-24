@@ -7,24 +7,36 @@ Usage: install-sing-man.sh [install | uninstall]
   --version   Show the installer version
 EOF
 }
-case "${1:-}" in -h|--help) usage; exit 0 ;; esac
 if [ "$#" -eq 1 ] && [ "$1" = --version ]; then
     printf '%s\n' "$INSTALLER_VERSION"
     exit 0
 fi
+printf 'Sing Man Installer %s\n' "$INSTALLER_VERSION"
+case "${1:-}" in -h|--help) usage; exit 0 ;; esac
 
 [ "$(id -u)" = 0 ] || die 'Run this installer as root.'
-case "$(sed -n 's/^ID=//p' /etc/os-release | tr -d '"')" in
-    openwrt)
+if [ -f /etc/openwrt_release ]; then
+    families=openwrt
+else
+    families=$(sed -n 's/^ID=//p;s/^ID_LIKE=//p' /etc/os-release | tr -d "\"'" | tr '[:space:]' ' ')
+fi
+case " $families " in
+    *" openwrt "*)
+        for tool in /usr/bin/apk /bin/ubus /sbin/uci /sbin/procd; do
+            [ -x "$tool" ] || die "Required OpenWrt command unavailable: $tool"
+        done
         platform=openwrt extension=apk state=/usr/lib/sing-man/state
         arch=$(apk --print-arch)
         ;;
-    debian)
+    *" debian "*|*" ubuntu "*)
+        for tool in /usr/bin/dpkg /usr/bin/apt-get /usr/bin/systemctl; do
+            [ -x "$tool" ] || die "Required Debian command unavailable: $tool"
+        done
         platform=debian extension=deb state=/var/lib/sing-man
         arch=$(dpkg --print-architecture)
         [ -d /run/systemd/system ] || die 'Debian requires a running systemd.'
         ;;
-    *) die 'Sing Man supports OpenWrt and Debian.' ;;
+    *) die 'Sing Man requires an OpenWrt or Debian based system.' ;;
 esac
 case "$platform:$arch" in
     openwrt:x86_64|debian:amd64) ;;
@@ -71,7 +83,7 @@ while [ "$#" -gt 0 ]; do
 done
 if [ "$action" = menu ]; then
     [ -t 0 ] || die 'Specify install or uninstall.'
-    printf 'Sing Man\n1. Install\n2. Install preview\n3. Uninstall\n0. Exit\n> '
+    printf '1. Install\n2. Install preview\n3. Uninstall\n0. Exit\n> '
     IFS= read -r choice || exit 0
     case "$choice" in
         1) action=install; channel=stable ;;
@@ -202,17 +214,31 @@ mkdir -p /var/lock
 exec 9>/var/lock/sm-manager.lock
 flock -n 9 || die 'Another Sing Man operation is in progress.'
 # Compare under the device lock in case another update finished during download.
-if [ -x /usr/bin/sing-man ]; then
-    installed=$(/usr/bin/sing-man version) || die 'Could not read the installed version.'
-    allow_install_version "$release" "${installed#Sing Man }" || die 'Invalid installed version or attempted downgrade.'
+if [ -x /usr/bin/sing-man ] && installed=$(/usr/bin/sing-man version); then
+    installed=${installed#Sing Man }
+else
+    # A missing or damaged executable must not bypass downgrade protection.
+    if [ "$platform" = debian ]; then
+        installed=$(dpkg-query -W -f='${Version}' sing-man 2>/dev/null) || [ "$?" = 1 ] || die 'Could not read the package database.'
+        installed=$(printf '%s' "$installed" | tr '~' '-')
+    else
+        installed=$(apk --no-network list --installed --manifest sing-man)
+        installed=$(printf '%s' "$installed" | sed -E 's/^sing-man //;s/-r0$//;s/_(alpha|beta|rc)/-\1./')
+    fi
 fi
-for pending in app.pending core.pending configuration.pending; do
+if [ -n "$installed" ] || [ -e /usr/bin/sing-man ]; then
+    allow_install_version "$release" "$installed" || die 'Invalid installed version or attempted downgrade.'
+fi
+for pending in core.pending configuration.pending; do
     [ ! -e "$state/$pending" ] || die 'A Sing Man operation is unfinished.'
 done
 for target in app core remove-core; do
     job="$state/update-$target.json"
     if [ -f "$job" ] && grep -Eq '"state"[[:space:]]*:[[:space:]]*"updating"' "$job"; then
-        die 'A Sing Man update is still in progress.'
+        # A live worker holds the lock. Allow the same queue timeout as staleUpdate.
+        queued=$(sed -n 's/.*"queuedAt":[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$job")
+        [ "$target" = app ] && [ -n "$queued" ] && [ "$queued" -le "$(($(date +%s) - 60))" ] ||
+            die 'A Sing Man update is still in progress.'
     fi
 done
 restart_webui=''
@@ -229,6 +255,7 @@ else
     (umask 022; DEBIAN_FRONTEND=noninteractive apt-get -o Dpkg::Options::=--force-confold -y --no-install-recommends --reinstall install "$verified")
 fi
 [ "$(sing-man version)" = "Sing Man $release" ] || die 'Installed application version mismatch.'
+rm -f "$state/app.pending" "$state/update-app.json"
 mkdir -p "$state"
 chmod 0700 "$state"
 rm -rf -- "$tmp"

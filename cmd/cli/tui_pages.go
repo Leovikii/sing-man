@@ -340,7 +340,7 @@ func (s *tui) newProfile() {
 }
 
 func (s *tui) chooseProfileSource(title string, profile tuiProfile) {
-	s.form(title, "Saving profile…", []tuiField{{label: "Source", value: "local", choices: profileSources}, {label: "Profile name", value: profile.Name, optional: true}, {label: "Configuration file"}}, func(ctx context.Context, values []string) tuiResult {
+	s.form(title, "Saving profile…", []tuiField{{label: "Source", value: "subscription", choices: profileSources}, {label: "Profile name", value: profile.Name}, {label: "Subscription URL"}}, func(ctx context.Context, values []string) tuiResult {
 		m := manager.Manager{Version: version}
 		name, input := strings.TrimSpace(values[1]), strings.TrimSpace(values[2])
 		cmd := manager.Command{Kind: "saveProfile", ID: profile.ID, Name: name, Source: values[0]}

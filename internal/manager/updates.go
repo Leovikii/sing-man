@@ -167,7 +167,7 @@ func checkBeforeDownload() error {
 
 // CheckMaintenance requires the device lock.
 func CheckMaintenance() error {
-	if fileExists(corePending) || fileExists(configTransaction) || fileExists(appPending) {
+	if fileExists(corePending) || fileExists(configTransaction) {
 		return errBusy
 	}
 	if err := reconcileQueuedUpdates(); err != nil {
@@ -190,6 +190,9 @@ func reconcileQueuedUpdates() error {
 			continue
 		}
 		job.State, job.Error, job.Progress = "installError", "update worker stopped before completing the update", 0
+		if target == "app" {
+			job.Error += ". To reinstall in place, run sh install-sing-man.sh install"
+		}
 		if err := setUpdate(target, job); err != nil {
 			return err
 		}
@@ -202,7 +205,7 @@ func staleUpdate(job updateState) bool {
 }
 
 func refreshQueuedUpdates() {
-	if !fileExists(corePending) && !fileExists(configTransaction) && !fileExists(appPending) &&
+	if !fileExists(corePending) && !fileExists(configTransaction) &&
 		!staleUpdate(readUpdateWithSettings("app", nil)) && !staleUpdate(readUpdateWithSettings("core", nil)) && !staleUpdate(readUpdate("remove-core")) {
 		return
 	}
@@ -387,7 +390,7 @@ func startUpdate(target, version string) error {
 		}
 		return nil
 	}
-	if fileExists(corePending) || fileExists(configTransaction) || fileExists(appPending) {
+	if fileExists(corePending) || fileExists(configTransaction) {
 		return errBusy
 	}
 	if version != "" {

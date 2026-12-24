@@ -12,7 +12,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"os/signal"
 	"os/user"
 	"path/filepath"
@@ -281,9 +280,6 @@ func run(args []string) error {
 		}
 		return manager.InstallCore(context.Background(), accelerate && !*direct, *preview, upgrade)
 	case "apply-update":
-		if len(args) == 2 && args[1] == "app" && os.Geteuid() == 0 {
-			return manager.FinishAppUpdate(context.Background())
-		}
 		if len(args) != 3 {
 			return errors.New(usage)
 		}
@@ -625,31 +621,13 @@ func serve() error {
 	return listener.ListenAndServe()
 }
 
-// Package restoration can restart the worker. Launch it in a separate unit/session.
-func dispatchAppRecovery() error {
-	executable, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	if platform.Debian() {
-		return exec.Command("/usr/bin/systemd-run", "--quiet", "--collect", "--unit=sing-man-finish-update", executable, "apply-update", "app").Run()
-	}
-	recovery := exec.Command(executable, "apply-update", "app")
-	recovery.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	if err := recovery.Start(); err != nil {
-		return err
-	}
-	go recovery.Wait()
-	return nil
-}
-
 func worker() error {
 	for _, dir := range []string{manager.RunDir, manager.StateDir, manager.ConfigDir} {
 		if err := os.MkdirAll(dir, 0o750); err != nil {
 			return err
 		}
 	}
-	if err := manager.Recover(dispatchAppRecovery); err != nil && !manager.IsBusy(err) {
+	if err := manager.Recover(); err != nil && !manager.IsBusy(err) {
 		log.Printf("transaction recovery: %v", err)
 	}
 	account, err := user.Lookup("sing-man")

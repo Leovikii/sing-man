@@ -374,23 +374,3 @@ func RecentLogLines(data []byte) []string {
 func ProcPath(pid int, name string) string {
 	return filepath.Join("/proc", strconv.Itoa(pid), name)
 }
-
-func Require() error {
-	data, err := os.ReadFile("/etc/os-release")
-	isOpenWrt := false
-	for _, line := range strings.Split(string(data), "\n") {
-		if value, ok := strings.CutPrefix(line, "ID="); ok {
-			isOpenWrt = strings.Trim(strings.TrimSpace(value), "\"'") == "openwrt"
-			break
-		}
-	}
-	if err != nil || !isOpenWrt {
-		return errors.New("this operation requires an OpenWrt host")
-	}
-	for _, path := range []string{"/usr/bin/apk", "/bin/ubus", "/sbin/uci"} {
-		if _, err := os.Stat(path); err != nil {
-			return fmt.Errorf("required OpenWrt command unavailable: %s", path)
-		}
-	}
-	return nil
-}

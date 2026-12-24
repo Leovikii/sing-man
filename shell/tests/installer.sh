@@ -6,7 +6,10 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 bash "$root/shell/build.sh" "$work"
 installer="$work/install-sing-man.sh"
-[[ "$(sh "$installer" --version)" == "$(<"$root/shell/installer/VERSION")" ]]
+installer_version=$(<"$root/shell/installer/VERSION")
+[[ "$(sh "$installer" --version)" == "$installer_version" ]]
+banner="Sing Man Installer $installer_version"
+[[ "$(sh "$installer" --help)" == "$banner"$'\n'* ]]
 if grep -Fq '/etc/sing-man/release.pub' "$installer"; then
     echo 'Installer still depends on a persistent release key' >&2
     exit 1
@@ -47,22 +50,17 @@ openssl genpkey -algorithm ED25519 -out "$work/review.pem"
 openssl pkey -in "$work/review.pem" -pubout -out "$work/release.pub"
 (
     mkdir "$work/bin"
-    REAL_SED=$(command -v sed)
-    export REAL_SED INSTALLER="$installer" REQUESTS="$work/requests" RELEASES="$work/releases.json"
+    export INSTALLER="$work/test.sh" REQUESTS="$work/requests" RELEASES="$work/releases.json"
+    sed -e "s|/etc/os-release|$work/os-release|g" -e "s|/etc/openwrt_release|$work/openwrt_release|g" \
+        -e "s|/usr/bin/apk /bin/ubus /sbin/uci /sbin/procd|$work/bin/apk $work/bin/ubus $work/bin/uci $work/bin/procd|" "$installer" > "$INSTALLER"
     export PATH="$work/bin:$PATH"
     printf '#!/bin/sh\necho 0\n' > "$work/bin/id"
-    cat > "$work/bin/sed" <<'EOF'
-#!/bin/sh
-if [ "${3:-}" = /etc/os-release ]; then
-    printf '%s\n' "${FIXTURE_OS:-openwrt}"
-else
-    exec "$REAL_SED" "$@"
-fi
-EOF
+    touch "$work/bin/"{ubus,uci,procd}
+    echo ID=openwrt > "$work/os-release"
     cat > "$work/bin/apk" <<'EOF'
 #!/bin/sh
 [ "$*" = --print-arch ] || exit 1
-echo x86_64
+echo "${FIXTURE_ARCH:-x86_64}"
 EOF
     cat > "$work/bin/curl" <<'EOF'
 #!/bin/sh
@@ -103,8 +101,10 @@ EOF
     check_failure sh "$INSTALLER" </dev/null
     grep -F 'Specify install or uninstall.' "$log"
     printf '0\n' | script -qefc 'sh "$INSTALLER"' /dev/null > "$log"
+    grep -Fq "$banner" "$log"
     [[ ! -s "$REQUESTS" ]]
     check_failure sh "$INSTALLER" install --version 0.1.0-rc.2 --direct
+    grep -Fxq "$banner" "$log"
     grep -F '/releases/v0.1.0-rc.2/sing-man-openwrt-x86_64.apk.manifest' "$REQUESTS"
     check_failure sh "$INSTALLER" install
     [[ $(cat "$REQUESTS") == "$api/latest" ]]
@@ -164,10 +164,30 @@ EOF
     grep -F 'Enable download acceleration? [Y/n]' "$log"
     [[ $(cat "$REQUESTS") == "$api/latest" ]]
 
+    echo ID=immortalwrt > "$work/os-release"
+    touch "$work/openwrt_release"
+    check_failure sh "$INSTALLER" install --version 0.1.0
+    grep -Fq 'sing-man-openwrt-x86_64.apk.manifest' "$REQUESTS"
+    rm "$work/openwrt_release"
+    echo 'ID_LIKE="openwrt"' >> "$work/os-release"
+    check_failure sh "$INSTALLER" install --version 0.1.0
+    grep -Fq 'sing-man-openwrt-x86_64.apk.manifest' "$REQUESTS"
+    chmod -x "$work/bin/apk"
+    check_failure sh "$INSTALLER" install
+    grep -Fq 'Required OpenWrt command unavailable' "$log"
+    chmod +x "$work/bin/apk"
+    FIXTURE_ARCH=aarch64 check_failure sh "$INSTALLER" install
+    grep -Fq 'No Sing Man package for openwrt (aarch64)' "$log"
+    printf 'ID=alpine\nID_LIKE=notdebian\n' > "$work/os-release"
+    check_failure sh "$INSTALLER" install
+    grep -Fq 'requires an OpenWrt or Debian' "$log"
     (
-        export FIXTURE_OS=debian
+        echo ID=debian > "$work/os-release"
         printf '#!/bin/sh\n[ "$*" = --print-architecture ] || exit 1\necho amd64\n' > "$work/bin/dpkg"
         chmod +x "$work/bin/dpkg"
+        sed "s|/run/systemd/system|$work/no-systemd|g" "$INSTALLER" > "$work/debian.sh"
+        check_failure sh "$work/debian.sh" install
+        grep -Fq 'requires a running systemd' "$log"
         sed "s|/run/systemd/system|$work|g" "$INSTALLER" > "$work/debian.sh"
         sed -i 's/openwrt-x86_64/debian-amd64/g;s/\.apk"/.deb"/g' "$RELEASES"
         check_failure sh "$work/debian.sh" install --direct
@@ -176,7 +196,13 @@ EOF
         grep -F '/releases/v0.1.0-rc.2/sing-man-debian-amd64.deb.manifest' "$REQUESTS"
         check_failure sh "$work/debian.sh" install --preview --accelerate
         grep -Fx "https://raw.githubusercontent.com/Leovikii/sing-man/release-metadata/releases/v0.1.1-beta.2/sing-man-debian-amd64.deb.manifest" "$REQUESTS"
+        for distro in ID=ubuntu $'ID=linuxmint\nID_LIKE="ubuntu debian"'; do
+            printf '%s\n' "$distro" > "$work/os-release"
+            check_failure sh "$work/debian.sh" install --version 0.1.0
+            grep -Fq 'sing-man-debian-amd64.deb.manifest' "$REQUESTS"
+        done
     )
+    echo ID=openwrt > "$work/os-release"
 
     printf '#!/bin/sh\necho header\necho disk 20 19 1\n' > "$work/bin/df"
     chmod +x "$work/bin/df"
@@ -202,6 +228,45 @@ EOF
     rm "$work/state/core-origin.json"
     rmdir "$work/state"
     sh "$work/isolate.sh" uninstall </dev/null
+
+    # Exercise the signed offline repair path without touching the host package database.
+    mkdir "$work/state"
+    rm "$work/bin/df"
+    sed -i -e "s|mkdir -p /var/lock|mkdir -p $work/state|" \
+        -e "/BEGIN PUBLIC KEY/{n;s|.*|$(sed -n '2p' "$work/release.pub")|;}" "$work/isolate.sh"
+    cat > "$work/bin/apk" <<'EOF'
+#!/bin/sh
+case "$*" in
+    --print-arch) echo x86_64 ;;
+    "--no-network list --installed --manifest sing-man") echo "sing-man $INSTALLED" ;;
+    "info --exists ca-bundle") exit 1 ;;
+    "add --allow-untrusted --force-reinstall "*) cp "$FIXED" "$BROKEN" ;;
+    *) exit 1 ;;
+esac
+EOF
+    export FIXED="$work/fixed" BROKEN="$work/bin/sing-man" INSTALLED=0.1.1-r0
+    printf '#!/bin/sh\nexit 1\n' > "$BROKEN"
+    printf '#!/bin/sh\necho "Sing Man 0.1.1"\n' > "$FIXED"
+    chmod +x "$BROKEN"
+    file="$work/sing-man-openwrt-x86_64-0.1.1.apk"
+    printf package > "$file"
+    printf '0.1.1 x86_64 %s %s 7\n' "${file##*/}" "$(sha256sum "$file" | cut -d' ' -f1)" > "$file.manifest"
+    openssl pkeyutl -sign -inkey "$work/review.pem" -rawin -in "$file.manifest" -out "$file.manifest.ed25519"
+    repair=(sh "$work/isolate.sh" install --file "$file")
+    INSTALLED=0.1.2-r0 check_failure "${repair[@]}"
+    grep -Fq 'attempted downgrade' "$log"
+    touch "$work/state/core.pending"
+    check_failure "${repair[@]}"
+    grep -Fq 'operation is unfinished' "$log"
+    rm "$work/state/core.pending"
+    job="$work/state/update-app.json"
+    printf '{"state":"updating","queuedAt":%s}\n' "$(date +%s)" > "$job"
+    check_failure "${repair[@]}"
+    grep -Fq 'still in progress' "$log"
+    echo '{"state":"updating","queuedAt":1}' > "$job"
+    "${repair[@]}" </dev/null
+    [[ ! -e "$job" ]]
+    cmp "$FIXED" "$BROKEN"
 )
 
 # Exercise the same detached signature contract used by both first-install hosts.

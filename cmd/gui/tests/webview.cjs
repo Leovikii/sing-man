@@ -106,7 +106,8 @@ async function main() {
     }
     const accelerate = page.getByRole('switch', { name: 'Download acceleration' })
     assert.equal(await accelerate.isChecked(), true)
-    await accelerate.click()
+    // The startup update check can keep this switch disabled for eight seconds.
+    await accelerate.click({ timeout: 12000 })
     await until(async () => await accelerate.isEnabled() && !await accelerate.isChecked())
     assert.equal(config().updates.accelerate, false)
     for (const [index, label, key, value] of [[0, 'Smart', 'autoConnectMode', 'smart'], [0, 'Off', 'autoConnectMode', 'off'], [1, 'Ask', 'closeAction', 'ask'], [1, 'Minimize to tray', 'closeAction', 'tray']]) {
