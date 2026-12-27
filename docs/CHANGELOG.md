@@ -3,6 +3,7 @@
 ## 0.1.2
 
 - Track update failures when GitHub release metadata or packages are unreachable.
+- Plan port conflict diagnostics for Windows, Debian and OpenWrt. Users manage conflicting processes themselves.
 
 ## 0.1.1
 

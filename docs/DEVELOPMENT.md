@@ -2,7 +2,7 @@
 
 `ui/` 维护共享界面及契约。`cmd/gui` 承载 Windows GUI，`cmd/cli` 承载 Debian 和 OpenWrt 的 CLI、TUI 与 WebUI。宿主共用根 Go 模块中的业务规则，平台适配器负责差异。[前端设计](UI_DESIGN.md)
 
-**0.1.2 开发中**　[开发台账](V0_1_2.md) · [发行验收](V0_1_2.md#发行验收) · [变更日志](CHANGELOG.md) · [0.1.1 归档](https://github.com/Leovikii/sing-man/tree/v0.1.1/docs)
+**0.1.2 开发中**　[开发台账](V0_1_2.md) · [端口诊断方案](V0_1_2.md#03-内核监听端口诊断) · [发行验收](V0_1_2.md#发行验收) · [变更日志](CHANGELOG.md) · [0.1.1 归档](https://github.com/Leovikii/sing-man/tree/v0.1.1/docs)
 
 [构建](#构建与验收) · [服务端](#服务端) · [下载](#内核下载与更新) · [脚本](#脚本开发) · [发行基础验收](#发行基础验收) · [发布](#发布)
 

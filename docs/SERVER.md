@@ -8,7 +8,7 @@ Derivatives use the same packages as their base systems. OpenWrt x86_64 requires
 
 The startup banner shows the installer version. Run `sh install-sing-man.sh --version` to print only that number. Use `sing-man version` to check the installed application.
 
-Run `sh install-sing-man.sh install` for stable releases. Add `--preview` to include prereleases or `--direct` to bypass gh-proxy. Without arguments the script opens a menu. [Installer and packages](../README.md#cli-and-webui)
+Run `sh install-sing-man.sh install` for stable releases. Add `--preview` to include prereleases or `--direct` to bypass gh-proxy. Without arguments the script opens a menu. [Installer and packages](../README.md#cli-tui-and-webui)
 
 To install a downloaded package, place the matching `.manifest` and `.manifest.ed25519` files beside it and run `sh install-sing-man.sh install --file PACKAGE`. [Packages](https://github.com/Leovikii/sing-man/releases) · [Signed metadata](https://github.com/Leovikii/sing-man/tree/release-metadata/releases)
 
