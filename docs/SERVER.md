@@ -8,7 +8,7 @@ Derivatives use the same packages as their base systems. OpenWrt x86_64 requires
 
 The startup banner shows the installer version. Run `sh install-sing-man.sh --version` to print only that number. Use `sing-man version` to check the installed application.
 
-Run `sh install-sing-man.sh install` for stable releases. Add `--preview` to include prereleases or `--direct` to bypass gh-proxy. Without arguments the script opens a menu. [Installer and packages](../README.md#cli-tui-and-webui)
+Run `sh install-sing-man.sh install` for stable releases. Add `--preview` to include prereleases or `--direct` to bypass gh-proxy. Acceleration covers the official application manifest, its signature and the package. Release checks go directly to the GitHub API. Without arguments the script opens a menu. [Installer and packages](../README.md#cli-tui-and-webui)
 
 To install a downloaded package, place the matching `.manifest` and `.manifest.ed25519` files beside it and run `sh install-sing-man.sh install --file PACKAGE`. [Packages](https://github.com/Leovikii/sing-man/releases) · [Signed metadata](https://github.com/Leovikii/sing-man/tree/release-metadata/releases)
 
@@ -84,6 +84,8 @@ Install sing-box first. Saving checks the candidate with the installed kernel. O
 Back up the entire `/etc/sing-man/profiles/` directory, including `index.json` and each `<ID>.json`. Protect it like a password. Preferences are in `/etc/sing-man/settings.json`. Keep host credentials and device recovery records on their original device.
 
 ## Update and uninstall
+
+Official updates respect the updater process’s `HTTPS_PROXY` and `NO_PROXY` environment. For WebUI updates, configure the service environment. Disabling acceleration bypasses gh-proxy and keeps the configured system proxy.
 
 To change routes during a download, cancel the program or kernel download, change **Download acceleration**, then retry. Other operations stay locked during downloads. Cancellation ends when installation begins.
 

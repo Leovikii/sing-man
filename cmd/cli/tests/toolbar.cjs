@@ -317,7 +317,8 @@ async function checkWindowsHost(browser) {
           case 'Snapshot': {
             const command = method.endsWith('Execute')
             if (command && id.kind !== 'retry') {
-              window.autostart = id.settings.autostart
+              if (id.kind === 'mode') window.mode = id.value
+              else window.autostart = id.settings.autostart
               window.invalidate({ data: ++window.revision })
             } else {
               window.reads++
@@ -326,6 +327,8 @@ async function checkWindowsHost(browser) {
             const revision = window.revision
             if (command && id.kind !== 'retry' && !window.autostart) window.invalidate({ data: ++window.revision })
             return { revision, status: window.running ? 'running' : 'stopped', appVersion: '0.1.0', coreVersion: '1.14.7', logs: [], canManageProfiles: true,
+              configOverrides: true, mode: window.mode ?? 'proxy', inboundOverride: { editable: true, enabled: true },
+              modeControl: { label: 'Connection mode', options: ['proxy','tun','mixed'], requiresInboundOverride: true },
               activeProfileId: 'a', profiles: [{ id:'a', name:'Home', source:'local', updatedAt:window.updatedAt }],
               settings: { closeAction: 'ask', autoConnect: 'smart', autostart: !!window.autostart },
               dashboard: window.running ? { state: 'ready', url: 'http://dashboard.test/' } : { state: 'disabled' },
@@ -413,6 +416,9 @@ async function checkWindowsHost(browser) {
   await setTime('2027-01-01T12:00:00')
   await page.getByText('2027/01/01', {exact:true}).waitFor()
   console.log('PASS relative update time, hidden pause, resume, absolute dates and invalid timestamps')
+  const mode = page.getByRole('radiogroup', { name: 'Connection mode' })
+  await mode.getByRole('radio', { name: 'Virtual network adapter (TUN)', exact: true }).check({ force: true })
+  await page.waitForFunction(() => window.mode === 'tun')
   await button('Add profile').click()
   const draft = page.getByRole('textbox').first()
   await draft.fill('Tray draft')
@@ -424,6 +430,7 @@ async function checkWindowsHost(browser) {
   await page.getByText('Unsaved changes', { exact: true }).waitFor()
   await page.keyboard.press('Escape')
   assert.equal(await draft.inputValue(), 'Tray draft')
+  assert.equal(await button('Discard').evaluate(el => document.activeElement === el), true)
   assert.deepEqual(await page.evaluate(() => window.hostCalls.filter(([name]) => name === 'AnswerQuit').at(-1)), ['AnswerQuit', 1, false])
   await button('Discard').click()
   await page.locator('.configuration-dialog').waitFor({ state: 'detached' })
@@ -722,6 +729,7 @@ async function checkVersionRows(browser) {
       await later.click()
     }
     await page.getByRole('button', { name: 'Settings', exact: true }).click()
+    if (state === 'available') await page.locator('[role=tab][aria-selected=true]').filter({ hasText: 'Config' }).waitFor()
     await page.getByRole('tab', { name: 'App', exact: true }).click()
     const rows = page.locator('.version-row')
     await rows.first().waitFor()
@@ -749,6 +757,17 @@ async function checkVersionRows(browser) {
           assert.deepEqual((await sent).postDataJSON(), { kind: 'cancelDownload', target: i ? 'core' : 'app', id: 'test-download' })
         }
       }
+    }
+    if (state === 'checkError') {
+      const log = page.locator('.full-log-content')
+      await page.getByRole('tab', { name: 'Logs', exact: true }).click()
+      await log.filter({ hasText: 'No stable release available' }).waitFor()
+      await page.getByRole('button', { name: 'Clear', exact: true }).click()
+      await log.filter({ hasText: 'No logs available.' }).waitFor()
+      await page.getByRole('tab', { name: 'App', exact: true }).click()
+      await rows.first().getByRole('button', { name: 'Retry check' }).click()
+      await page.locator('.fui-Toast').getByRole('button', { name: 'View logs' }).click()
+      await log.filter({ hasText: 'No stable release available' }).waitFor()
     }
     if (state === 'installError' && !missingKernel) {
       const nextCommand = () => page.waitForRequest(request => new URL(request.url()).pathname === '/api/v1/commands' && !request.postDataJSON().background)

@@ -33,11 +33,14 @@ func (c *PreviewCache) Preview(ctx context.Context, source, address, content str
 	raw, info, err := DownloadSubscription(ctx, url.String(), source, desktop)
 	if err != nil {
 		message := "Could not download configuration"
-		if strings.Contains(err.Error(), "no usable nodes") {
-			message = "No usable nodes"
-		}
-		if strings.Contains(err.Error(), "not a supported JSON") {
-			message = "Invalid configuration"
+		var problem Problem
+		if errors.As(err, &problem) {
+			switch problem.Code {
+			case "noNodes":
+				message = "No usable nodes"
+			case "invalid":
+				message = "Invalid configuration"
+			}
 		}
 		return map[string]string{"error": message}
 	}
@@ -83,7 +86,7 @@ func (r ProfileRequest) download(ctx context.Context, address, source string, de
 	}
 	raw, info, err := DownloadSubscription(ctx, address, source, desktop)
 	if err == nil && r.PreviewDigest != "" && Digest(raw) != r.PreviewDigest {
-		return nil, SubscriptionInfo{}, errors.New("preview changed")
+		return nil, SubscriptionInfo{}, Problem{Code: "previewChanged", Detail: "preview changed"}
 	}
 	return raw, info, err
 }

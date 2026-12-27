@@ -168,7 +168,7 @@ export function useHost(client: FrontendHost) {
         accept(next)
         if (next.notice?.intent === 'error') {
           const reason = next.notice.message
-          const failure = profileFailure('text' in reason ? reason.text : reason.key)
+          const failure = 'text' in reason ? profileFailure(reason.text, reason.code) : profileFailure(reason.key)
           if (failure) report?.(failure)
         }
         setNotice(report ? null : next.notice ?? null)

@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/Leovikii/sing-man/internal/release"
 )
 
 type missingRelease struct{}
@@ -115,7 +117,7 @@ func TestFetchAndDownloadWindowsInstaller(t *testing.T) {
 	t.Run("public preview", func(t *testing.T) {
 		public := target
 		public.Source, public.ExtraCA, public.Preview = nil, nil, true
-		metadata := releaseMetadata + "v" + version + "/" + base + ".manifest"
+		metadata := "https://gh-proxy.org/" + releaseMetadata + "v" + version + "/" + base + ".manifest"
 		requests := []struct {
 			url  string
 			body []byte
@@ -167,12 +169,39 @@ func TestFetchAndDownloadWindowsInstaller(t *testing.T) {
 		t.Fatalf("private source redirect escaped the configured origin: %v", err)
 	}
 	target.Source = nil
-	installer.client, err = releaseClient(root, nil)
+	installer.client, err = release.Client(root, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	installer.Base = server.URL + "/"
 	if err := installer.Download(t.Context(), filepath.Join(dir, "blocked.exe"), nil); err == nil {
 		t.Fatal("unconfigured private address was accepted")
+	}
+}
+
+func TestExpectedReleaseStages(t *testing.T) {
+	for _, stage := range []string{"check release", "download manifest", "download signature"} {
+		t.Run(stage, func(t *testing.T) {
+			expected := "0.1.1"
+			if stage == "check release" {
+				expected = ""
+			}
+			count := 0
+			client := &http.Client{Transport: releaseTransport(func(req *http.Request) (*http.Response, error) {
+				count++
+				if expected != "" && req.URL.Host != "gh-proxy.org" {
+					t.Fatal("unexpected request", req.URL.Host)
+				}
+				status := 503
+				if stage == "download signature" && count == 1 {
+					status = 200
+				}
+				return &http.Response{StatusCode: status, Body: http.NoBody}, nil
+			})}
+			_, err := fetch(t.Context(), client, Target{Accelerate: true, BaseAsset: "example"}, "", expected, t.TempDir())
+			if err == nil || !strings.Contains(err.Error(), stage) || !strings.Contains(err.Error(), "HTTP 503") {
+				t.Fatal(err)
+			}
+		})
 	}
 }

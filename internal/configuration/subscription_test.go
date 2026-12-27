@@ -3,6 +3,8 @@ package configuration
 import (
 	"bytes"
 	"context"
+	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -152,5 +154,20 @@ func TestSubscriptionUsage(t *testing.T) {
 	partial := userInfo("upload=1;total=9")
 	if partial.Used != nil || partial.Total == nil || *partial.Total != 9 {
 		t.Fatal("partial usage")
+	}
+}
+
+func TestDialFailureIsNotPolicyRejection(t *testing.T) {
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := l.Addr().String()
+	l.Close()
+	if _, err := PublicDialer(nil)(t.Context(), "tcp", addr); !errors.Is(err, ErrAddressScope) {
+		t.Fatal(err)
+	}
+	if _, err := PublicDialer(func(host, port string) bool { return host == "127.0.0.1" })(t.Context(), "tcp", addr); err == nil || errors.Is(err, ErrAddressScope) {
+		t.Fatal(err)
 	}
 }

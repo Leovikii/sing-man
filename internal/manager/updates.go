@@ -24,6 +24,7 @@ import (
 	"github.com/Leovikii/sing-man/internal/corefetch"
 	"github.com/Leovikii/sing-man/internal/downloadprogress"
 	"github.com/Leovikii/sing-man/internal/platform"
+	"github.com/Leovikii/sing-man/internal/release"
 	"github.com/Leovikii/sing-man/internal/store"
 )
 
@@ -143,6 +144,7 @@ func setUpdateOption(name string, enabled bool) error {
 }
 
 func setUpdate(target string, update updateState) error {
+	update.Error = configuration.PublicLog(update.Error)
 	if err := store.WriteJSON(updatePath(target), update); err != nil {
 		return err
 	}
@@ -219,12 +221,16 @@ func refreshQueuedUpdates() {
 	}
 }
 
-func (m Manager) updates(core platform.Core, readable bool, cfg *configuration.Settings) map[string]updateState {
+func (u updateState) public() release.State {
+	return release.State{ID: u.ID, State: u.State, Version: u.Version, Progress: u.Progress, Error: configuration.PublicLog(u.Error), Notes: u.Notes, Preview: u.Preview}
+}
+
+func (m Manager) updates(core platform.Core, readable bool, cfg *configuration.Settings) map[string]release.State {
 	refreshQueuedUpdates()
-	updates := map[string]updateState{"app": readUpdateWithSettings("app", cfg)}
+	updates := map[string]release.State{"app": readUpdateWithSettings("app", cfg).public()}
 	coreUpdate := readUpdateWithSettings("core", cfg)
 	if readable && canInstallCore(core) || slices.Contains([]string{"updating", "success", "installError"}, coreUpdate.State) {
-		updates["core"] = coreUpdate
+		updates["core"] = coreUpdate.public()
 	}
 	return updates
 }
@@ -295,7 +301,7 @@ func (m Manager) checkUpdate(ctx context.Context, target string, background bool
 		return errors.New("unsupported update target")
 	}
 	if err != nil && background {
-		log.Printf("automatic application update check: %v", err)
+		log.Printf("automatic application update check: %s", configuration.PublicLog(err.Error()))
 		return nil
 	}
 	lock, lockErr := Lock()
@@ -408,6 +414,17 @@ func startUpdate(target, version string) error {
 	return launchUpdate(target, current)
 }
 
+// systemd-run imports named variables from its environment without putting proxy credentials in argv.
+func updateUnitArgs(executable, target, id string) []string {
+	args := []string{"--quiet", "--collect", "--unit=sing-man-update-" + id}
+	for _, name := range []string{"HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy"} {
+		if _, ok := os.LookupEnv(name); ok {
+			args = append(args, "--setenv="+name)
+		}
+	}
+	return append(args, executable, "apply-update", target, id)
+}
+
 func launchUpdate(target string, current updateState) error {
 	executable, err := os.Executable()
 	if err != nil {
@@ -426,7 +443,7 @@ func launchUpdate(target string, current updateState) error {
 	if platform.Debian() {
 		ctx, cancel := context.WithTimeout(context.Background(), updateLockWait/2)
 		defer cancel()
-		cmd = exec.CommandContext(ctx, "/usr/bin/systemd-run", "--quiet", "--collect", "--unit=sing-man-update-"+current.ID, executable, "apply-update", target, current.ID)
+		cmd = exec.CommandContext(ctx, "/usr/bin/systemd-run", updateUnitArgs(executable, target, current.ID)...)
 		if err := cmd.Run(); err != nil {
 			current.State, current.Error = "installError", err.Error()
 			return errors.Join(err, setUpdate(target, current))
@@ -510,7 +527,9 @@ func RunUpdate(ctx context.Context, target, id, appVersion string) error {
 		return setUpdate(target, job)
 	}
 	if err != nil {
-		job.State, job.Error, job.Progress = "installError", err.Error(), 0
+		job.State, job.Error, job.Progress = "installError", configuration.PublicLog(err.Error()), 0
+		err = errors.New(job.Error)
+		log.Printf("%s update failed: %s", target, job.Error)
 	} else if job.State != "latest" {
 		job.State, job.Progress = "success", 100
 	}
@@ -523,7 +542,7 @@ func (m Manager) job(w http.ResponseWriter, r *http.Request) {
 	for _, target := range []string{"app", "core", "remove-core"} {
 		update := readUpdate(target)
 		if update.ID != "" && update.ID == id {
-			reply(w, update)
+			reply(w, update.public())
 			return
 		}
 	}

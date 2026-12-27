@@ -22,6 +22,7 @@ import (
 
 	"github.com/Leovikii/sing-man/internal/configuration"
 	"github.com/Leovikii/sing-man/internal/dashboard"
+	"github.com/Leovikii/sing-man/internal/release"
 	"github.com/Leovikii/sing-man/internal/winservice"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"golang.org/x/sys/windows"
@@ -44,25 +45,31 @@ func TestRequestQuitHoldsMutexUntilCleanup(t *testing.T) {
 	}
 }
 
-func TestCoreInstallDeadline(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		b := Backend{context: t.Context()}
-		download, stop := context.WithTimeout(b.context, 5*time.Minute)
-		defer stop()
-		time.Sleep(5*time.Minute - time.Second)
-		install, cancel, err := b.coreInstallContext(download)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer cancel()
-		time.Sleep(2 * time.Second)
-		if download.Err() == nil || install.Err() != nil {
-			t.Fatal("download deadline interrupted install")
-		}
-		if _, _, err := b.coreInstallContext(download); !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatal(err)
-		}
-	})
+func TestInstallDeadline(t *testing.T) {
+	for _, budget := range []time.Duration{2 * time.Minute, 5 * time.Minute} {
+		synctest.Test(t, func(t *testing.T) {
+			b := Backend{context: t.Context()}
+			download, stop := context.WithTimeout(b.context, 5*time.Minute)
+			defer stop()
+			time.Sleep(5*time.Minute - time.Second)
+			install, cancel, err := b.installContext(download, budget)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer cancel()
+			deadline, _ := install.Deadline()
+			if time.Until(deadline) != budget {
+				t.Fatal("wrong install budget")
+			}
+			time.Sleep(2 * time.Second)
+			if download.Err() == nil || install.Err() != nil {
+				t.Fatal("download deadline interrupted install")
+			}
+			if _, _, err := b.installContext(download, budget); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatal(err)
+			}
+		})
+	}
 }
 
 func TestHiddenDashboardClosesIdleConnection(t *testing.T) {
@@ -110,7 +117,7 @@ func TestCancelDownload(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		b.cancelDownload = cancel
 		b.setUpdate(target, "updating", "1", "", 0)
-		id := b.updates[target]["id"].(string)
+		id := b.updates[target].ID
 		b.setUpdate(target, "updating", "1", "", 99)
 		cmd := Command{Kind: "cancelDownload", Target: target, ID: id}
 		if _, err := b.Execute(cmd); err != nil || ctx.Err() == nil {
@@ -123,7 +130,7 @@ func TestCancelDownload(t *testing.T) {
 		if _, err := b.Execute(cmd); err == nil || next.Err() != nil {
 			t.Fatal("stale cancel")
 		}
-		cmd.ID = b.updates[target]["id"].(string)
+		cmd.ID = b.updates[target].ID
 		b.setUpdate(target, "updating", "1", "", 100)
 		if _, err := b.Execute(cmd); err == nil || next.Err() != nil {
 			t.Fatal("cancel while installing")
@@ -168,9 +175,9 @@ func TestSettingsReplacement(t *testing.T) {
 }
 
 func TestLatestIgnoresReleaseNotes(t *testing.T) {
-	b := &Backend{updates: make(map[string]map[string]any)}
+	b := &Backend{updates: make(map[string]release.State)}
 	b.setUpdate("core", "latest", "1.0.0", "release notes", 0)
-	if b.updates["core"]["error"] != nil || b.updates["core"]["notes"] != nil {
+	if b.updates["core"].Error != "" || b.updates["core"].Notes != "" {
 		t.Fatal(b.updates)
 	}
 }
@@ -327,17 +334,17 @@ func TestManagedDashboardStartupBackoff(t *testing.T) {
 func TestDownloadProgressNotifiesWindowsHost(t *testing.T) {
 	for _, target := range []string{"core", "app"} {
 		t.Run(target, func(t *testing.T) {
-			b := Backend{updates: make(map[string]map[string]any)}
+			b := Backend{updates: make(map[string]release.State)}
 			b.refreshTray = func() { t.Fatal("download refreshed tray") }
 			progress := b.downloadReporter(target, "1.2.3", 100)
 			progress.Write(make([]byte, 10))
 			progress.Write(make([]byte, 10))
 			progress.Write(make([]byte, 80))
-			if b.revision.Load() != 2 || b.updates[target]["progress"] != 99 {
+			if b.revision.Load() != 2 || b.updates[target].Progress != 99 {
 				t.Fatalf("download notifications = %v", b.revision.Load())
 			}
 			b.setUpdate(target, "updating", "1.2.3", "", 100)
-			if b.revision.Load() != 3 || b.updates[target]["progress"] != 100 {
+			if b.revision.Load() != 3 || b.updates[target].Progress != 100 {
 				t.Fatalf("notifications with installation stage = %v", b.revision.Load())
 			}
 		})
@@ -1012,6 +1019,7 @@ func TestDesktopCoreLifecycle(t *testing.T) {
 		t.Fatal("expected the kernel service to reject an unknown outbound type")
 	}
 }
+
 func TestUWPChangesPreserveOtherApps(t *testing.T) {
 	apps := []UWPApp{
 		{SID: "S-1-15-2-1", Exempt: true},
@@ -1115,6 +1123,7 @@ func TestDesktopSettingsPersistIndependently(t *testing.T) {
 		t.Fatalf("settings were not persisted independently: %+v", reopened.state)
 	}
 }
+
 func TestCorePortConflictReportsOwner(t *testing.T) {
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -1434,5 +1443,37 @@ func TestInstallerLifetime(t *testing.T) {
 	}
 	if waitInstaller(t.Context(), 0, func() {}) == nil {
 		t.Fatal("invalid handle accepted")
+	}
+}
+
+func TestExclusiveBindDiagnostic(t *testing.T) {
+	fd, err := windows.Socket(windows.AF_INET, windows.SOCK_STREAM, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.Closesocket(fd)
+	const exclusiveAddrUse = -5
+	if err := windows.SetsockoptInt(fd, windows.SOL_SOCKET, exclusiveAddrUse, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := windows.Bind(fd, &windows.SockaddrInet4{}); err != nil {
+		t.Fatal(err)
+	}
+	address, err := windows.Getsockname(fd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := []byte(fmt.Sprintf(`{"inbounds":[{"type":"mixed","listen":"127.0.0.1","listen_port":%d}]}`, address.(*windows.SockaddrInet4).Port))
+	err = configuration.CheckListeners(data, 0, listenerProcess, nil)
+	if err == nil || !strings.Contains(err.Error(), "10013") || strings.Contains(err.Error(), "reserved") {
+		t.Fatal(err)
+	}
+}
+
+func TestUpdateErrorRedaction(t *testing.T) {
+	b := Backend{updates: make(map[string]release.State)}
+	b.setUpdate("app", "installError", "", "download package: https://example.test/path?sig=private", 0)
+	if strings.Contains(fmt.Sprint(b.logs, b.updates), "private") || !strings.Contains(fmt.Sprint(b.logs), "download package") {
+		t.Fatal("unexpected update diagnostics")
 	}
 }

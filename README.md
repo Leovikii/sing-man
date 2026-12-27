@@ -32,7 +32,7 @@
 
 ## GUI
 
-[Download the Windows x64 installer](https://github.com/Leovikii/sing-man/releases/latest) and run it. Installation and application updates require administrator approval. The desktop app runs with standard permissions and uses an on-demand service for Proxy, TUN and Dual modes.
+[Download the Windows x64 installer](https://github.com/Leovikii/sing-man/releases/latest) and run it. Installation and application updates require administrator approval. The desktop app runs with standard permissions and uses an on-demand service for Proxy, TUN and Dual modes. If an older updater cannot fetch the signed manifest, run the same or a newer official installer in place.
 
 ## CLI, TUI and WebUI
 

@@ -116,7 +116,7 @@ func (m Manager) applyConfiguration(ctx context.Context, state State, core platf
 		return err
 	}
 	if state.Hash != "" && state.Hash != configDigest(old) {
-		return errors.New("active configuration was modified outside Sing Man")
+		return configuration.Problem{Code: "changed", Detail: "active configuration was modified outside Sing Man"}
 	}
 	cached, err := input.targetCache(id)
 	if err != nil {
@@ -127,7 +127,7 @@ func (m Manager) applyConfiguration(ctx context.Context, state State, core platf
 		next.Raw = replacement.Raw
 	}
 	if next.Raw == nil {
-		return errors.New("configuration file is missing")
+		return configuration.Problem{Code: "unreadable", Detail: "configuration file is missing"}
 	}
 	web := WebUIEnabled()
 	target.Raw = next.Raw
@@ -164,10 +164,10 @@ func (m Manager) applyConfiguration(ctx context.Context, state State, core platf
 	}
 	current, err := readConfig(core.Config)
 	if err != nil || configDigest(current) != configDigest(old) {
-		return errors.New("active configuration changed while preparing the update")
+		return configuration.Problem{Code: "changed", Detail: "active configuration changed while preparing the update"}
 	}
 	if current, err := ProfileContent(id); err != nil || !bytes.Equal(current, cached.Raw) {
-		return errors.New("profile changed while preparing the update")
+		return configuration.Problem{Code: "changed", Detail: "profile changed while preparing the update"}
 	}
 	if !fileExists(coreOriginPath) {
 		if err := store.WriteJSON(coreOriginPath, captureOrigin(core.Config, old)); err != nil {
@@ -321,7 +321,7 @@ func applyOverridesLocked(ctx context.Context, enabled, savePreference bool) err
 		if !savePreference && !enabled {
 			return nil
 		}
-		return errors.New("active configuration was modified outside Sing Man")
+		return configuration.Problem{Code: "changed", Detail: "active configuration was modified outside Sing Man"}
 	}
 	cache, err := loadProfileCache(active.ID)
 	if err != nil {
@@ -373,7 +373,7 @@ func removeActiveConfiguration(ctx context.Context, core platform.Core, before, 
 
 func prepareConfigurationRemoval(core platform.Core, before State, old []byte) (configurationUndo, *configurationBoot, error) {
 	if before.Hash != "" && before.Hash != configDigest(old) {
-		return configurationUndo{}, nil, errors.New("active configuration was modified outside Sing Man")
+		return configurationUndo{}, nil, configuration.Problem{Code: "changed", Detail: "active configuration was modified outside Sing Man"}
 	}
 	undo := configurationUndo{Config: core.Config, Content: old, State: before}
 	var boot *configurationBoot
@@ -427,10 +427,11 @@ func commitConfiguration(ctx context.Context, path string, data []byte, running 
 		return err
 	}
 	if running {
-		if err := platform.Action(ctx, "restart"); err != nil {
+		pid, err := platform.Status(ctx)
+		if err != nil {
 			return err
 		}
-		if err := platform.Wait(ctx, true); err != nil {
+		if err := runCore(ctx, "restart", data, pid); err != nil {
 			return err
 		}
 	}

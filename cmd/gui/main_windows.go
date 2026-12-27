@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Leovikii/sing-man/internal/release"
 	"github.com/Leovikii/sing-man/ui"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
@@ -150,7 +151,7 @@ func main() {
 		}
 	}
 	if len(os.Args) == 2 && os.Args[1] == "--update-failed" {
-		backend.updates["app"] = map[string]any{"state": "installError", "error": "Update failed"}
+		backend.updates["app"] = release.State{State: "installError", Error: "Update failed"}
 	}
 	if err := backend.restoreProxy(); err != nil {
 		backend.status = "recoveryFailed"

@@ -5,17 +5,14 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
-	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -338,34 +335,39 @@ func (b *Backend) startCore(ctx context.Context, candidate coreCandidate) error 
 	old := b.core
 	b.mu.Unlock()
 	operation := winservice.Start
+	own := 0
 	if old != nil {
 		operation = winservice.Restart
+		own = old.pid
 	}
-	for _, address := range coreTCPListeners(candidate.data) {
-		for _, owner := range winservice.ListenerOwners(address, true) {
-			if old == nil || int(owner) != old.pid {
-				return fmt.Errorf("sing-box cannot listen on %s: port is in use by %s", address, listenerProcess(owner))
-			}
-		}
+	if err := configuration.CheckListeners(candidate.data, own, listenerProcess, nil); err != nil {
+		return err
 	}
 	request := winservice.Request{Operation: operation, Config: candidate.data, Mode: candidate.mode()}
 	client, result, err := b.idleCall(ctx, request, nil, 0)
-	if err != nil {
-		if old != nil && result.ConfirmsStopped(err) {
-			b.setCore(nil)
-			restore, cancel := context.WithTimeout(b.context, 40*time.Second)
-			defer cancel()
-			err = errors.Join(err, b.rollbackCandidate(restore, old.candidate))
+	restoreOld := err == nil || result.ConfirmsStopped(err)
+	if err == nil {
+		err = b.adoptCore(ctx, client, result.Status, candidate)
+		if err == nil {
+			return nil
 		}
-		return errors.New(configuration.PublicLog(err.Error()))
+	} else if old != nil && restoreOld {
+		b.setCore(nil)
 	}
-	err = b.adoptCore(ctx, client, result.Status, candidate)
-	if err != nil && old != nil {
+	if strings.Contains(err.Error(), "bind:") {
+		err = configuration.CheckListeners(candidate.data, own, listenerProcess, err)
+	}
+	if old != nil && restoreOld {
 		restore, cancel := context.WithTimeout(b.context, 40*time.Second)
 		defer cancel()
-		return errors.Join(err, b.rollbackCandidate(restore, old.candidate))
+		err = errors.Join(err, b.rollbackCandidate(restore, old.candidate))
 	}
-	return err
+	var problem configuration.Problem
+	if errors.As(err, &problem) {
+		problem.Detail = configuration.PublicLog(err.Error())
+		return problem
+	}
+	return errors.New(configuration.PublicLog(err.Error()))
 }
 
 func (b *Backend) rollbackCandidate(ctx context.Context, candidate coreCandidate) error {
@@ -477,57 +479,28 @@ func (b *Backend) stopCore() error {
 	return errors.Join(err, stopErr)
 }
 
-func coreTCPListeners(data []byte) []string {
-	type listener struct {
-		Type    string `json:"type"`
-		Address string `json:"listen"`
-		Port    uint16 `json:"listen_port"`
-	}
-	var config struct {
-		Inbounds     []listener `json:"inbounds"`
-		Services     []listener `json:"services"`
-		Experimental struct {
-			Clash struct {
-				Address string `json:"external_controller"`
-			} `json:"clash_api"`
-		} `json:"experimental"`
-	}
-	if json.Unmarshal(data, &config) != nil {
-		return nil
-	}
-	var addresses []string
-	for _, entry := range append(config.Inbounds, config.Services...) {
-		if entry.Port == 0 || !slices.Contains([]string{"mixed", "http", "socks", "api"}, entry.Type) {
+func listenerProcess(ap netip.AddrPort, own int) (int, string) {
+	owners := winservice.ListenerOwners(ap.String(), true)
+	for _, pid := range owners {
+		if int(pid) == own {
 			continue
 		}
-		address := entry.Address
-		if address == "" {
-			address = "0.0.0.0"
+		process, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+		if err != nil {
+			return int(pid), ""
 		}
-		addresses = append(addresses, net.JoinHostPort(address, strconv.Itoa(int(entry.Port))))
-	}
-	if address := config.Experimental.Clash.Address; address != "" {
-		if strings.HasPrefix(address, ":") {
-			address = "0.0.0.0" + address
+		defer windows.CloseHandle(process)
+		path := make([]uint16, 32768)
+		size := uint32(len(path))
+		if err := windows.QueryFullProcessImageName(process, 0, &path[0], &size); err == nil && size > 0 {
+			return int(pid), filepath.Base(windows.UTF16ToString(path[:size]))
 		}
-		addresses = append(addresses, address)
+		return int(pid), ""
 	}
-	return addresses
-}
-
-func listenerProcess(pid uint32) string {
-	label := fmt.Sprintf("PID %d", pid)
-	process, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
-	if err != nil {
-		return label
+	if len(owners) > 0 {
+		return own, ""
 	}
-	defer windows.CloseHandle(process)
-	path := make([]uint16, 32768)
-	size := uint32(len(path))
-	if err := windows.QueryFullProcessImageName(process, 0, &path[0], &size); err == nil && size > 0 {
-		return fmt.Sprintf("%s (%s)", filepath.Base(windows.UTF16ToString(path[:size])), label)
-	}
-	return label
+	return 0, ""
 }
 
 func (b *Backend) shutdown() {

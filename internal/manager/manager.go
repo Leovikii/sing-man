@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -293,7 +292,7 @@ func (m Manager) snapshot(w http.ResponseWriter, ctx context.Context, problem er
 		result["coreRemovalPending"] = true
 	}
 	if problem != nil {
-		result["notice"] = map[string]any{"intent": "error", "message": map[string]string{"text": configuration.PublicLog(problem.Error())}}
+		result["notice"] = configuration.ErrorNotice(problem)
 	}
 	if cfg.Linux != nil && cfg.Linux.WebUI {
 		result["configOverrides"] = state.Overrides
@@ -659,7 +658,7 @@ func (m Manager) mutate(ctx context.Context, input command) error {
 	if input.prepared != nil {
 		current, pos := state.profile(input.prepared.Target.ID)
 		if !reflect.DeepEqual(input.base, current) {
-			return errors.New("configuration changed while preparing the update")
+			return configuration.Problem{Code: "changed", Detail: "configuration changed while preparing the update"}
 		}
 		// Merge only the prepared target into the latest locked index.
 		idx := state.profileIndex()
@@ -734,6 +733,10 @@ func (m Manager) mutate(ctx context.Context, input command) error {
 
 func startCore(ctx context.Context, state State, core platform.Core, action string) error {
 	if err := checkCoreProcess(core); err != nil {
+		// An independently started core can also be the conflicting listener.
+		if data, readErr := readConfig(core.Config); readErr == nil {
+			return errors.Join(configuration.CheckListeners(data, core.PID, listenerProcess, nil), err)
+		}
 		return err
 	}
 	reload := state.ActiveProfileID != "" && state.Hash == ""
@@ -743,11 +746,11 @@ func startCore(ctx context.Context, state State, core platform.Core, action stri
 	if state.ActiveProfileID != "" && !reload {
 		raw, err := readConfig(core.Config)
 		if err != nil || state.Hash != configDigest(raw) {
-			return errors.New("active configuration was modified outside Sing Man")
+			return configuration.Problem{Code: "changed", Detail: "active configuration was modified outside Sing Man"}
 		}
 		profile, err := ProfileContent(state.ActiveProfileID)
 		if err != nil || !configuration.ValidProfileContent(profile) {
-			return errors.New("configuration file is missing or invalid")
+			return configuration.Problem{Code: "unreadable", Detail: "configuration file is missing or invalid"}
 		}
 		reload = configDigest(profile) != state.ProfileHash
 	}
@@ -760,10 +763,11 @@ func startCore(ctx context.Context, state State, core platform.Core, action stri
 	} else if err := platform.Check(ctx, platform.Binary, core.Config, core.WorkDir); err != nil {
 		return err
 	}
-	if err := platform.Action(ctx, action); err != nil {
-		return fmt.Errorf("could not %s sing-box", action)
+	data, err := readConfig(core.Config)
+	if err != nil {
+		return err
 	}
-	return platform.Wait(ctx, true)
+	return runCore(ctx, action, data, core.PID)
 }
 
 func Boot(ctx context.Context) error {

@@ -14,6 +14,7 @@ import (
 
 	"github.com/Leovikii/sing-man/internal/configuration"
 	"github.com/Leovikii/sing-man/internal/dashboard"
+	"github.com/Leovikii/sing-man/internal/release"
 	"github.com/Leovikii/sing-man/internal/winservice"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"golang.org/x/sys/windows"
@@ -84,7 +85,7 @@ type Backend struct {
 	traySequence       uint64
 	logs               []map[string]any
 	logSequence        uint64
-	updates            map[string]map[string]any
+	updates            map[string]release.State
 	dashboard          map[string]any
 	revision           atomic.Uint64
 	dashboardVisible   atomic.Bool
@@ -120,8 +121,8 @@ type Backend struct {
 }
 
 func newBackend(dir string) (*Backend, error) {
-	b := &Backend{dir: dir, proxyKey: internetSettings, dashboardWake: make(chan struct{}, 1), logs: []map[string]any{}, updates: map[string]map[string]any{
-		"core": {"state": "idle"}, "app": {"state": "idle"},
+	b := &Backend{dir: dir, proxyKey: internetSettings, dashboardWake: make(chan struct{}, 1), logs: []map[string]any{}, updates: map[string]release.State{
+		"core": {State: "idle"}, "app": {State: "idle"},
 	}}
 	b.autostart.Store(autostartEnabled())
 	b.state.CloseAction = "tray"
@@ -372,18 +373,13 @@ func (b *Backend) Snapshot() map[string]any {
 	if profiles == nil {
 		profiles = []Profile{}
 	}
-	updates := make(map[string]map[string]any, len(b.updates))
+	updates := make(map[string]release.State, len(b.updates))
 	for key, update := range b.updates {
-		copy := make(map[string]any, len(update)+2)
-		for field, value := range update {
-			copy[field] = value
-		}
+		update.Preview = b.state.AppPreview
 		if key == "core" {
-			copy["preview"] = b.state.Preview
-		} else {
-			copy["preview"] = b.state.AppPreview
+			update.Preview = b.state.Preview
 		}
-		updates[key] = copy
+		updates[key] = update
 	}
 	result := map[string]any{
 		"revision":    b.revision.Load(),
@@ -455,7 +451,7 @@ func (b *Backend) AcknowledgeTrayNotice(id uint64) {
 func (b *Backend) Execute(input Command) (map[string]any, error) {
 	if input.Kind == "cancelDownload" {
 		b.mu.Lock()
-		if input.ID == "" || b.cancelDownload == nil || b.updates[input.Target]["id"] != input.ID {
+		if input.ID == "" || b.cancelDownload == nil || b.updates[input.Target].ID != input.ID {
 			b.mu.Unlock()
 			return nil, errors.New("download is no longer active")
 		}
@@ -533,10 +529,8 @@ func (b *Backend) Execute(input Command) (map[string]any, error) {
 			defer cancel()
 			err := b.update(ctx, input, next, currentCore)
 			if errors.Is(ctx.Err(), context.Canceled) {
-				if previous["state"] == "available" {
-					version, _ := previous["version"].(string)
-					notes, _ := previous["notes"].(string)
-					b.setUpdate(input.Target, "available", version, notes, 0)
+				if previous.State == "available" {
+					b.setUpdate(input.Target, "available", previous.Version, previous.Notes, 0)
 				} else {
 					b.setUpdate(input.Target, "idle", "", "", 0)
 				}
@@ -617,7 +611,7 @@ func (b *Backend) Execute(input Command) (map[string]any, error) {
 	}
 	result := b.Snapshot()
 	if err != nil {
-		result["notice"] = map[string]any{"intent": "error", "message": map[string]string{"text": configuration.PublicLog(err.Error())}}
+		result["notice"] = configuration.ErrorNotice(err)
 	}
 	return result, nil
 }
@@ -678,7 +672,7 @@ func (b *Backend) configure(ctx context.Context, input Command) error {
 		}
 		if input.Kind == "selectProfile" || input.Kind == "checkProfile" {
 			if change.Target.Raw == nil {
-				return errors.New("configuration file is missing")
+				return configuration.Problem{Code: "unreadable", Detail: "configuration file is missing"}
 			}
 			change.Target.ReadCapabilities()
 			if err := change.Target.PreparePlatform(true); err != nil {

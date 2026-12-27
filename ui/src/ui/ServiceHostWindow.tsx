@@ -1,10 +1,11 @@
-import { copyText } from './clipboard'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useServiceLogs } from './useServiceLogs'
+import { useServiceUpdates } from './useServiceUpdates'
+import { useCallback, useEffect, useState } from 'react'
 import { Spinner, useEventCallback } from '@fluentui/react-components'
 import { Button, IconButton, SettingsAction } from './Button'
 import { Delete16Regular } from '@fluentui/react-icons'
 import { profileFailure, hostMessage, type FrontendHost, type HostCommand } from './host'
-import { ConfigPortOverride, ServiceDashboard, ServiceWindow, ServiceStatusNotice, serviceStatusContent, serviceStatusLabel, type ServiceIssue, type ServiceStatus, type SettingsTab } from './ServiceShell'
+import { ModeSelector, ConfigPortOverride, ServiceDashboard, ServiceWindow, ServiceStatusNotice, serviceStatusContent, serviceStatusLabel, type ServiceIssue, type ServiceStatus, type SettingsTab } from './ServiceShell'
 import { powerActionState, settingsActivity, updateLocksActions } from './serviceStatus'
 import { ConfigurationPage, ConfigurationDialog, useConfigurationDialog } from './ProfileConfiguration'
 import { ApplicationSettings, StartupSettings } from './ApplicationSettings'
@@ -18,8 +19,7 @@ import { ProductDialog } from './ProductDialog'
 import { useLanguage } from './LanguageProvider'
 import type { useAppearance } from './useAppearance'
 import type { Status } from './types'
-import { AppUpdateDialog, UpdateProgress, useUpdatePrompt, type VersionInfo } from './UpdateAction'
-import type { UpdateTarget } from './host'
+import { AppUpdateDialog, UpdateProgress } from './UpdateAction'
 import { LoopbackSettings } from './LoopbackSettings'
 
 type AppearancePreferences = Pick<ReturnType<typeof useAppearance>, 'theme' | 'scheme' | 'language' | 'locale' | 'onTheme' | 'onScheme' | 'onLanguage' | 'ready' | 'error'>
@@ -37,14 +37,9 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
   const { snapshot, dashboardReady, status, pending, execute, notice, noticeProfile, setNotice } = useHost(client)
   const [settings, setSettings] = useState<SettingsTab | null>(null)
   const [serviceControlsOpen, setServiceControlsOpen] = useState(false)
-  const [clearedLogs, setClearedLogs] = useState<{ lines: string[]; sequence?: number; errors: string[] }>({ lines: [], errors: [] })
-  const [lastError, setLastError] = useState('')
-  const logPosition = useRef({ top: 0, follow: true })
-  const [copiedLogs, setCopiedLogs] = useState<string>()
   const [confirmRemoveCore, setConfirmRemoveCore] = useState(false)
   const [signingOut, setSigningOut] = useState(false)
   const removingCore = pending?.kind === 'removeCore' || Boolean(snapshot.coreRemovalPending)
-  const availableAppVersion = snapshot.updates?.app?.state === 'available' ? snapshot.updates.app.version : undefined
   const profileId = snapshot.activeProfileId ?? ''
   const load = useCallback<FrontendHost['readConfiguration']>((id, signal, preview) => client.readConfiguration(id, signal, preview), [client])
   const [rejected, setRejected] = useState<string>()
@@ -59,14 +54,8 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
     setRejected(next ? undefined : id)
   }
   const diagnostic = notice?.intent === 'error' && 'text' in notice.message ? notice.message.text : ''
-  useEffect(() => {
-    if (!diagnostic) return
-    setLastError(diagnostic)
-    setClearedLogs(previous => previous.errors.includes(diagnostic)
-      ? { ...previous, errors: previous.errors.filter(error => error !== diagnostic) }
-      : previous)
-  }, [diagnostic])
-  const profileProblem = profileFailure(diagnostic)
+  const code = notice && 'text' in notice.message ? notice.message.code : undefined
+  const profileProblem = profileFailure(diagnostic, code)
   const actionMessage = client.windowControls && diagnostic.startsWith('sing-box startup failed: ') ? diagnostic
     : diagnostic === 'the active profile changed before the update started' ? t('The active profile changed. Try again.') : undefined
   const profileError = notice?.intent === 'error' && noticeProfile !== undefined && noticeProfile === selectedId
@@ -82,7 +71,7 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
   const configuration = useConfigurationDialog(selectedProfile)
   const profileControls = { profiles: snapshot.profiles, profileId: selectedId, canManageProfiles: snapshot.canManageProfiles,
     profileUpdate, onProfile: selectProfile }
-  const settingProblem = notice?.intent === 'error' && (inactive || noticeProfile !== undefined || profileProblem)
+  const settingProblem = notice?.intent === 'error' && (inactive || noticeProfile !== undefined || (profileProblem && code !== 'listen'))
   const activity = settingsActivity(pending)
   const unavailable = status === 'loading' || status === 'unavailable'
   const busy = unavailable || Boolean(pending)
@@ -133,107 +122,16 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
   const versionBusy = unavailable || updateBusy || activity === 'versions'
   const coreUpdate = snapshot.updates?.core
   const appUpdate = snapshot.updates?.app
-  const updateTarget = pending?.kind === 'checkUpdate' || pending?.kind === 'installUpdate' ? pending.target : undefined
-  const previousUpdate = useRef({ updates: snapshot.updates, target: updateTarget })
-  const appCheckError = appUpdate?.error === 'No stable release available' ? appUpdate.error : 'Update check failed'
-  const [updateFailure, setUpdateFailure] = useState('')
-  useEffect(() => {
-    const previous = previousUpdate.current
-    previousUpdate.current = { updates: snapshot.updates, target: updateTarget }
-    if (!previous.updates) return
-    for (const target of ['app', 'core'] as const) {
-      const state = snapshot.updates?.[target]?.state
-      if (updateTarget === target || (state === previous.updates[target]?.state && previous.target !== target)) continue
-      if (state === 'checkError' || state === 'installError') {
-        setUpdateFailure(state === 'checkError' ? (target === 'app' ? appCheckError : 'Update check failed')
-          : target === 'core' && !snapshot.coreVersion ? 'Download failed' : 'Update failed')
-      }
-    }
-  }, [snapshot.updates, snapshot.coreVersion, updateTarget, appCheckError])
-  const dismissUpdateFailure = useCallback(() => setUpdateFailure(''), [])
-  const selectedKernelPreview = coreUpdate?.preview ?? false
+  const logs = useServiceLogs(snapshot, settings === 'logs', text, diagnostic, reportWindowError)
+  const { availableAppVersion, updateFailure, dismissUpdateFailure, updatePrompt, runUpdate, cancelDownload, versionInfo, selectedKernelPreview } =
+    useServiceUpdates(snapshot, pending, execute, busy, versionBusy, updateBusy || serviceControlsOpen || Boolean(pending || configuration.request?.open), logs.retry)
+  const onOpenLogs = () => { dismissUpdateFailure(); setSettings('logs') }
   const installingCore = status === 'coreMissing' && coreUpdate?.state === 'updating'
-  const updatePrompt = useUpdatePrompt(availableAppVersion, updateBusy || serviceControlsOpen || Boolean(pending || configuration.request?.open))
   const changePorts = useCallback((enabled: boolean) => void execute({ kind: 'mode', value: enabled ? 'all' : 'config' }), [execute])
   const portOverride = snapshot.portOverride === undefined ? undefined : {
     enabled: snapshot.portOverride, disabled: overrideBusy,
     busy: portPending, error: '', onChange: changePorts,
   }
-  const runUpdate = (target: UpdateTarget, kind: 'checkUpdate' | 'installUpdate') => {
-    const options = target === 'core' ? { corePreview: selectedKernelPreview } : {}
-    dismissUpdateFailure()
-    const update = snapshot.updates?.[target]
-    if (kind === 'installUpdate' && update?.state === 'available') {
-      void execute({ kind, target, ...options, expectedVersion: update.version })
-    } else {
-      void execute({ kind, target, ...options })
-    }
-  }
-  const cancelDownload = (target: UpdateTarget) => {
-    const id = snapshot.updates?.[target]?.id
-    return id && !busy ? () => void execute({ kind: 'cancelDownload', target, id }) : undefined
-  }
-  const versionInfo = (target: UpdateTarget, version: string | null): VersionInfo => {
-    const update = snapshot.updates?.[target]
-    const install = () => runUpdate(target, 'installUpdate')
-    return { version,
-      update: update && {
-      kind: target === 'app' ? 'program' : 'kernel',
-      checkError: target === 'app' ? appCheckError : undefined,
-      state: pending?.kind === 'checkUpdate' && pending.target === target ? 'checking'
-        : update.state,
-      awaitingInstaller: update.awaitingInstaller, progress: update.progress ?? 0, remoteVersion: update.version ?? '', onUpdate: target === 'app' ? updatePrompt.show : install,
-      onRetry: target === 'app' ? () => {
-        updatePrompt.allowRetry()
-        runUpdate(target, 'checkUpdate')
-      } : version ? () => runUpdate('core', 'checkUpdate') : install,
-      onCheck: () => runUpdate(target, 'checkUpdate'),
-      onCancel: cancelDownload(target),
-      disabled: versionBusy, restartOnSuccess: false,
-    } }
-  }
-  const logLines = useMemo(() => settings === 'logs' ? snapshot.logs.map(log => [
-    log.time ? '[' + log.time + '] ' : '', '[', log.level, '] ', hostMessage(log.message, text),
-  ].join('')) : [], [settings, snapshot.logs, text])
-  const logErrors = useMemo(() => [...new Set([lastError, ...Object.values(snapshot.updates ?? {}).filter(update => update.state === 'checkError' || update.state === 'installError').map(update => update.error)])]
-    .filter((detail): detail is string => Boolean(detail)), [lastError, snapshot.updates])
-  const lastSequence = snapshot.logs.at(-1)?.sequence
-  const sequenceReset = lastSequence !== undefined && clearedLogs.sequence !== undefined && lastSequence < clearedLogs.sequence
-  useEffect(() => {
-    if (sequenceReset) setClearedLogs(previous => ({ ...previous, lines: [], sequence: undefined }))
-  }, [sequenceReset])
-  const lastLogText = useRef('')
-  const formattedLogs = useMemo(() => {
-    let lines: string[]
-    const clearedSequence = clearedLogs.sequence
-    if (sequenceReset) {
-      lines = [...logLines]
-    } else if (clearedSequence !== undefined && lastSequence !== undefined) {
-      lines = logLines.filter((_, i) => (snapshot.logs[i]?.sequence ?? 0) > clearedSequence)
-    } else {
-      let overlap = Math.min(clearedLogs.lines.length, logLines.length)
-      while (overlap > 0 && !clearedLogs.lines.slice(-overlap).every((line, i) => line === logLines[i])) overlap--
-      lines = logLines.slice(overlap)
-    }
-    for (const detail of logErrors) {
-      if (!clearedLogs.errors.includes(detail) && !lines.some(line => line.includes(detail))) lines.push(`[ERROR] ${detail}`)
-    }
-    return lines.join('\n')
-  }, [clearedLogs, logErrors, logLines, snapshot.logs, lastSequence, sequenceReset])
-  // SettingsMotion keeps the previous tab mounted during exit.
-  const logText = settings === 'logs' ? formattedLogs : lastLogText.current
-  useEffect(() => {
-    if (settings === 'logs') lastLogText.current = formattedLogs
-  }, [settings, formattedLogs])
-  useEffect(() => {
-    if (copiedLogs === undefined) return
-    if (copiedLogs !== logText) {
-      setCopiedLogs(undefined)
-      return
-    }
-    const timer = window.setTimeout(() => setCopiedLogs(undefined), 2000)
-    return () => window.clearTimeout(timer)
-  }, [copiedLogs, logText])
   const service: ServiceStatus = {
     state: status === 'running' || status === 'loading' || status === 'unavailable' ? status : 'stopped',
     issue: serviceIssues[status],
@@ -287,7 +185,7 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
       minimize={{ label: t('Minimize'), onClick: () => void windowControls.minimize().catch(reportWindowError) }}
       close={{ label: t('Close'), onClick: closeWindow }} />}
     dashboard={dashboardReady && <ServiceDashboard active={!settings} status={service} panel={snapshot.dashboard} action={action} notice={statusNotice}
-        onOpenLogs={() => setSettings('logs')}
+        onOpenLogs={onOpenLogs}
         description={status === 'coreMissing' && coreUpdate?.state === 'installError' ? 'Download failed' : undefined}
         preservePanel={activity === 'general' || activity === 'overrides' || pending?.kind === 'setUpdatePreview' || pending?.kind === 'mode' || pending?.kind === 'restart' || pending?.kind === 'update'}
         onRetry={() => void execute({ kind: 'retry' })}
@@ -343,9 +241,7 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
               }}>{t('Sign out')}</SettingsAction>
             </SettingsRow>}
           </>} />
-          : tab === 'logs' ? <ApplicationLogs position={logPosition} text={logText} copied={copiedLogs === logText}
-            onCopy={() => void copyText(logText).then(() => setCopiedLogs(logText)).catch(reportWindowError)}
-            onClear={() => { logPosition.current = { top: 0, follow: true }; setClearedLogs({ lines: logLines, sequence: snapshot.logs.at(-1)?.sequence, errors: logErrors }); setLastError(''); setCopiedLogs(undefined) }} />
+          : tab === 'logs' ? <ApplicationLogs {...logs.props} />
             : <ConfigurationPage {...profileControls} running={snapshot.status === 'running' && !inactive}
                 busy={unavailable || installing || activity === 'profile'} inert={profileLocked}
                 lockOverrides={!!activity && activity !== 'overrides' && !portPending}
@@ -363,10 +259,15 @@ export function ServiceHostWindow({ client, theme, scheme, language, locale, onT
                 {showInboundSettings && <SettingsSwitch label={t('Override inbounds')} root={{ inert: portPending }} checked={inboundOverride.enabled}
                   disabledFocusable={overrideBusy} aria-busy={pending?.kind === 'setInboundOverride' || undefined}
                   onChange={(_, data) => void execute({ kind: 'setInboundOverride', enabled: data.checked })} />}
+                {showInboundSettings && inboundOverride.enabled && modeControl && modes.length > 0 && <SettingsRow label={t(modeControl.label)}>
+                  <ModeSelector label={t(modeControl.label)} modes={modes} mode={snapshot.mode ?? ''} pendingMode={pendingMode}
+                    busy={busy || !!installing} otherBusy={overrideBusy || busy && !pendingMode} quickChangePending={!!pendingMode || portPending}
+                    onMode={value => void execute({ kind: 'mode', value })} />
+                </SettingsRow>}
                 {snapshot.ipv6Override !== undefined && <SettingsSwitch label="IPv6" checked={snapshot.ipv6Override} root={{ inert: portPending }} disabled={overrideBusy}
                   onChange={(_, data) => void execute({ kind: 'setIPv6Override', enabled: data.checked })} />}
               </>} />}
-    notification={updateFailure ? { message: t(updateFailure), intent: 'error', timeout: 7000, onDismiss: dismissUpdateFailure }
+    notification={updateFailure ? { message: [t(updateFailure.title), updateFailure.detail !== updateFailure.title && updateFailure.detail?.split('\n')[0].slice(0, 160)].filter(Boolean).join(' · '), onOpenLogs, intent: 'error', timeout: 7000, onDismiss: dismissUpdateFailure }
       : notice && noticeMessage && !duplicateStartFailure && !configuration.request?.open &&
       !(notice.intent === 'error' && (serviceControlsOpen || settingProblem && settings === 'profiles'))
       ? { message: noticeMessage, intent: notice.intent, onDismiss: () => setNotice(null) } : undefined}>

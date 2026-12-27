@@ -3,7 +3,6 @@ package corefetch
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -12,11 +11,11 @@ import (
 	"net/http"
 	"os"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/Leovikii/sing-man/internal/configuration"
+	"github.com/Leovikii/sing-man/internal/release"
 )
 
 const repository = "https://api.github.com/repos/SagerNet/sing-box/releases"
@@ -52,21 +51,11 @@ func New(options Options) (*Client, error) {
 	if err := Validate(options); err != nil {
 		return nil, err
 	}
-	transport := &http.Transport{
-		DialContext:           configuration.PublicDialer(nil),
-		TLSHandshakeTimeout:   8 * time.Second,
-		ResponseHeaderTimeout: 15 * time.Second,
-		IdleConnTimeout:       30 * time.Second,
+	client, err := release.Client(nil, nil)
+	if err != nil {
+		return nil, err
 	}
-	return &Client{options: options, http: &http.Client{
-		Transport: transport,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 5 || req.URL.Scheme != "https" || req.URL.Hostname() == "" || req.URL.User != nil {
-				return errors.New("invalid HTTPS release redirect")
-			}
-			return nil
-		},
-	}}, nil
+	return &Client{options: options, http: client}, nil
 }
 
 func ValidVersion(version string) bool { return versionRE.MatchString(version) }
@@ -82,26 +71,6 @@ func Validate(options Options) error {
 }
 
 func (client *Client) Close() { client.http.CloseIdleConnections() }
-
-func (client *Client) open(ctx context.Context, address string) (*http.Response, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
-	if err != nil || request.URL.Hostname() == "" {
-		return nil, errors.New("invalid release request")
-	}
-	request.Header.Set("User-Agent", "Sing-Man")
-	response, err := client.http.Do(request)
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, errors.New("could not reach release server through the selected connection")
-	}
-	if response.StatusCode != http.StatusOK {
-		response.Body.Close()
-		return nil, fmt.Errorf("release server returned HTTP %d", response.StatusCode)
-	}
-	return response, nil
-}
 
 type publication struct {
 	Tag        string `json:"tag_name"`
@@ -127,11 +96,14 @@ func (client *Client) Resolve(ctx context.Context) (Asset, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	response, err := client.open(ctx, address)
+	response, err := release.Open(ctx, client.http, address)
 	if err != nil {
 		return Asset{}, fmt.Errorf("look up sing-box release: %w", err)
 	}
 	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return Asset{}, fmt.Errorf("look up sing-box release: HTTP %d", response.StatusCode)
+	}
 	decoder := json.NewDecoder(io.LimitReader(response.Body, 8<<20))
 	var releases []publication
 	if list {
@@ -194,63 +166,25 @@ func assetName(platform, arch, version string) string {
 }
 
 func Compare(a, b string) int {
-	key := func(version string) [5]int {
-		fields := versionRE.FindStringSubmatch(version)
-		if fields == nil {
-			return [5]int{-1}
-		}
-		var result [5]int
-		for i := range 3 {
-			result[i], _ = strconv.Atoi(fields[i+1])
-		}
-		result[3] = map[string]int{"alpha": 0, "beta": 1, "rc": 2, "": 3}[fields[4]]
-		result[4], _ = strconv.Atoi(fields[5])
-		return result
+	validA, validB := ValidVersion(a), ValidVersion(b)
+	switch {
+	case validA && validB:
+		return release.Compare(a, b)
+	case validA:
+		return 1
+	case validB:
+		return -1
+	default:
+		return 0
 	}
-	left, right := key(a), key(b)
-	for i := range left {
-		if difference := left[i] - right[i]; difference != 0 {
-			return difference
-		}
-	}
-	return 0
 }
 
-func (client *Client) Download(ctx context.Context, asset Asset, path string, progress io.Writer) (result error) {
+func (client *Client) Download(ctx context.Context, asset Asset, path string, progress io.Writer) error {
 	if asset.link == "" || asset.SHA256 == "" {
 		return errors.New("resolve the official sing-box package before downloading")
 	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-	defer cancel()
-	response, err := client.open(ctx, configuration.ReleaseURL(asset.link, client.options.Accelerate))
-	if err != nil {
+	if err := release.Download(ctx, client.http, configuration.ReleaseURL(asset.link, client.options.Accelerate), path, asset.Size, asset.SHA256, progress, os.O_EXCL); err != nil {
 		return fmt.Errorf("download sing-box package: %w", err)
-	}
-	defer response.Body.Close()
-	if response.ContentLength >= 0 && response.ContentLength != asset.Size {
-		return errors.New("sing-box package size does not match the release")
-	}
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		result = errors.Join(result, file.Close())
-		if result != nil {
-			os.Remove(path)
-		}
-	}()
-	hash := sha256.New()
-	writer := io.MultiWriter(file, hash)
-	if progress != nil {
-		writer = io.MultiWriter(file, hash, progress)
-	}
-	size, err := io.Copy(writer, io.LimitReader(response.Body, asset.Size+1))
-	if err != nil {
-		return fmt.Errorf("write sing-box package: %w", err)
-	}
-	if size != asset.Size || hex.EncodeToString(hash.Sum(nil)) != asset.SHA256 {
-		return errors.New("sing-box package size or SHA-256 does not match the release")
 	}
 	return nil
 }

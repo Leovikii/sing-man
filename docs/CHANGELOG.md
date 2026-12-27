@@ -2,8 +2,11 @@
 
 ## 0.1.2
 
-- Track update failures when GitHub release metadata or packages are unreachable.
-- Plan port conflict diagnostics for Windows, Debian and OpenWrt. Users manage conflicting processes themselves.
+- Accelerate signed application metadata and packages together. Respect manual Windows proxies and Linux proxy environment settings for official updates.
+- Reuse the confirmed Windows release version and give the installer its own timeout. Share download verification and version ordering across updaters.
+- Show the failed update stage, redact URLs and link to logs. Show repeated failures after clearing logs.
+- Diagnose TCP listener conflicts on Windows, Debian and OpenWrt. Show process details when available.
+- Keep profile drafts when switching sources, focus Discard on Escape and share the Windows connection mode selector across settings and controls. Keep Settings on Configuration after Later.
 
 ## 0.1.1
 

@@ -4,11 +4,12 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/Leovikii/sing-man/internal/release"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
 
-const InternetSettings = `Software\Microsoft\Windows\CurrentVersion\Internet Settings`
+const InternetSettings = release.InternetSettings
 
 var internetOption = windows.NewLazySystemDLL("wininet.dll").NewProc("InternetSetOptionW")
 
