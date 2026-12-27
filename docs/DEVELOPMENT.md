@@ -191,6 +191,15 @@ go test ./cmd/sign ./internal/apprelease
 
 CI 和发布工作流复用[宿主测试](../.github/actions/host-tests/action.yml)。[Edge 回归](../.github/actions/browser-tests/action.yml)可用 `pnpm test:browser` 单跑。八组独立用例双并发，真实窗口操作串行。Windows 完整测试使用独立调试程序、临时数据目录和本机端口 19783，先退出其他实例。Linux 打包后运行 `CI=true bash .github/scripts/check-openwrt.sh output/packages/*.apk node cmd/cli/tests/toolbar.cjs`，使用 QEMU、Chrome 和本机端口 19784，[脚本](../.github/scripts/check-openwrt.sh)校验镜像摘要，在临时 OpenWrt 中安装本次 APK、运行 TUI、验证默认关闭、显式开启 WebUI、完成浏览器回归并卸载。仍须按表补齐未覆盖的操作和平台。
 
+### 公开源验收
+
+每个目标版本最多发起 **3 次真实程序查更 API 请求**，Windows、Debian、OpenWrt 各最多 1 次，只留给真实客户端自动选版。按平台在版本台账登记目标版本、基线、线路、时间、已用次数和结果。发起前先登记占用，超时、失败也计次。换机器、换线路、重建虚拟机、跨天或重跑均不重置。未测平台的额度不转用。此限制只用于验收，不改变用户操作和正常查更策略。
+
+1. **离线回归**。开发、CI 和故障注入使用本地服务或模拟传输。覆盖稳定版、预发行、代理、两条下载线路、错误重试、篡改与超时。运行 `go test ./internal/apprelease` 和 `bash shell/tests/installer.sh`。不得用真实 API 做连通性预检、轮询、复现限流或探测剩余额度。
+2. **一次自动选版**。从本次发行标签确定预期版本，复用已校验的旧版基线。每个平台只在一条线路上运行一次真实客户端查更并升级。Linux 使用 `sing-man app update`，Windows 将启动自动检查纳入计数，已有结果就直接使用。若旧客户端会重复请求，先用模拟源覆盖该流程，真实下载改用指定版本，未验证的自动选版单列。
+3. **复用版本**。另一条线路、独立下载校验、覆盖安装及下载失败后的复测均传入同一版本（去掉标签前缀 `v`）。Linux 使用 `sing-man app update --version "$version"`，在线脚本使用 `sh install-sing-man.sh install --version "$version" --accelerate` 或 `--direct`。在独立旧版快照验证另一条升级线路。Windows 复用已选版本。仍须各自验证清单、签名和包摘要。内核测试另用模拟 Release 或复用已解析的官方资产，避免按平台、线路重复请求上游 API。
+4. **本地验收**。用 `sing-man app update-status` 查看本地进度，用 `sing-man version`、Windows 已安装版本、服务状态与配置摘要确认结果。禁止升级后再次查更。遇到 403、429、503 或超时，保留失败阶段和已有响应头，停止真实查更，按需仅重试失败的下载步骤。自动选版失败与指定版本安装成功分列，不得互相替代。
+
 ## 发布
 
 开发阶段切换时同时更新本页顶部目标、`VERSION`、三个前端包版本和变更日志首节。产品版本格式为 `X.Y.Z`，预发行追加 `-alpha.N`、`-beta.N` 或 `-rc.N`，各数字取 0–65535，不带前导零。按语义版本判断升级。Windows 的第四段记录预发行序号，正式版为 0，另用 PE 标志区分预发行。

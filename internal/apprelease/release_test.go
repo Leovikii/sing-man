@@ -114,35 +114,48 @@ func TestFetchAndDownloadWindowsInstaller(t *testing.T) {
 	root := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
 	target := Target{Arch: "x64", BaseAsset: base, Extension: "-setup.exe", PublicKey: publicPEM(t, pub), ExtraCA: root, Source: &server.URL, Accelerate: true}
 	dir := t.TempDir()
-	t.Run("public preview", func(t *testing.T) {
-		public := target
-		public.Source, public.ExtraCA, public.Preview = nil, nil, true
-		metadata := "https://gh-proxy.org/" + releaseMetadata + "v" + version + "/" + base + ".manifest"
-		requests := []struct {
-			url  string
-			body []byte
-		}{
-			{releaseAPI + "?per_page=20", []byte(`[{"tag_name":"v` + version + `","prerelease":true}]`)},
-			{metadata, manifest},
-			{metadata + ".ed25519", ed25519.Sign(private, manifest)},
-			{"https://gh-proxy.org/" + releaseRepository + "v" + version + "/" + asset, packageData},
-		}
-		client := &http.Client{Transport: releaseTransport(func(req *http.Request) (*http.Response, error) {
-			if len(requests) == 0 || req.URL.String() != requests[0].url {
-				t.Fatal(req.URL)
+	for _, tc := range []struct {
+		name, expected, prefix string
+	}{
+		{"public preview", "", "https://gh-proxy.org/"},
+		{"known version accelerated", version, "https://gh-proxy.org/"},
+		{"known version direct", version, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			public := target
+			public.Source, public.ExtraCA, public.Preview = nil, nil, true
+			public.Accelerate = tc.prefix != ""
+			metadata := tc.prefix + releaseMetadata + "v" + version + "/" + base + ".manifest"
+			requests := []struct {
+				url  string
+				body []byte
+			}{
+				{releaseAPI + "?per_page=20", []byte(`[{"tag_name":"v` + version + `","prerelease":true}]`)},
+				{metadata, manifest},
+				{metadata + ".ed25519", ed25519.Sign(private, manifest)},
+				{tc.prefix + releaseRepository + "v" + version + "/" + asset, packageData},
 			}
-			body := requests[0].body
-			requests = requests[1:]
-			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body)), ContentLength: int64(len(body))}, nil
-		})}
-		installer, err := fetch(t.Context(), client, public, "", "", t.TempDir())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := installer.Download(t.Context(), filepath.Join(t.TempDir(), asset), nil); err != nil || len(requests) != 0 {
-			t.Fatal(err, len(requests))
-		}
-	})
+			if tc.expected != "" {
+				requests = requests[1:] // Known versions must start with the manifest.
+			}
+			client := &http.Client{Transport: releaseTransport(func(req *http.Request) (*http.Response, error) {
+				if len(requests) == 0 || req.URL.String() != requests[0].url {
+					t.Fatal(req.URL)
+				}
+				body := requests[0].body
+				requests = requests[1:]
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body)), ContentLength: int64(len(body))}, nil
+			})}
+			installer, err := fetch(t.Context(), client, public, "", tc.expected, t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := installer.Download(t.Context(), filepath.Join(t.TempDir(), asset), nil); err != nil || len(requests) != 0 {
+				t.Fatal(err, len(requests))
+			}
+		})
+	}
+
 	if _, err := Fetch(t.Context(), target, "0.1.0-alpha.7", version, dir); err == nil || !strings.Contains(err.Error(), "prerelease") {
 		t.Fatalf("stable channel accepted a signed prerelease: %v", err)
 	}
