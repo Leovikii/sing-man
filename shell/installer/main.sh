@@ -59,6 +59,13 @@ github_download() {
 action=${1:-menu}
 if [ "$#" -gt 0 ]; then shift; fi
 [ "$action" = install ] || [ "$#" -eq 0 ] || die 'Options require install.'
+download_failed() {
+    if [ -n "$relay" ] && [ "$http_status" != 404 ]; then
+        printf '%s\n' 'Disable download acceleration to retry directly.' >&2
+    fi
+    die "$1"
+}
+
 file='' manifest='' signature='' version='' channel=stable relay=$DEFAULT_MIRROR acceleration_choice=''
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -185,7 +192,9 @@ else
         die "Could not select a $channel release."
     fi
     base="$RELEASE_REPO/v$version"
-    download_manifest "$asset" "$RELEASE_METADATA/v$version" || die 'Could not download the release manifest.'
+    if ! download_manifest "$asset" "${relay:+$relay/}$RELEASE_METADATA/v$version"; then
+        download_failed 'Could not download the release manifest.'
+    fi
 fi
 printf '%s\n' "$RELEASE_KEY" > "$tmp/release.pub"
 verify_manifest "$manifest" "$signature" "$tmp/release.pub" 2>/dev/null || die 'Invalid release signature.'
@@ -202,10 +211,7 @@ if [ -n "$file" ]; then
     cp -- "$file" "$verified"
 else
     if ! github_download "${relay:+$relay/}$base/$name" "$verified"; then
-        if [ -n "$relay" ] && [ "$http_status" != 404 ]; then
-            printf '%s\n' 'Disable download acceleration to retry directly.' >&2
-        fi
-        die 'Could not download the application package.'
+        download_failed 'Could not download the application package.'
     fi
 fi
 verify_package "$verified" || die 'Invalid package checksum or size.'

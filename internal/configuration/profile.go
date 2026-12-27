@@ -153,7 +153,7 @@ func (idx ProfileIndex) Change(ctx context.Context, r ProfileRequest, desktop, r
 	current, i := idx.Find(r.ID)
 	var change ProfileChange
 	if r.ID != "" && i < 0 || r.Kind != "saveProfile" && i < 0 {
-		return change, errors.New("profile not found")
+		return change, Problem{Code: "profileMissing", Detail: "profile not found"}
 	}
 	if r.ExpectedProfile != nil && (i < 0 || *r.ExpectedProfile != *current.Metadata()) {
 		return change, errors.New("configuration changed outside Sing Man")
@@ -230,7 +230,7 @@ func (idx ProfileIndex) Change(ctx context.Context, r ProfileRequest, desktop, r
 			}
 			if p.Source == "local" {
 				if r.Kind == "update" || !ValidProfileContent(r.Content) {
-					return change, errors.New("choose a valid local JSON configuration")
+					return change, Problem{Code: "invalid", Detail: "choose a valid local JSON configuration"}
 				}
 				p.Raw = r.Content
 				p.SubscriptionInfo = SubscriptionInfo{}

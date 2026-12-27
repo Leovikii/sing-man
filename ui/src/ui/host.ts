@@ -2,7 +2,12 @@ import type { UiMessage, UiText } from './text'
 import type { ConfigurationPreview, Mode, Operation, PreferenceStore, SettingsModel, Status } from './types'
 import type { UpdateState } from './UpdateAction'
 
-export type HostMessage = { key: UiMessage } | { text: string }
+const profileErrors = {
+  profileMissing: 'Profile no longer exists', previewChanged: 'Preview changed. Preview again.', noNodes: 'No usable nodes',
+  invalid: 'Invalid configuration', download: 'Could not download configuration', unreadable: 'Could not read configuration',
+  changed: 'Configuration changed on the device',
+} as const
+export type HostMessage = { key: UiMessage } | { text: string; code?: keyof typeof profileErrors | 'listen' }
 export interface HostProfile {
   id: string
   name: string
@@ -129,15 +134,14 @@ export class HostError extends Error {
   }
 }
 
-export function profileFailure(reason: string) {
+export function profileFailure(reason: string, code?: keyof typeof profileErrors | 'listen') {
+  if (code) return code === 'listen' ? reason : profileErrors[code]
   if (['Invalid configuration', 'Enter an HTTPS address', 'Could not download configuration', 'No usable nodes'].includes(reason)) return reason
-  if (reason.includes("preview changed")) return 'Preview changed. Preview again.'
   if (/install sing-box|sing-box is unavailable/.test(reason)) return 'Install sing-box first'
   if (/configuration check failed|rejected the configuration|not a supported JSON|not a JSON object|configurationInvalid/.test(reason)) return 'Invalid configuration'
   if (/configuration file is missing|original configuration unavailable/.test(reason)) return 'Could not read configuration'
   if (/no usable nodes/.test(reason)) return 'No usable nodes'
   if (/changed outside|modified outside|changed while/.test(reason)) return 'Configuration changed on the device'
-  if (/profile not found/.test(reason)) return 'Profile no longer exists'
   if (/download the (configuration|subscription)|did not return a configuration/.test(reason)) return 'Could not download configuration'
 }
 

@@ -542,7 +542,7 @@ func composeNodes(data []byte, desktop bool) ([]byte, int, int, error) {
 		nodes = append(nodes, node)
 	}
 	if len(tags) == 0 {
-		return nil, 0, len(entries), errors.New("subscription contains no usable nodes")
+		return nil, 0, len(entries), Problem{Code: "noNodes", Detail: "subscription contains no usable nodes"}
 	}
 	// Preserve every byte outside the selector and the end of the outbound list.
 	selector := []byte(`"outbounds": []`)

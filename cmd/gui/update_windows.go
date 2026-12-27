@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"os"
@@ -14,31 +15,34 @@ import (
 	"github.com/Leovikii/sing-man/internal/configuration"
 	"github.com/Leovikii/sing-man/internal/corefetch"
 	"github.com/Leovikii/sing-man/internal/downloadprogress"
+	"github.com/Leovikii/sing-man/internal/release"
 	"github.com/Leovikii/sing-man/internal/winservice"
 	"golang.org/x/sys/windows"
 )
 
 func (b *Backend) setUpdate(target, state, version, detail string, progress int) {
 	b.mu.Lock()
-	id, _ := b.updates[target]["id"].(string)
-	b.updates[target] = map[string]any{"state": state, "version": version, "progress": progress}
+	id := b.updates[target].ID
+	update := release.State{State: state, Version: version, Progress: progress}
 	if state == "updating" && progress < 100 && b.cancelDownload != nil {
 		if id == "" {
 			id = rand.Text()
 		}
-		b.updates[target]["id"] = id
+		update.ID = id
 	} else {
 		b.cancelDownload = nil
 	}
 	if state == "available" {
-		b.updates[target]["notes"] = detail
+		update.Notes = detail
 	} else if state == "checkError" || state == "installError" {
-		b.updates[target]["error"] = detail
+		detail = configuration.PublicLog(detail)
+		update.Error = detail
 	}
+	b.updates[target] = update
 	b.mu.Unlock()
 	switch state {
 	case "checkError", "installError":
-		b.recordAppLog("ERROR", "Sing Man update failed ("+target+").")
+		b.recordAppLog("ERROR", "Sing Man update failed ("+target+"): "+detail)
 	case "success":
 		b.recordAppLog("INFO", "Sing Man completed the "+target+" update.")
 	}
@@ -96,11 +100,11 @@ func (input Command) confirmedUpdate(resolved string, missingCore bool) bool {
 }
 
 // A slow download must not consume the service install and adoption budget.
-func (b *Backend) coreInstallContext(download context.Context) (context.Context, context.CancelFunc, error) {
+func (b *Backend) installContext(download context.Context, budget time.Duration) (context.Context, context.CancelFunc, error) {
 	if err := download.Err(); err != nil {
 		return nil, nil, err
 	}
-	ctx, cancel := context.WithTimeout(b.context, 2*time.Minute)
+	ctx, cancel := context.WithTimeout(b.context, budget)
 	return ctx, cancel, nil
 }
 
@@ -140,7 +144,7 @@ func (b *Backend) update(ctx context.Context, input Command, next State, current
 		return err
 	}
 	b.setUpdate("core", "updating", asset.Version, "", 100)
-	ctx, cancel, err := b.coreInstallContext(ctx)
+	ctx, cancel, err := b.installContext(ctx, 2*time.Minute)
 	if err != nil {
 		return err
 	}
@@ -181,17 +185,17 @@ func (b *Backend) update(ctx context.Context, input Command, next State, current
 		b.mu.Unlock()
 	}
 	if installErr != nil {
-		return errors.New(configuration.PublicLog(installErr.Error()))
+		return fmt.Errorf("install sing-box: %s", configuration.PublicLog(installErr.Error()))
 	}
 	b.setUpdate("core", "success", asset.Version, "", 100)
 	return nil
 }
 
-func fetchWindowsRelease(ctx context.Context, work string, preview, accelerate bool) (apprelease.Release, error) {
+func fetchWindowsRelease(ctx context.Context, work, expected string, preview, accelerate bool) (apprelease.Release, error) {
 	target := apprelease.Target{
 		Arch: "x64", BaseAsset: "sing-man-windows-x64-setup.exe", Extension: "-setup.exe", PublicKey: apprelease.PublicKey, Preview: preview, Accelerate: accelerate,
 	}
-	return apprelease.Fetch(ctx, target, version, "", work)
+	return apprelease.Fetch(ctx, target, version, expected, work)
 }
 
 func (b *Backend) checkAppInBackground() {
@@ -200,8 +204,8 @@ func (b *Backend) checkAppInBackground() {
 	}
 	defer b.download.Unlock()
 	b.mu.Lock()
-	preview := b.state.AppPreview
-	eligible := b.updates["app"]["state"] == "idle"
+	preview, accelerate := b.state.AppPreview, b.state.Accelerate
+	eligible := b.updates["app"].State == "idle"
 	b.mu.Unlock()
 	if !eligible {
 		return
@@ -209,7 +213,7 @@ func (b *Backend) checkAppInBackground() {
 	b.setUpdate("app", "checking", "", "", 0)
 	defer func() {
 		b.mu.Lock()
-		checking := b.updates["app"]["state"] == "checking"
+		checking := b.updates["app"].State == "checking"
 		b.mu.Unlock()
 		if checking {
 			b.setUpdate("app", "idle", "", "", 0)
@@ -222,13 +226,13 @@ func (b *Backend) checkAppInBackground() {
 	defer os.RemoveAll(work)
 	ctx, cancel := context.WithTimeout(b.context, 8*time.Second)
 	defer cancel()
-	release, err := fetchWindowsRelease(ctx, work, preview, false)
+	release, err := fetchWindowsRelease(ctx, work, "", preview, accelerate)
 	if errors.Is(err, apprelease.ErrOlderRelease) {
 		b.setUpdate("app", "latest", version, "", 0)
 		return
 	}
 	if err != nil {
-		log.Printf("automatic application update check: %v", err)
+		log.Printf("automatic application update check: %s", configuration.PublicLog(err.Error()))
 		return
 	}
 	if !b.action.TryLock() {
@@ -236,7 +240,7 @@ func (b *Backend) checkAppInBackground() {
 	}
 	defer b.action.Unlock()
 	b.mu.Lock()
-	eligible = b.state.AppPreview == preview && b.updates["app"]["state"] == "checking"
+	eligible = b.state.AppPreview == preview && b.updates["app"].State == "checking"
 	b.mu.Unlock()
 	if !eligible {
 		return
@@ -249,9 +253,12 @@ func (b *Backend) checkAppInBackground() {
 }
 
 func (b *Backend) updateApp(ctx context.Context, work string, input Command, preview, accelerate bool) error {
-	install := input.Kind == "installUpdate" && input.ExpectedVersion != ""
-	release, err := fetchWindowsRelease(ctx, work, preview, accelerate)
-	if errors.Is(err, apprelease.ErrOlderRelease) && !install {
+	expected := ""
+	if input.Kind == "installUpdate" {
+		expected = input.ExpectedVersion
+	}
+	release, err := fetchWindowsRelease(ctx, work, expected, preview, accelerate)
+	if errors.Is(err, apprelease.ErrOlderRelease) && expected == "" {
 		b.setUpdate("app", "latest", version, "", 0)
 		return nil
 	}
@@ -271,9 +278,19 @@ func (b *Backend) updateApp(ctx context.Context, work string, input Command, pre
 		return err
 	}
 	b.setUpdate("app", "updating", release.Version, "", 100)
-	if err := ctx.Err(); err != nil {
+	installer, cancel, err := b.installContext(ctx, 5*time.Minute)
+	if err != nil {
 		return err
 	}
+	defer cancel()
+	if err := b.runInstaller(installer, work); err != nil {
+		return fmt.Errorf("install application: %w", err)
+	}
+	b.setUpdate("app", "success", release.Version, "", 100)
+	return nil
+}
+
+func (b *Backend) runInstaller(ctx context.Context, work string) error {
 	helper, err := winservice.InstalledHelper()
 	if err != nil {
 		return err
@@ -289,16 +306,14 @@ func (b *Backend) updateApp(ctx context.Context, work string, input Command, pre
 		return err
 	}
 	defer windows.CloseHandle(process)
-	if err := waitInstaller(ctx, process, func() {
+	return waitInstaller(ctx, process, func() {
 		b.mu.Lock()
-		b.updates["app"]["awaitingInstaller"] = true
+		update := b.updates["app"]
+		update.AwaitingInstaller = true
+		b.updates["app"] = update
 		b.mu.Unlock()
 		b.notifyFrontend()
-	}); err != nil {
-		return err
-	}
-	b.setUpdate("app", "success", release.Version, "", 100)
-	return nil
+	})
 }
 
 // Keep ownership of the download lock and staging files until the helper exits.

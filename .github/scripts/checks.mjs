@@ -11,7 +11,7 @@ const changed = (...paths) => files.some(file => paths.some(path => file === pat
 const shared = mode === 'full' || changed('.github', '.gitattributes', 'VERSION', 'LICENSE', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'ui')
 const frontend = shared || changed('cmd/gui/frontend', 'cmd/cli/frontend', 'cmd/cli/tests', 'cmd/gui/tests')
 const go = shared || changed('go.mod', 'go.sum')
-const windows = go || frontend || changed('cmd/gui', 'cmd/winservice', 'cmd/cli/packaging', 'internal/apprelease',
+const windows = go || frontend || changed('cmd/gui', 'cmd/winservice', 'cmd/cli/packaging', 'internal/release', 'internal/apprelease',
   'internal/configuration', 'internal/corefetch', 'internal/dashboard', 'internal/downloadprogress', 'internal/winservice')
 const server = go || changed('cmd/cli', 'cmd/sign', 'internal', 'shell')
 const shell = shared || changed('shell', 'cmd/cli/packaging', 'internal/apprelease')

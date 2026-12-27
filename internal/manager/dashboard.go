@@ -33,18 +33,7 @@ func ownsListener(pid int, endpoint dashboard.Endpoint) bool {
 	if localErr != nil || coreErr != nil || localNet != coreNet {
 		return false
 	}
-	dir := platform.ProcPath(pid, "fd")
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return false
-	}
-	inodes := make(map[string]bool)
-	for _, entry := range entries {
-		link, err := os.Readlink(filepath.Join(dir, entry.Name()))
-		if err == nil && strings.HasPrefix(link, "socket:[") && strings.HasSuffix(link, "]") {
-			inodes[link[8:len(link)-1]] = true
-		}
-	}
+	inodes := socketInodes(pid)
 	file, err := os.Open(platform.ProcPath(pid, "net/tcp"))
 	if err != nil {
 		return false
@@ -256,4 +245,20 @@ func dashboardStatus(wait *dashboard.Wait, ctx context.Context, core platform.Co
 		result["canOpenInBrowser"] = true
 	}
 	return wait.Progress(core.PID, now, result)
+}
+
+func socketInodes(pid int) map[string]bool {
+	dir := platform.ProcPath(pid, "fd")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	inodes := make(map[string]bool)
+	for _, entry := range entries {
+		link, err := os.Readlink(filepath.Join(dir, entry.Name()))
+		if err == nil && strings.HasPrefix(link, "socket:[") && strings.HasSuffix(link, "]") {
+			inodes[link[8:len(link)-1]] = true
+		}
+	}
+	return inodes
 }

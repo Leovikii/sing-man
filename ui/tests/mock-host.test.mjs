@@ -95,5 +95,6 @@ test('profile diagnostics map to short messages without credentials', () => {
   assert.equal(profileFailure('sing-box rejected the configuration: example key'), 'Invalid configuration')
   assert.equal(profileFailure('could not download the configuration: subscription contains no usable nodes'), 'No usable nodes')
   assert.equal(profileFailure('could not download the subscription https://example.org/secret'), 'Could not download configuration')
+  assert.equal(profileFailure('other diagnostic', 'profileMissing'), 'Profile no longer exists')
   assert.equal(profileFailure('other diagnostic'), undefined)
 })

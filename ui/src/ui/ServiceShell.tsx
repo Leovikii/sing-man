@@ -2,7 +2,7 @@ import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, typ
 import {
   Dialog, DialogBody, DialogContent, DialogSurface, DialogTitle, DialogTrigger,
   Menu, MenuItem, MenuList, MenuPopover, MenuTrigger, MessageBar, MessageBarBody, Popover, PopoverSurface, PopoverTrigger,
-  Radio, RadioGroup, Spinner, Switch, Tab, TabList, Toast, ToastBody, Toaster, ToastTitle, useEventCallback, useToastController,
+  Radio, RadioGroup, Spinner, Switch, Tab, TabList, Toast, ToastBody, ToastFooter, Toaster, ToastTitle, useEventCallback, useToastController,
 } from '@fluentui/react-components'
 import { Button, IconButton } from './Button'
 import { ArrowClockwise16Regular, ArrowLeft16Regular, Dismiss16Regular, DocumentSettings16Regular, MoreHorizontal16Regular, Settings16Regular } from '@fluentui/react-icons'
@@ -24,6 +24,8 @@ export type { ServiceIssue, ServiceOperation, ServiceStatus } from './serviceSta
 
 export type SettingsTab = 'profiles' | 'logs' | 'app'
 
+type NotificationProps = { message: string; intent: 'error' | 'success'; timeout?: number; onDismiss(): void; onOpenLogs?(): void }
+
 export function ServiceWindow({ controls, caption, dashboard, tab, onTab, settingsNotice, settingsContent, notification, children }: {
   controls: Omit<ServiceControlsProps, 'onSettings'>
   caption?: ReactNode
@@ -32,7 +34,7 @@ export function ServiceWindow({ controls, caption, dashboard, tab, onTab, settin
   onTab(tab: SettingsTab | null): void
   settingsNotice?: ReactNode
   settingsContent(tab: SettingsTab): ReactNode
-  notification?: { message: string; intent: 'error' | 'success'; timeout?: number; onDismiss(): void }
+  notification?: NotificationProps
   children?: ReactNode
 }) {
   const settingsTrigger = useRef<HTMLElement | null>(null)
@@ -60,13 +62,15 @@ export function ServiceWindow({ controls, caption, dashboard, tab, onTab, settin
   </div>
 }
 
-function ServiceNotification({ notification }: { notification?: { message: string; intent: 'error' | 'success'; timeout?: number; onDismiss(): void } }) {
+function ServiceNotification({ notification }: { notification?: NotificationProps }) {
   const { t } = useLanguage()
   const toasterId = useId()
   const id = useRef<string | null>(null)
   const sequence = useRef(0)
   const { dispatchToast, updateToast, dismissToast } = useToastController(toasterId)
   const { message, intent, timeout } = notification ?? {}
+  const showLogs = Boolean(notification?.onOpenLogs)
+  const openLogs = useEventCallback(() => notification?.onOpenLogs?.())
   const onDismiss = useEventCallback(() => notification?.onDismiss())
   useEffect(() => {
     if (!message || !intent) {
@@ -81,6 +85,7 @@ function ServiceNotification({ notification }: { notification?: { message: strin
         {t(title)}
       </ToastTitle>
       <ToastBody className="app-toast-body" tabIndex={0} aria-label={intent === 'error' ? t('Error details') : undefined}>{t(message)}</ToastBody>
+      {showLogs && <ToastFooter><Button size="small" onClick={openLogs}>{t('View logs')}</Button></ToastFooter>}
     </Toast>
     const options = { intent, timeout: timeout ?? (intent === 'error' ? -1 : 3000),
       onStatusChange: (_, data) => {
@@ -94,7 +99,7 @@ function ServiceNotification({ notification }: { notification?: { message: strin
       id.current = toasterId + '-' + ++sequence.current
       dispatchToast(content, { toastId: id.current, ...options })
     }
-  }, [message, intent, timeout, onDismiss, toasterId, dispatchToast, updateToast, dismissToast, t])
+  }, [message, intent, timeout, showLogs, openLogs, onDismiss, toasterId, dispatchToast, updateToast, dismissToast, t])
   return <Toaster toasterId={toasterId} position="bottom" limit={1} offset={{ vertical: 16 }} style={{ width: 'min(360px, calc(100vw - 32px))' }} />
 }
 
@@ -143,9 +148,40 @@ export interface ServiceControlsProps {
   error?: string
 }
 
-export function ServiceControls({ running, busy, powerBusy = busy, pendingMode, status, profiles, profileId, canManageProfiles = true, profileLocked, profileUpdate, modes, mode, modeLabel, portOverride, onToggle, onRestart, onProfile, onMode, onSettings, onConfiguration, onVisibilityChange, updateAvailable, error }: ServiceControlsProps) {
-  const { t, locale } = useLanguage()
+export function ModeSelector({ modes, mode, pendingMode, busy, otherBusy, quickChangePending, label, onMode }:
+  Pick<ServiceControlsProps, 'modes' | 'mode' | 'pendingMode' | 'busy' | 'onMode'> & { otherBusy: boolean; quickChangePending: boolean; label: string }) {
+  const { locale } = useLanguage()
   const { modeLabels, modeNames, portLabels } = uiText[locale]
+  const shownMode = pendingMode ?? mode
+  const modePending = pendingMode !== undefined
+  const selectedMode = modes.findIndex(value => value === shownMode)
+  const modeOptions = useMemo(() => {
+    const labels = { ...modeLabels, ...portLabels }
+    const names: Partial<Record<Mode, string>> = modeNames
+    return modes.map(value => <Radio key={value} className="service-mode" value={value}
+      input={{ className: 'service-mode-input', 'aria-label': value === 'mixed' ? `${labels[value]} (${modeNames.mixed})` : names[value] }}
+      label={{ className: 'service-mode-label', children: labels[value] }}
+      indicator={{ className: 'service-mode-indicator' }} />)
+  }, [modes, modeLabels, modeNames, portLabels])
+  return <RadioGroup layout="horizontal" className="service-modes" aria-label={label} value={shownMode} disabled={otherBusy}
+    aria-disabled={quickChangePending || undefined} aria-busy={modePending || undefined}
+    data-selected={selectedMode >= 0 ? selectedMode : undefined}
+    style={{ '--mode-count': modes.length, '--mode-index': selectedMode } as CSSProperties}
+    onClickCapture={event => { if (quickChangePending) event.preventDefault() }}
+    onKeyDownCapture={event => {
+      if (quickChangePending && (event.key.startsWith('Arrow') || event.key === ' ')) event.preventDefault()
+    }}
+    onChange={(_, data) => {
+      const nextMode = modes.find(value => value === data.value)
+      if (busy || !nextMode) return
+      onMode(nextMode)
+    }}>
+    {modeOptions}
+  </RadioGroup>
+}
+
+export function ServiceControls({ running, busy, powerBusy = busy, pendingMode, status, profiles, profileId, canManageProfiles = true, profileLocked, profileUpdate, modes, mode, modeLabel, portOverride, onToggle, onRestart, onProfile, onMode, onSettings, onConfiguration, onVisibilityChange, updateAvailable, error }: ServiceControlsProps) {
+  const { t } = useLanguage()
   const titleId = useId()
   const statusId = useId()
   const [narrow, setNarrow] = useState(() => window.matchMedia('(max-width: 640px)').matches)
@@ -236,19 +272,9 @@ export function ServiceControls({ running, busy, powerBusy = busy, pendingMode, 
       body.current?.querySelector<HTMLElement>('.service-mode-input:checked')?.focus({ preventScroll: true })
     }
   }, [busy, modePending, visible])
-  const shownMode = pendingMode ?? mode
-  const selectedMode = modes.findIndex(value => value === shownMode)
   const hasModes = modes.length > 0
   const portControl = portOverride && (typeof portOverride.enabled === 'boolean' || portOverride.error) ? portOverride : undefined
-  const modeOptions = useMemo(() => {
-    const labels = { ...modeLabels, ...portLabels }
-    const names: Partial<Record<Mode, string>> = modeNames
-    return modes.map(value => <Radio key={value} className="service-mode" value={value}
-      input={{ className: 'service-mode-input', 'aria-label': value === 'mixed' ? `${labels[value]} (${modeNames.mixed})` : names[value] }}
-      label={{ className: 'service-mode-label', children: labels[value] }}
-      indicator={{ className: 'service-mode-indicator' }} />)
-  }, [modes, modeLabels, modeNames, portLabels])
-  const openSettings = useEventCallback(() => { setOpen(false); onSettings(updateAvailable ? 'app' : 'profiles', settingsButton.current ?? gear.current) })
+  const openSettings = useEventCallback(() => { setOpen(false); onSettings('profiles', settingsButton.current ?? gear.current) })
   const openConfiguration = useEventCallback((action: ConfigurationAction) => {
     setOpen(false)
     // Only the modal bottom sheet needs to finish exiting before another dialog opens.
@@ -316,22 +342,11 @@ export function ServiceControls({ running, busy, powerBusy = busy, pendingMode, 
         </div>}
         {hasModes && <div className="service-card-heading service-mode-row">
           <h3 id={titleId + '-mode'}>{modeLabel ?? t("Mode")}</h3>
-          <RadioGroup layout="horizontal" className="service-modes" aria-labelledby={titleId + '-mode'} value={shownMode} disabled={otherBusy}
-            aria-disabled={quickChangePending || undefined} aria-busy={modePending || undefined}
-            data-selected={selectedMode >= 0 ? selectedMode : undefined}
-            style={{ '--mode-count': modes.length, '--mode-index': selectedMode } as CSSProperties}
-            onClickCapture={event => { if (quickChangePending) event.preventDefault() }}
-            onKeyDownCapture={event => {
-              if (quickChangePending && (event.key.startsWith('Arrow') || event.key === ' ')) event.preventDefault()
-            }}
-            onChange={(_, data) => {
-              const nextMode = modes.find(value => value === data.value)
-              if (busy || !nextMode) return
+          <ModeSelector label={modeLabel ?? t('Mode')} modes={modes} mode={mode} pendingMode={pendingMode} busy={busy}
+            otherBusy={otherBusy} quickChangePending={quickChangePending} onMode={value => {
               restoreModeFocus.current = Boolean(body.current?.contains(document.activeElement))
-              onMode(nextMode)
-            }}>
-            {modeOptions}
-          </RadioGroup>
+              onMode(value)
+            }} />
         </div>}
       </section>}
     </div>

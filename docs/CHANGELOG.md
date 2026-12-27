@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.2
+
+- Accelerate signed application metadata and packages together. Respect manual Windows proxies and Linux proxy environment settings for official updates.
+- Reuse the confirmed Windows release version and give the installer its own timeout. Share download verification and version ordering across updaters.
+- Show the failed update stage, redact URLs and link to logs. Show repeated failures after clearing logs.
+- Diagnose TCP listener conflicts on Windows, Debian and OpenWrt. Show process details when available.
+- Keep profile drafts when switching sources, focus Discard on Escape and share the Windows connection mode selector across settings and controls. Keep Settings on Configuration after Later.
+
 ## 0.1.1
 
 - Download only the target Linux application package. Allow in-place reinstallation after interrupted updates.

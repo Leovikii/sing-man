@@ -285,9 +285,7 @@ export function ConfigurationDialog({ request, profileId, running, read, preview
   const content = source === 'local' && local !== original ? local : undefined
   const replaced = source !== initialSource || address !== initialAddress || content !== undefined
   const changed = name !== initialName || replaced
-  const dirty = (action === 'edit' && source !== initialSource) || name !== initialName || (local !== undefined && local !== original) ||
-    addresses.nodes !== (initialSource === 'nodes' ? initialAddress : '') ||
-    addresses.subscription !== (initialSource === 'subscription' ? initialAddress : '')
+  const dirty = action === 'edit' ? changed : name !== '' || (source === 'local' ? Boolean(local) : address !== '')
   const current = profiles.find(item => item.id === profile?.id)
   const unchanged = current && current.source === profile?.source && current.address === profile.address && current.updatedAt === profile.updatedAt && current.name === profile.name
   const expectedProfile = profile && { name: profile.name, source: profile.source, address: profile.address, updatedAt: profile.updatedAt }

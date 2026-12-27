@@ -77,6 +77,8 @@ func interleaveAddresses(addresses []netip.Addr) []netip.Addr {
 	return result
 }
 
+var ErrAddressScope = errors.New("address outside the allowed public scope")
+
 // PublicDialer resolves and connects to the same validated address. Exceptions
 // belong to the caller, which can restrict them to an explicitly trusted origin.
 func PublicDialer(allowPrivate func(host, port string) bool) func(context.Context, string, string) (net.Conn, error) {
@@ -91,16 +93,22 @@ func PublicDialer(allowPrivate func(host, port string) bool) func(context.Contex
 		if err != nil {
 			return nil, err
 		}
-		dialer := net.Dialer{Timeout: 2 * time.Second}
+		dialer := net.Dialer{Timeout: 4 * time.Second}
+		var dialErr error
 		for _, address := range interleaveAddresses(addresses) {
 			if !PublicSubscriptionAddress(address) && (allowPrivate == nil || !allowPrivate(host, port)) {
 				continue
 			}
 			if conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(address.String(), port)); err == nil {
 				return conn, nil
+			} else {
+				dialErr = err
 			}
 		}
-		return nil, errors.New("host unavailable or outside the allowed address scope")
+		if dialErr != nil {
+			return nil, dialErr
+		}
+		return nil, ErrAddressScope
 	}
 }
 
@@ -168,11 +176,11 @@ func downloadSubscription(ctx context.Context, source, kind string, desktop bool
 	request.Header.Set("User-Agent", "sing-box")
 	response, err := client.Do(request)
 	if err != nil {
-		return nil, info, errors.New("could not download the subscription")
+		return nil, info, Problem{Code: "download", Detail: "could not download the subscription"}
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return nil, info, errors.New("subscription server did not return a configuration")
+		return nil, info, Problem{Code: "download", Detail: "subscription server did not return a configuration"}
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, MaxSize+1))
 	if err != nil || len(data) > MaxSize {
@@ -182,7 +190,7 @@ func downloadSubscription(ctx context.Context, source, kind string, desktop bool
 	if kind == "nodes" {
 		data, info.NodeCount, info.SkippedCount, err = composeNodes(data, desktop)
 	} else if !ValidProfileContent(data) {
-		err = errors.New("subscription response is not a supported JSON configuration")
+		err = Problem{Code: "invalid", Detail: "subscription response is not a supported JSON configuration"}
 	}
 	if err != nil {
 		return nil, SubscriptionInfo{}, err

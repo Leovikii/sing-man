@@ -83,7 +83,7 @@ func (input Command) targetCache(id string) (profileCache, error) {
 	cache, err := loadProfileCache(id)
 	if err == nil && input.prepared != nil {
 		if configuration.ProfileRevision(cache.Raw) != input.baseDigest {
-			return profileCache{}, errors.New("profile changed while preparing the update")
+			return profileCache{}, configuration.Problem{Code: "changed", Detail: "profile changed while preparing the update"}
 		}
 	}
 	return cache, err
@@ -148,7 +148,7 @@ func (m Manager) manageProfile(ctx context.Context, state State, core platform.C
 		raw = target.Raw
 	}
 	if raw == nil {
-		return errors.New("configuration file is missing")
+		return configuration.Problem{Code: "unreadable", Detail: "configuration file is missing"}
 	}
 	if err := safeConfig(core.Config); err != nil {
 		return err
@@ -174,7 +174,7 @@ func (m Manager) manageProfile(ctx context.Context, state State, core platform.C
 func replaceProfileCache(ctx context.Context, before, state State, id string, cache profileCache, raw []byte) error {
 	current, err := ProfileContent(id)
 	if err != nil || !bytes.Equal(current, cache.Raw) {
-		return errors.New("profile changed while preparing the update")
+		return configuration.Problem{Code: "changed", Detail: "profile changed while preparing the update"}
 	}
 	undo := configurationUndo{Old: cache, State: before, ProfileID: id}
 	if err := os.MkdirAll(StateDir, 0o750); err != nil {

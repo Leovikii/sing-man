@@ -60,7 +60,7 @@ func installApp(ctx context.Context, current string, job *updateState) (result e
 		return err
 	}
 	if err := applyApp(ctx, candidate, next); err != nil {
-		return fmt.Errorf("%w. To reinstall in place, run sh install-sing-man.sh install --version %s", err, next)
+		return fmt.Errorf("install application: %w. To reinstall in place, run sh install-sing-man.sh install --version %s", err, next)
 	}
 	return nil
 }

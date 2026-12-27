@@ -528,15 +528,25 @@ func reinstalledCoreBoot(state *State, hasConfig bool) *configurationBoot {
 }
 
 func restoreCoreService(ctx context.Context, core platform.Core, delayed bool) error {
-	action := "stop"
 	if core.Running {
-		action = "restart"
-	}
-	if err := platform.Action(ctx, action); err != nil {
-		return err
-	}
-	if err := platform.Wait(ctx, core.Running); err != nil {
-		return err
+		data, err := readConfig(core.Config)
+		if err != nil {
+			return err
+		}
+		pid, err := platform.Status(ctx)
+		if err != nil {
+			return err
+		}
+		if err := runCore(ctx, "restart", data, pid); err != nil {
+			return err
+		}
+	} else {
+		if err := platform.Action(ctx, "stop"); err != nil {
+			return err
+		}
+		if err := platform.Wait(ctx, false); err != nil {
+			return err
+		}
 	}
 	return platform.SetBoot(ctx, core.Boot || delayed, delayed)
 }

@@ -23,6 +23,7 @@ interface ProductDialogProps {
 
 export function ProductDialog({ open, title, dirty, onOpenChange, children, footer, width = 'md', className = '', busy = false, closeLabel, lang, returnFocusTo }: ProductDialogProps) {
   const { t } = useLanguage()
+  const discard = useRef<HTMLButtonElement>(null)
   const editing = dirty !== undefined
   const restoreFocusRef = useRef<HTMLElement | null>(null)
   const wasOpenRef = useRef(false)
@@ -58,7 +59,11 @@ export function ProductDialog({ open, title, dirty, onOpenChange, children, foot
           if (target?.isConnected && !target.closest('[inert]')) target.focus({ preventScroll: true })
         }
       },
-    }} open={open} onOpenChange={(_, data) => { if (!busy && !dirty) onOpenChange(data.open) }} modalType="modal">
+    }} open={open} onOpenChange={(_, data) => {
+      if (busy) return
+      if (!dirty) onOpenChange(data.open)
+      else if (data.type === 'escapeKeyDown') discard.current?.focus()
+    }} modalType="modal">
       <DialogSurface data-pending-draft={open && editing && (dirty || busy) ? true : undefined} ref={surfaceRef} lang={lang} backdropMotion={{ duration: 83, exitDuration: 83 }} className={`product-dialog product-dialog-${width} ${className}`}>
         <DialogBody className="product-dialog-body">
           <div className="product-dialog-header">
@@ -74,7 +79,7 @@ export function ProductDialog({ open, title, dirty, onOpenChange, children, foot
           </div>
           <DialogContent className="product-dialog-content">{children}</DialogContent>
           {footer && <DialogActions className="product-dialog-footer">
-            {editing && <Button disabled={busy} onClick={() => onOpenChange(false)}>{t(dirty ? 'Discard' : 'Cancel')}</Button>}
+            {editing && <Button ref={discard} disabled={busy} onClick={() => onOpenChange(false)}>{t(dirty ? 'Discard' : 'Cancel')}</Button>}
             {footer}
           </DialogActions>}
         </DialogBody>

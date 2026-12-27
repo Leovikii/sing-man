@@ -128,7 +128,7 @@ EOF
         metadata="https://raw.githubusercontent.com/Leovikii/sing-man/release-metadata/releases/v0.1.0/$manifest"
         package="https://github.com/Leovikii/sing-man/releases/download/v0.1.0/$name"
         check_failure sh "$work/signed.sh" install --version 0.1.0
-        diff -u <(printf '%s\n' "$metadata" "$metadata.ed25519" "$endpoint/$package") "$REQUESTS"
+        diff -u <(printf '%s\n' "$endpoint/$metadata" "$endpoint/$metadata.ed25519" "$endpoint/$package") "$REQUESTS"
         grep -F 'Disable download acceleration' "$log"
         check_failure sh "$work/signed.sh" install --version 0.1.0 --direct
         diff -u <(printf '%s\n' "$metadata" "$metadata.ed25519" "$package") "$REQUESTS"
@@ -151,7 +151,7 @@ EOF
     sed -i 's/0\.1\.0-beta\.2/0.1.1-beta.2/g' "$RELEASES"
     check_failure sh "$INSTALLER" install --preview --accelerate
     [[ $(head -n 1 "$REQUESTS") == "$api?per_page=20" ]]
-    grep -Fx "https://raw.githubusercontent.com/Leovikii/sing-man/release-metadata/releases/v0.1.1-beta.2/sing-man-openwrt-x86_64.apk.manifest" "$REQUESTS"
+    grep -Fx "$endpoint/https://raw.githubusercontent.com/Leovikii/sing-man/release-metadata/releases/v0.1.1-beta.2/sing-man-openwrt-x86_64.apk.manifest" "$REQUESTS"
 
     : > "$REQUESTS"
     if printf '1\n\n' | script -qefc 'sh "$INSTALLER"' /dev/null > "$log" 2>&1; then
@@ -195,7 +195,7 @@ EOF
         check_failure sh "$work/debian.sh" install --version 0.1.0-rc.2
         grep -F '/releases/v0.1.0-rc.2/sing-man-debian-amd64.deb.manifest' "$REQUESTS"
         check_failure sh "$work/debian.sh" install --preview --accelerate
-        grep -Fx "https://raw.githubusercontent.com/Leovikii/sing-man/release-metadata/releases/v0.1.1-beta.2/sing-man-debian-amd64.deb.manifest" "$REQUESTS"
+        grep -Fx "$endpoint/https://raw.githubusercontent.com/Leovikii/sing-man/release-metadata/releases/v0.1.1-beta.2/sing-man-debian-amd64.deb.manifest" "$REQUESTS"
         for distro in ID=ubuntu $'ID=linuxmint\nID_LIKE="ubuntu debian"'; do
             printf '%s\n' "$distro" > "$work/os-release"
             check_failure sh "$work/debian.sh" install --version 0.1.0

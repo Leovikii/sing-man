@@ -2,10 +2,6 @@ package apprelease
 
 import (
 	"context"
-	"crypto/sha256"
-	"crypto/tls"
-	"crypto/x509"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,11 +11,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/Leovikii/sing-man/internal/configuration"
+	"github.com/Leovikii/sing-man/internal/release"
 )
 
 const releaseRepository = "https://github.com/Leovikii/sing-man/releases/download/"
@@ -44,104 +40,10 @@ type Release struct {
 	client *http.Client
 }
 
-func Compare(left, right string) int {
-	if left == right {
-		return 0
-	}
-	core := func(value string) ([]string, string) {
-		base, pre, _ := strings.Cut(value, "-")
-		return strings.Split(base, "."), pre
-	}
-	a, aPre := core(left)
-	b, bPre := core(right)
-	if len(a) != 3 || len(b) != 3 {
-		return strings.Compare(left, right)
-	}
-	for i := range a {
-		if order := comparePart(a[i], b[i]); order != 0 {
-			return order
-		}
-	}
-	if aPre == "" && bPre != "" {
-		return 1
-	}
-	if bPre == "" && aPre != "" {
-		return -1
-	}
-	a = strings.Split(aPre, ".")
-	b = strings.Split(bPre, ".")
-	for i := 0; i < len(a) && i < len(b); i++ {
-		if order := comparePart(a[i], b[i]); order != 0 {
-			return order
-		}
-	}
-	return len(a) - len(b)
-}
-
-func comparePart(left, right string) int {
-	a, aErr := strconv.ParseUint(left, 10, 64)
-	b, bErr := strconv.ParseUint(right, 10, 64)
-	switch {
-	case aErr == nil && bErr == nil:
-		if a == b {
-			return 0
-		}
-		if a < b {
-			return -1
-		}
-		return 1
-	case aErr == nil:
-		return -1
-	case bErr == nil:
-		return 1
-	default:
-		return strings.Compare(left, right)
-	}
-}
-
-func releaseClient(extra []byte, privateSource *url.URL) (*http.Client, error) {
-	roots, err := x509.SystemCertPool()
-	if err != nil {
-		return nil, err
-	}
-	if extra != nil && !roots.AppendCertsFromPEM(extra) {
-		return nil, errors.New("invalid local release CA")
-	}
-	return &http.Client{
-		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
-			DialContext: configuration.PublicDialer(func(host, port string) bool {
-				if privateSource == nil || !strings.EqualFold(host, privateSource.Hostname()) {
-					return false
-				}
-				expected := privateSource.Port()
-				if expected == "" {
-					expected = "443"
-				}
-				return port == expected
-			}),
-			TLSHandshakeTimeout:   8 * time.Second,
-			ResponseHeaderTimeout: 15 * time.Second,
-		},
-		CheckRedirect: func(request *http.Request, via []*http.Request) error {
-			if request.URL.Scheme != "https" || request.URL.Hostname() == "" || request.URL.User != nil || len(via) >= 6 {
-				return errors.New("release redirect rejected")
-			}
-			return nil
-		},
-	}, nil
-}
+func Compare(left, right string) int { return release.Compare(left, right) }
 
 func releaseRead(ctx context.Context, client *http.Client, address string, limit int64, output io.Writer) error {
-	request, err := http.NewRequestWithContext(ctx, "GET", address, nil)
-	if err != nil {
-		return err
-	}
-	if request.URL.Scheme != "https" || request.URL.Hostname() == "" || request.URL.User != nil {
-		return errors.New("invalid HTTPS release request")
-	}
-	request.Header.Set("User-Agent", "Sing-Man")
-	response, err := client.Do(request)
+	response, err := release.Open(ctx, client, address)
 	if err != nil {
 		return err
 	}
@@ -257,7 +159,7 @@ func Fetch(ctx context.Context, target Target, current, expected, directory stri
 	if target.Source != nil && validUpdateSource(*target.Source) {
 		source, _ = url.Parse(*target.Source)
 	}
-	client, err := releaseClient(target.ExtraCA, source)
+	client, err := release.Client(target.ExtraCA, source)
 	if err != nil {
 		return Release{}, err
 	}
@@ -268,7 +170,10 @@ func Fetch(ctx context.Context, target Target, current, expected, directory stri
 func fetch(ctx context.Context, client *http.Client, target Target, current, expected, directory string) (Release, error) {
 	base, notes, err := releaseBase(ctx, client, expected, target.Source, target.Preview)
 	if err != nil {
-		return Release{}, err
+		if err.Error() == NoStableRelease {
+			return Release{}, err
+		}
+		return Release{}, fmt.Errorf("check release: %w", err)
 	}
 	asset := target.BaseAsset + ".manifest"
 	name := filepath.Join(directory, "release.manifest")
@@ -277,14 +182,15 @@ func fetch(ctx context.Context, client *http.Client, target Target, current, exp
 	if target.Source == nil {
 		path := strings.TrimPrefix(base, releaseRepository)
 		tag = strings.TrimSuffix(path, "/")
-		metadata = releaseMetadata + path
-		base = configuration.ReleaseURL(base, target.Accelerate && len(target.ExtraCA) == 0)
+		accelerate := target.Accelerate && len(target.ExtraCA) == 0
+		metadata = configuration.ReleaseURL(releaseMetadata+path, accelerate)
+		base = configuration.ReleaseURL(base, accelerate)
 	}
 	if err := releaseDownload(ctx, client, metadata+asset, name, 4096); err != nil {
-		return Release{}, err
+		return Release{}, fmt.Errorf("download manifest: %w", err)
 	}
 	if err := releaseDownload(ctx, client, metadata+asset+".ed25519", name+".ed25519", 4096); err != nil {
-		return Release{}, err
+		return Release{}, fmt.Errorf("download signature: %w", err)
 	}
 	data, dataErr := os.ReadFile(name)
 	signature, sigErr := os.ReadFile(name + ".ed25519")
@@ -293,7 +199,7 @@ func fetch(ctx context.Context, client *http.Client, target Target, current, exp
 	}
 	manifest, err := VerifyManifest(data, target.PublicKey, signature, target.Arch, target.BaseAsset, target.Extension)
 	if err != nil {
-		return Release{}, err
+		return Release{}, fmt.Errorf("verify manifest: %w", err)
 	}
 	record := Release{Manifest: manifest, Base: base, Notes: notes, client: client}
 	if (expected != "" && record.Version != expected) || (tag != "" && tag != "v"+record.Version) {
@@ -308,33 +214,10 @@ func fetch(ctx context.Context, client *http.Client, target Target, current, exp
 	return record, nil
 }
 
-func (record Release) Download(ctx context.Context, name string, progress io.Writer) (err error) {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-	defer cancel()
+func (record Release) Download(ctx context.Context, name string, progress io.Writer) error {
 	defer record.client.CloseIdleConnections()
-	file, err := os.OpenFile(name, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
-	if err != nil {
-		return err
+	if err := release.Download(ctx, record.client, record.Base+record.Asset, name, record.Size, record.SHA256, progress, os.O_TRUNC); err != nil {
+		return fmt.Errorf("download package: %w", err)
 	}
-	defer func() {
-		err = errors.Join(err, file.Close())
-		if err != nil {
-			err = errors.Join(err, os.Remove(name))
-		}
-	}()
-	digest := sha256.New()
-	output := io.MultiWriter(file, digest)
-	if progress != nil {
-		output = io.MultiWriter(output, progress)
-	}
-	if err := releaseRead(ctx, record.client, record.Base+record.Asset, record.Size, output); err != nil {
-		return err
-	}
-	if size, err := file.Seek(0, io.SeekCurrent); err != nil || size != record.Size {
-		return errors.New("package size mismatch")
-	}
-	if hex.EncodeToString(digest.Sum(nil)) != record.SHA256 {
-		return errors.New("package checksum mismatch")
-	}
-	return file.Sync()
+	return nil
 }
